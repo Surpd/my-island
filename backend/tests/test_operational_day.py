@@ -154,3 +154,22 @@ class OperationalDayTests(TestCase):
             with self.assertRaises(sqlite3.OperationalError):
                 next_week_drafts(self.db, self.db, MONDAY)
             self.assertEqual(operational_day(self.db, MONDAY, "Europe/Moscow")["scheduled_count"], 5)
+
+    def test_future_card_previews_only_the_selected_school_variant(self):
+        drafts = [create_experiment(self.db, name=title, source="import",
+                                    payload={"week_start": "2027-01-04", "days": [0], "slots": [],
+                                             "lessons": [], "draft_kind": "school"})
+                  for title in ("Synthetic variant A", "Synthetic variant B")]
+        with mock.patch("backend.services.operational_day.preview_publication") as preview:
+            listed = next_week_drafts(self.db, self.db, MONDAY)
+            self.assertEqual({row["readiness"] for row in listed["items"]}, {"requires_preview"})
+            preview.assert_not_called()
+            preview.return_value = {"can_publish": False, "blockers": [
+                {"code": "missing_room", "lesson_id": "fixture", "message": "Укажите кабинет"}
+            ], "deferred": ["fixture"]}
+            result = next_week_drafts(self.db, self.db, MONDAY, drafts[0]["id"])
+            preview.assert_called_once()
+        by_id = {row["id"]: row for row in result["items"]}
+        self.assertEqual(by_id[drafts[0]["id"]]["readiness"], "blocked")
+        self.assertEqual(by_id[drafts[0]["id"]]["blockers"][0]["message"], "Укажите кабинет")
+        self.assertEqual(by_id[drafts[1]["id"]]["readiness"], "requires_preview")

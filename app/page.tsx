@@ -2,57 +2,28 @@
 
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
+import {
+  BarChart3, BookOpen, CalendarDays, Check, ChevronLeft, ChevronRight, CircleAlert, ExternalLink,
+  FileText, LoaderCircle, LockKeyhole, LogOut, Megaphone, RefreshCw, Settings, ShieldCheck, UserRound, Users, X,
+} from 'lucide-react';
 import { campusLessons, campusStudentDays } from '../components/campus-schedule';
 import { shortWeekdayForDate } from '../components/schedule-weekdays';
 import { formatLessonTime, formatLessonTimeRange } from '../components/lesson-time';
 import { normalizeRoomDisplay } from '../components/schedule-rooms';
-import { CampusRoleSwitch, CampusPeriod, dateISO, periodFor, useCampusScreen, useTelegramBack, type CampusRole } from '../components/campus-controls';
+import { CampusRoleSwitch, CampusPeriod, dateISO, periodFor, useTelegramBack, type CampusRole } from '../components/campus-controls';
 import { campusNavigationForContext, campusNavigationFromHistory, campusNavigationReducer, initialCampusNavigation, type CampusBuilding, type CampusNavigationAction, type CampusNavigationState } from '../components/campus-navigation';
-const ModernAdmin = dynamic(() => import('./admin/page'), { ssr: false });
-const teacherScreens = ['schedule', 'groups', 'information', 'homeroom', 'profile'] as const;
-import {
-  BarChart3,
-  BookOpen,
-  CalendarDays,
-  Check,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  CircleAlert,
-  Clock3,
-  ExternalLink,
-  FileText,
-  LoaderCircle,
-  LockKeyhole,
-  LogOut,
-  Megaphone,
-  Pin,
-  RefreshCw,
-  School,
-  ShieldCheck,
-  UserRound,
-  Users,
-  X,
-} from 'lucide-react';
-import {
-  islandLocations,
-  teacherCampusLocations,
-  type IslandLocationId,
-} from './island-config';
-import { IslandIcon, IslandMark, type IslandIconName } from './island-icons';
+import { HarborShell, type HarborLesson } from '../components/harbor-shell';
+import { harborWorldForClass, type HarborBuilding, type HarborLocation } from '../components/harbor-map';
+import { StudentGradesPeek, StudentRoleJournals, TeacherRoleJournals } from '../components/role-journals';
 import { useTelegramLayout } from './telegram-layout';
-import { useSceneMotion } from './scene-motion';
-import {
-  StudentGradesPeek,
-  StudentRoleJournals,
-  TeacherRoleJournals,
-  type RoleJournalsApi,
-} from '../components/role-journals';
+
+const ModernAdmin = dynamic(() => import('./admin/page'), { ssr: false });
 
 type LoadState =
   | 'loading'
   | 'approved'
   | 'needs_identity'
+  | 'unmapped_profile'
   | 'revoked'
   | 'reopen_telegram'
   | 'telegram_sdk_missing'
@@ -60,14 +31,6 @@ type LoadState =
   | 'telegram_rejected'
   | 'network_error'
   | 'api_error';
-type StudentView = IslandLocationId | 'profile' | null;
-type TeacherView =
-  | 'schedule'
-  | 'groups'
-  | 'information'
-  | 'homeroom'
-  | 'profile'
-  | null;
 type Lesson = {
   lesson_date: string;
   start_time: string;
@@ -125,6 +88,7 @@ type StudentScheduleProjection = {
 };
 type Homework = {
   external_coursework_id: string;
+  external_course_id?: string;
   title: string;
   description?: string | null;
   due_at?: string | null;
@@ -132,6 +96,21 @@ type Homework = {
   state?: string | null;
   course_title?: string | null;
 };
+type Submission = { external_course_id: string; external_coursework_id: string; state?: string; assigned_grade?: number | null; late?: boolean };
+type Coursework = { items: Homework[]; submissions?: Submission[] };
+
+function homeworkKey(item: Homework | Submission) {
+  return 'homework:' + (item.external_course_id || '') + ':' + item.external_coursework_id;
+}
+
+function courseworkStatus(item: Homework, submissions: Submission[]) {
+  const matches = submissions.filter(submission => homeworkKey(submission) === homeworkKey(item));
+  if (!item.external_course_id || matches.length !== 1) return '';
+  const submission = matches[0];
+  const state = ({ TURNED_IN: 'Сдано', RETURNED: 'Проверено', RECLAIMED_BY_STUDENT: 'Сдача отозвана', NEW: 'Не сдано', CREATED: 'Не сдано' } as Record<string, string>)[submission.state || ''];
+  return [state, submission.late ? 'после срока' : '', submission.assigned_grade != null ? 'Баллы: ' + submission.assigned_grade : ''].filter(Boolean).join(' · ');
+}
+
 type Information = {
   id?: string;
   title: string;
@@ -181,36 +160,6 @@ type Session = {
     identity_id?: string | null;
   };
 };
-type ApiData = {
-  today: {
-    schedule: Lesson[];
-    day_block?: StudentDayBlock | null;
-    homework: Homework[];
-    announcements: Information[];
-  };
-  schedule: Lesson[];
-  scheduleProjection: StudentScheduleProjection;
-  scheduleState: string;
-  scheduleDayBlocks: StudentDayBlock[];
-  homework: Homework[];
-  profile: Profile;
-};
-type TeacherGroupDetail = {
-  students: Array<Record<string, unknown>>;
-  grade_histories: Array<Record<string, unknown>>;
-  assessments: Array<Record<string, unknown>>;
-  analytics: Record<string, unknown>;
-};
-type TeacherData = {
-  courses: Array<Record<string, unknown>>;
-  schedule: Lesson[];
-  dayModes: Array<{ date: string; mode: 'online' | 'sdep'; class_name?: string }>;
-  today: Lesson[];
-  groups: Group[];
-  information: Information[];
-  profile: Profile | null;
-};
-
 const runtimeEnv =
   (import.meta as ImportMeta & { env?: Record<string, string | boolean> })
     .env || {};
@@ -221,7 +170,6 @@ const API_BASE = String(
     (isLocalBuild ? 'http://127.0.0.1:8000' : ''),
 ).replace(/\/$/, '');
 let activeTelegramInitData = '';
-const activeStudentPreviewId = '';
 let activeRolePreviewId = '';
 let previewLocalAdmin = false;
 let previewInitData = '';
@@ -243,6 +191,11 @@ async function telegramInitData(): Promise<
   if (isLocalBuild && devHeader()) return { kind: 'ready', value: '' };
   if (typeof window !== 'undefined' && window.sessionStorage.getItem('my_island_admin_session')) return { kind: 'ready', value: '' };
   const saved = typeof window !== 'undefined' ? window.sessionStorage.getItem('my_island_telegram_init_data') : '';
+  const live = window.Telegram?.WebApp?.initData;
+  if (live) {
+    window.sessionStorage.setItem('my_island_telegram_init_data', live);
+    return { kind: 'ready', value: live };
+  }
   if (saved) return { kind: 'ready', value: saved };
   const deadline = Date.now() + 3000;
   let found = false;
@@ -284,12 +237,11 @@ async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
   }
   if (activeTelegramInitData && !activeRolePreviewId && !browserToken)
     headers.set('X-Telegram-Init-Data', activeTelegramInitData);
-  if (activeStudentPreviewId)
-    headers.set('X-Student-Preview-Id', activeStudentPreviewId);
   let response: Response;
   try {
     response = await fetch(`${API_BASE}${path}`, { ...options, headers, credentials: 'include' });
-  } catch {
+  } catch (error) {
+    if (options.signal?.aborted) throw error;
     throw new ApiError('network_error', 'Сервис временно недоступен');
   }
   const body = (await response.json().catch(() => null)) as {
@@ -306,18 +258,6 @@ async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
   return body as T;
 }
 
-const isoDate = (value: Date) =>
-  `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`;
-const addDays = (value: Date, days: number) => {
-  const copy = new Date(value);
-  copy.setDate(copy.getDate() + days);
-  return copy;
-};
-const weekStart = (value = new Date()) =>
-  addDays(
-    new Date(value.getFullYear(), value.getMonth(), value.getDate()),
-    -((value.getDay() + 6) % 7),
-  );
 const formatDate = (value: string, long = false) =>
   new Intl.DateTimeFormat(
     'ru-RU',
@@ -382,7 +322,7 @@ function LessonRow({ lesson }: { lesson: Lesson }) {
   const independentPractice = lesson.activity_format === 'independent_practice';
   return (
     <div className="lesson-card">
-      <time>{formatLessonTime(lesson.start_time) || 'Время не указано'}</time>
+      <time>{formatLessonTimeRange(lesson.start_time, lesson.end_time) || 'Время не указано'}</time>
       <div className="lesson-card__body">
         <strong>{lesson.subject}</strong>
         <span>
@@ -408,73 +348,6 @@ function LessonRow({ lesson }: { lesson: Lesson }) {
     </div>
   );
 }
-function PanelShell({
-  title,
-  backLabel,
-  onClose,
-  children,
-}: {
-  title: string;
-  backLabel: string;
-  onClose: () => void;
-  children: React.ReactNode;
-}) {
-  return (
-    <dialog open className="panel-layer" aria-label={title}>
-      <button className="panel-scrim" onClick={onClose} aria-label="Закрыть" />
-      <aside className="detail-panel">
-        <div className="panel-toolbar">
-          <button className="back-button" onClick={onClose}>
-            <ChevronLeft size={18} /> {backLabel}
-          </button>
-          <button
-            className="panel-close"
-            onClick={onClose}
-            aria-label="Закрыть"
-          >
-            <X size={18} />
-          </button>
-        </div>
-        {children}
-      </aside>
-    </dialog>
-  );
-}
-function Topbar({
-  name,
-  onProfile,
-  onToday,
-  right,
-}: {
-  name: string;
-  onProfile: () => void;
-  onToday?: () => void;
-  right?: React.ReactNode;
-}) {
-  return (
-    <header className="scene-topbar">
-      <div className="topbar-actions">
-        {right}
-        {onToday ? <button type="button" className="today-open-button" onClick={onToday}><CalendarDays size={16} />Сегодня</button> : null}
-        <button className="profile-button" aria-label="Открыть профиль" onClick={onProfile}>
-          <span className="profile-avatar">{name.slice(0, 1)}</span>
-          <span className="profile-name">{name.split(' ')[0]}</span>
-          <ChevronDown size={15} />
-        </button>
-      </div>
-    </header>
-  );
-}
-
-function scheduleStartingDay(days: StudentScheduleDay[]) {
-  const today = isoDate(new Date());
-  const relevant = days
-    .map((day) => day.date)
-    .filter((day) => day >= today)
-    .sort();
-  return relevant[0] || days.map((day) => day.date).sort()[0] || today;
-}
-
 function formatStudentLessonCount(count: number) {
   const lastTwo = count % 100;
   const last = count % 10;
@@ -501,51 +374,31 @@ function ScheduleItemRow({ item, index, onOpen }: { item: StudentScheduleItem; i
   return onOpen ? <button type="button" className="student-schedule-lesson student-schedule-lesson--button" aria-label={`Подробности урока: ${item.canonical_title || 'Занятие'}`} onClick={() => onOpen(scheduleDetailKey(item, index))}>{row}</button> : <article className="student-schedule-lesson">{row}</article>;
 }
 
-function StudentSchedulePanel({ projection, initialDay, navigationLevel = 'expanded', detailKey, onOpenLesson, onSaveScroll, onBack, scheduleState, initialScrollTop = 0 }: { projection: StudentScheduleProjection; initialDay?: string; navigationLevel?: 'peek' | 'expanded' | 'detail'; detailKey?: string | null; onOpenLesson?: (key: string, scrollTop: number) => void; onSaveScroll?: (scrollTop: number) => void; onBack?: () => void; scheduleState?: string; initialScrollTop?: number }) {
-  const initial = initialDay || scheduleStartingDay(projection.days);
-  const [selectedDay, setSelectedDay] = useState(initial);
-  const [scrollElement, setScrollElement] = useState<HTMLElement | null>(null);
-  const attachScroll = useCallback((element: HTMLDivElement | null) => setScrollElement(element?.closest<HTMLElement>('.sheet-full') || null), []);
-  useEffect(() => { if (scrollElement && initialScrollTop > 0) scrollElement.scrollTo({ top: initialScrollTop }); }, [scrollElement, initialScrollTop]);
-  const monday = weekStart(new Date(`${selectedDay}T12:00:00`));
-  const days = Array.from({ length: 7 }, (_, index) =>
-    isoDate(addDays(monday, index)),
-  );
+function StudentSchedulePanel({ projection, selectedDay, onDayChange, detailKey, onOpenLesson, onBack, scheduleState }: { projection: StudentScheduleProjection; selectedDay: string; onDayChange: (day: string) => void; detailKey: string | null; onOpenLesson: (key: string) => void; onBack: () => void; scheduleState: string }) {
+  const days = daysOfWeek(selectedDay);
   const day = projection.days.find((item) => item.date === selectedDay);
   const visibleItems = day?.items.filter((item) => item.state !== 'no_lesson' || item.no_lesson?.reason === 'break') || [];
   const hasLessons = day?.items.some((item) => item.state === 'lesson' || item.state === 'conflict' || item.state === 'special_event');
-  const unavailable = /unavailable|not_available|not_published|not_materialized|missing|not_configured|error|blocked|disabled/.test(scheduleState || '');
-  const emptyTitle = ['not_published', 'canonical_not_materialized'].includes(scheduleState || '') ? 'Неделя не опубликована' : unavailable ? 'Расписание недоступно' : 'Занятий нет';
-  const emptyDetail = ['not_published', 'canonical_not_materialized'].includes(scheduleState || '') ? 'Для этой недели школа ещё не опубликовала расписание.' : unavailable ? 'Обновите расписание позже или проверьте выбранную неделю.' : 'Учебный день уже закончился или занятий не запланировано.';
+  const empty = scheduleMessage(scheduleState);
   const selectedDetail = projection.days.flatMap(item => item.items.map((entry, index) => ({ entry, index }))).find(({ entry, index }) => scheduleDetailKey(entry, index) === detailKey)?.entry;
-  if (navigationLevel === 'detail' && selectedDetail) {
+  if (selectedDetail) {
     const context = Array.isArray(selectedDetail.group_context) ? selectedDetail.group_context.join(' · ') : selectedDetail.group_context;
     const title = selectedDetail.state === 'special_event' ? selectedDetail.special_event?.title || 'Событие' : selectedDetail.state === 'conflict' ? selectedDetail.conflict?.alternatives.map(item => item.title).join(' / ') || 'Занятие уточняется' : selectedDetail.canonical_title || 'Занятие';
   return <div className="section-panel student-lesson-detail"><button type="button" className="student-journal-back" aria-label="Назад к расписанию" onClick={onBack}><ChevronLeft size={23} aria-hidden="true" /></button><p className="eyebrow">Подробности занятия</p><h2>{title}</h2><dl><div><dt>Дата</dt><dd>{formatDate(selectedDetail.date, true)}</dd></div><div><dt>Время</dt><dd>{formatLessonTimeRange(selectedDetail.slot.start, selectedDetail.slot.end)}</dd></div>{selectedDetail.activity_format === 'independent_practice' ? <div><dt>Формат</dt><dd>Самостоятельная практика</dd></div> : null}{selectedDetail.activity_format === 'independent_practice' && selectedDetail.responsible_teacher ? <div><dt>Ответственный за задание</dt><dd>{selectedDetail.responsible_teacher}</dd></div> : null}{selectedDetail.teacher ? <div><dt>Преподаватель</dt><dd>{selectedDetail.teacher}</dd></div> : null}{selectedDetail.connection_info ? <div><dt>Подключение</dt><dd>{selectedDetail.connection_info}</dd></div> : null}{selectedDetail.room ? <div><dt>Кабинет</dt><dd>{normalizeRoomDisplay(selectedDetail.room)}</dd></div> : null}{context ? <div><dt>Группа</dt><dd>{context}</dd></div> : null}{selectedDetail.special_event?.metadata ? <div><dt>Сведения</dt><dd>{Object.values(selectedDetail.special_event.metadata).filter(value => typeof value === 'string' || typeof value === 'number').join(' · ')}</dd></div> : null}</dl></div>;
   }
   return (
-    <div className="section-panel" ref={attachScroll}>
-      <div className="panel-intro">
-        <span className="panel-icon">
-          <CalendarDays size={21} />
-        </span>
-        <div>
-          <p className="eyebrow">Неделя</p>
-          <h2>Расписание</h2>
-          <p>Ваш день — коротко и без лишних пустых слотов.</p>
-        </div>
-      </div>
+    <div className="section-panel">
       <div className="day-picker">
         {days.map((day) => {
           const lessonCount = projection.days.find(item => item.date === day)?.items.filter(item => ['lesson', 'conflict', 'special_event'].includes(item.state)).length || 0;
-          const isToday = day === isoDate(new Date());
+          const isToday = day === schoolClock().day;
           return (
           <button
             key={day}
             className={[day === selectedDay ? 'is-active' : '', isToday ? 'is-today' : ''].filter(Boolean).join(' ')}
             aria-pressed={day === selectedDay}
             aria-label={`${new Intl.DateTimeFormat('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' }).format(new Date(`${day}T12:00:00`))}${isToday ? ', сегодня' : ''}, ${formatStudentLessonCount(lessonCount)}`}
-            onClick={() => setSelectedDay(day)}
+            onClick={() => onDayChange(day)}
           >
             <small>
               {shortWeekdayForDate(day)}
@@ -557,160 +410,19 @@ function StudentSchedulePanel({ projection, initialDay, navigationLevel = 'expan
       </div>
       <div className="panel-date">
         <strong>{formatDate(selectedDay, true)}</strong>
-        <span>{hasLessons ? formatStudentLessonCount(day?.items.filter((item) => ['lesson', 'conflict', 'special_event'].includes(item.state)).length || 0) : day?.mode === 'sdep' || day?.special?.kind === 'sdep' ? 'Самостоятельная работа' : day?.mode === 'online' ? 'Онлайн' : [0, 6].includes(new Date(`${selectedDay}T12:00:00`).getDay()) ? 'Выходной' : 'Нет занятий'}</span>
+        <span>{empty.code !== 'empty' ? empty.title : hasLessons ? formatStudentLessonCount(day?.items.filter((item) => ['lesson', 'conflict', 'special_event'].includes(item.state)).length || 0) : day?.mode === 'sdep' || day?.special?.kind === 'sdep' ? 'Самостоятельная работа' : day?.mode === 'online' ? 'Онлайн' : [0, 6].includes(new Date(`${selectedDay}T12:00:00`).getDay()) ? 'Выходной' : 'Нет занятий'}</span>
       </div>
       {day?.mode === 'online' ? <div className="campus-day-mode online"><strong>Онлайн</strong><span>Занятия проходят дистанционно.</span></div> : null}
       {day?.mode === 'sdep' || day?.special?.kind === 'sdep' ? <div className="student-schedule-sdep"><strong>SDEP</strong><span>Самостоятельная работа по расписанию.</span></div> : null}
       {visibleItems.length ? <div className="student-schedule-stack">
         {visibleItems.map((item) => item.state === 'no_lesson'
           ? <div className="student-schedule-gap" key={`${item.date}-${item.slot.start}`}><span />Перерыв</div>
-          : <ScheduleItemRow item={item} index={day?.items.indexOf(item) ?? 0} onOpen={key => { const scrollTop = document.querySelector<HTMLElement>('.sheet-full')?.scrollTop || 0; onSaveScroll?.(scrollTop); onOpenLesson?.(key, scrollTop); }} key={scheduleDetailKey(item, day?.items.indexOf(item) ?? 0)} />)}
-      </div> : <EmptyState icon={CalendarDays} title={emptyTitle} detail={emptyDetail} />}
+          : <ScheduleItemRow item={item} index={day?.items.indexOf(item) ?? 0} onOpen={onOpenLesson} key={scheduleDetailKey(item, day?.items.indexOf(item) ?? 0)} />)}
+      </div> : <EmptyState icon={CalendarDays} title={empty.title} detail={empty.detail} />}
     </div>
   );
 }
 
-function SchedulePanel({ schedule, dayBlocks = [], dayModes = [], initialDay }: { schedule: Lesson[]; dayBlocks?: StudentDayBlock[]; dayModes?: Array<{ date: string; mode: 'online' | 'sdep'; class_name?: string }>; initialDay?: string }) {
-  const initial = initialDay || schedule.map((lesson) => lesson.lesson_date).sort()[0] || dayModes.map((item) => item.date).sort()[0] || dayBlocks.map((block) => block.lesson_date).sort()[0] || isoDate(new Date());
-  const [selectedDay, setSelectedDay] = useState(initial);
-  const monday = weekStart(new Date(`${selectedDay}T12:00:00`));
-  const days = Array.from({ length: 7 }, (_, index) => isoDate(addDays(monday, index)));
-  const entries = schedule.filter((lesson) => lesson.lesson_date === selectedDay).sort((a, b) => a.start_time.localeCompare(b.start_time));
-  const modes = [...new Map(dayModes.filter((item) => item.date === selectedDay).map((item) => [`${item.mode}:${item.class_name || ''}`, item])).values()];
-  return <div className="section-panel"><div className="panel-intro"><span className="panel-icon"><CalendarDays size={21} /></span><div><p className="eyebrow">Неделя</p><h2>Расписание</h2><p>Занятия ваших групп.</p></div></div><div className="day-picker">{days.map((day) => <button key={day} className={day === selectedDay ? 'is-active' : ''} onClick={() => setSelectedDay(day)}><small>{shortWeekdayForDate(day)}</small><strong>{day.slice(8)}</strong></button>)}</div><div className="panel-date"><strong>{formatDate(selectedDay, true)}</strong><span>{entries.length} занятий</span></div>{modes.map((item) => <div key={`${item.mode}:${item.class_name || ''}`} className={`campus-day-mode ${item.mode}`}><strong>{item.mode === 'sdep' ? 'SDEP' : 'Онлайн'}</strong><span>{item.mode === 'sdep' ? 'Самостоятельная работа по расписанию' : 'Занятия проходят дистанционно'}{item.class_name ? ` · ${item.class_name}` : ''}</span></div>)}{dayBlocks.some((block) => block.lesson_date === selectedDay) && !modes.some((item) => item.mode === 'sdep') ? <div className="sdep-card"><strong>SDEP</strong><span>Самостоятельная работа весь учебный день.</span></div> : null}{entries.length ? <div className="lesson-stack">{entries.map((lesson) => <LessonRow key={`${lesson.lesson_date}-${lesson.start_time}-${lesson.subject}`} lesson={lesson} />)}</div> : !modes.length && !dayBlocks.some((block) => block.lesson_date === selectedDay) ? <EmptyState icon={CalendarDays} title="Занятий нет" detail="Для этого дня нет записей." /> : null}</div>;
-}
-
-function ScheduleFocusPeek({ projection, referenceDay, scheduleState }: { projection: StudentScheduleProjection; referenceDay?: string; scheduleState?: string }) {
-  const selected = referenceDay || isoDate(new Date());
-  const today = projection.days.find((day) => day.date === selected);
-  const items = today?.items.filter((item) => item.state !== 'no_lesson').sort((a, b) => a.slot.start.localeCompare(b.slot.start)) || [];
-  const now = new Date();
-  const minutes = selected === isoDate(now) ? now.getHours() * 60 + now.getMinutes() : -1;
-  const next = items.find((item) => {
-    const formatted = formatLessonTime(item.slot.start);
-    if (!formatted) return false;
-    const [hours, mins] = formatted.split(':').map(Number);
-    return hours * 60 + mins >= minutes;
-  });
-  const current = items.find((item) => {
-    const startTime = formatLessonTime(item.slot.start);
-    const endTime = formatLessonTime(item.slot.end) || startTime;
-    if (!startTime || !endTime) return false;
-    const [hours, mins] = startTime.split(':').map(Number);
-    const [endHours, endMins] = endTime.split(':').map(Number);
-    return hours * 60 + mins <= minutes && endHours * 60 + endMins > minutes;
-  });
-  const anchor = current || next;
-  const unavailable = /unavailable|not_available|not_published|not_materialized|missing|not_configured|error|blocked|disabled/.test(scheduleState || '');
-  const status = ['not_published', 'canonical_not_materialized'].includes(scheduleState || '') ? 'Неделя не опубликована' : unavailable ? 'Расписание недоступно' : 'Учебный день закончен';
-  return <div className="schedule-focus-peek"><div className="schedule-focus-peek__lead"><span className="schedule-focus-peek__icon"><CalendarDays size={18} /></span><div><small>{today?.special?.kind === 'sdep' ? 'Сегодня' : current ? 'Сейчас' : next ? 'Ближайшее' : 'Сегодня'}</small><strong>{today?.special?.kind === 'sdep' ? 'SDEP' : anchor?.state === 'special_event' ? anchor.special_event?.title : anchor?.state === 'conflict' ? anchor.conflict?.alternatives.map((item) => item.title).join(' / ') : anchor?.canonical_title || status}</strong><span>{today?.special?.kind === 'sdep' ? 'Самостоятельная работа весь день' : anchor ? `${formatLessonTimeRange(anchor.slot.start, anchor.slot.end)}${anchor.activity_format === 'independent_practice' ? ' · Самостоятельная практика' : anchor.room ? ` · ${normalizeRoomDisplay(anchor.room)}` : ''}` : unavailable ? 'Проверьте выбранную неделю' : 'На сегодня всё'}</span></div></div></div>;
-}
-function HomeworkPanel({ homework }: { homework: Homework[] }) {
-  return (
-    <div className="section-panel">
-      <div className="panel-intro">
-        <span className="panel-icon panel-icon--coral">
-          <BookOpen size={21} />
-        </span>
-        <div>
-          <p className="eyebrow">Classroom</p>
-          <h2>Домашка</h2>
-          <p>Карточки ведут в оригинальные задания.</p>
-        </div>
-      </div>
-      {homework.length ? (
-        <div className="homework-stack">
-          {homework.map((item) => (
-            <article
-              className="homework-card"
-              key={item.external_coursework_id}
-            >
-              <span className="course-label">
-                {item.course_title || 'Classroom'}
-              </span>
-              <h3>{item.title}</h3>
-              {item.description && <p>{item.description}</p>}
-              <div className="homework-card__bottom">
-                <span>
-                  <Clock3 size={15} /> {formatDue(item.due_at)}
-                </span>
-                {item.alternate_link && (
-                  <a
-                    href={item.alternate_link}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    Открыть <ExternalLink size={14} />
-                  </a>
-                )}
-              </div>
-            </article>
-          ))}
-        </div>
-      ) : (
-        <EmptyState
-          icon={BookOpen}
-          title="Заданий нет"
-          detail="Новые задания появятся после фоновой синхронизации."
-        />
-      )}
-    </div>
-  );
-}
-function InfoPanel({
-  items,
-  staff = false,
-}: {
-  items: Information[];
-  staff?: boolean;
-}) {
-  return (
-    <div className="section-panel">
-      <div className="panel-intro">
-        <span className="panel-icon panel-icon--gold">
-          <Megaphone size={21} />
-        </span>
-        <div>
-          <p className="eyebrow">
-            {staff ? 'Для сотрудников' : 'Школьная информация'}
-          </p>
-          <h2>Информация</h2>
-          <p>Только сообщения, подходящие вашей аудитории.</p>
-        </div>
-      </div>
-      {items.length ? (
-        <div className="announcement-stack">
-          {items.map((item, index) => (
-            <article
-              className="announcement-card"
-              key={`${item.id || item.title}-${index}`}
-            >
-              {item.pinned ? <Pin size={17} /> : <Megaphone size={17} />}
-              <div>
-                <h3>{item.title}</h3>
-                <p>{item.body || item.content}</p>
-                <small>
-                  {[
-                    item.author_name,
-                    item.expires_at && `до ${formatDue(item.expires_at)}`,
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')}
-                </small>
-              </div>
-            </article>
-          ))}
-        </div>
-      ) : (
-        <EmptyState
-          icon={Megaphone}
-          title="Пока тихо"
-          detail="Актуальных сообщений для вашей аудитории нет."
-        />
-      )}
-    </div>
-  );
-}
 function ProfilePanel({
   profile,
   roleLabel,
@@ -720,16 +432,8 @@ function ProfilePanel({
 }) {
   return (
     <div className="section-panel">
-      <div className="panel-intro">
-        <span className="panel-icon panel-icon--gold">
-          <UserRound size={21} />
-        </span>
-        <div>
-          <p className="eyebrow">Профиль и доступ</p>
-          <h2>{profile?.user.display_name || 'Преподаватель'}</h2>
-          <p>{profile?.user.class_name || roleLabel}</p>
-        </div>
-      </div>
+      <div><h3 className="harbor-profile-name">{profile?.user.display_name}</h3>
+        <span>{profile?.user.class_name || roleLabel}</span></div>
       <div className="verified-card">
         <ShieldCheck size={19} />
         <div>
@@ -743,7 +447,7 @@ function ProfilePanel({
           <div className="subsection-title">
             <Users size={16} /> Мои группы
           </div>
-          {profile.groups.map((group) => (
+          {(profile.groups || []).map((group) => (
             <div className="group-card" key={`${group.id}-${group.name}`}>
               <div>
                 <strong>{group.display_name || group.name}</strong>
@@ -764,1053 +468,6 @@ function ProfilePanel({
     </div>
   );
 }
-function GradesPanel({ api, ...journalProps }: { api: RoleJournalsApi; selectedKey?: string | null; onOpenDetail?: (key: string, scrollTop: number) => void; onBackFromDetail?: () => void; onSaveScroll?: (scrollTop: number) => void; initialScrollTop?: number }) {
-  return <div className="section-panel"><StudentRoleJournals api={api} {...journalProps} /></div>;
-}
-
-type SceneHotspot = {
-  id: string;
-  label: string;
-  x: number;
-  y: number;
-  camera?: { x: number; y: number; scale: number };
-  focusAsset?: string;
-  icon: IslandIconName;
-};
-
-function SpatialSheet({
-  title,
-  kicker,
-  icon,
-  peek,
-  full,
-  className = '',
-  controlledStage,
-  onExpand,
-  onCollapse,
-}: {
-  title: string;
-  kicker: string;
-  icon: IslandIconName;
-  peek: React.ReactNode;
-  full: React.ReactNode;
-  className?: string;
-  controlledStage?: 'peek' | 'expanded' | 'detail';
-  onExpand?: () => void;
-  onCollapse?: () => void;
-}) {
-  const [localStage, setLocalStage] = useState<'peek' | 'expanded'>('peek');
-  const stage = controlledStage === 'detail' ? 'expanded' : controlledStage || localStage;
-  const [drag, setDrag] = useState(0);
-  const startY = useRef<number | null>(null);
-  const onPointerDown = (event: React.PointerEvent<HTMLElement>) => {
-    startY.current = event.clientY;
-    event.currentTarget.setPointerCapture?.(event.pointerId);
-  };
-  const onPointerMove = (event: React.PointerEvent<HTMLElement>) => {
-    if (startY.current === null) return;
-    const delta = event.clientY - startY.current;
-    setDrag(Math.max(-320, Math.min(260, delta)));
-  };
-  const onPointerUp = (event: React.PointerEvent<HTMLElement>) => {
-    if (startY.current === null) return;
-    const delta = event.clientY - startY.current;
-    if (delta < -52) expand();
-    else if (delta > 52) collapse();
-    setDrag(0);
-    startY.current = null;
-    event.currentTarget.releasePointerCapture?.(event.pointerId);
-  };
-  const expand = () => {
-    if (stage === 'expanded') return;
-    if (controlledStage) { onExpand?.(); return; }
-    setLocalStage('expanded');
-  };
-  const collapse = () => {
-    if (controlledStage) { onCollapse?.(); return; }
-    setLocalStage('peek');
-  };
-  useEffect(() => {
-    const requestExpand = () => {
-      if (stage === 'expanded') return;
-      if (controlledStage) { onExpand?.(); return; }
-      setLocalStage('expanded');
-    };
-    document.addEventListener('my-island:expand-sheet', requestExpand);
-    return () => {
-      document.removeEventListener('my-island:expand-sheet', requestExpand);
-    };
-  }, [stage, controlledStage, onExpand, onCollapse]);
-  const offset = stage === 'expanded' ? '0px' : 'calc(100% - 182px)';
-  const sheetStyle = {
-    '--sheet-offset': `calc(${offset} + ${drag}px)`,
-  } as React.CSSProperties;
-  return (
-    <section
-      className={`spatial-sheet ${stage === 'expanded' ? 'is-full' : 'is-partial'} ${className}`}
-      style={sheetStyle}
-    >
-      <div
-        className="sheet-drag-region"
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerCancel={onPointerUp}
-      >
-        <span className="sheet-grabber" aria-hidden="true" />
-        <button
-          className="sheet-heading"
-          type="button"
-          aria-label={stage === 'expanded' ? 'Свернуть раздел' : 'Развернуть раздел'}
-          aria-expanded={stage === 'expanded'}
-          onPointerDown={(event) => event.stopPropagation()}
-          onClick={() => { if (stage === 'expanded') collapse(); else expand(); }}
-        >
-          <IslandMark name={icon} size={28} />
-          <span className="sheet-heading__copy">
-            <span className="eyebrow">{kicker}</span>
-            <strong>{title}</strong>
-          </span>
-          <ChevronDown className="sheet-heading__chevron" size={19} />
-        </button>
-      </div>
-      <div className="sheet-peek">{peek}</div>
-      <div className="sheet-full">{full}</div>
-    </section>
-  );
-}
-
-function ScheduleNotice({ message, onDismiss }: { message: string; onDismiss?: () => void }) {
-  return <aside className="campus-schedule-notice" aria-label="Предупреждение о расписании"><span>{message}</span>{onDismiss ? <button type="button" aria-label="Закрыть предупреждение о расписании" onClick={onDismiss}><X size={16} /></button> : null}</aside>;
-}
-
-function TodaySheet({
-  lessons,
-  dayBlock,
-  homework = [],
-  information = [],
-  teacher = false,
-  scheduleWarning = '',
-  referenceDay,
-  onOpen,
-  onDismissWarning,
-  navigationLevel,
-  onExpand,
-  onCollapse,
-  gradesPreview,
-  scheduleState,
-}: {
-  lessons: Lesson[];
-  dayBlock?: StudentDayBlock | null;
-  homework?: Homework[];
-  information?: Information[];
-  teacher?: boolean;
-  scheduleWarning?: string;
-  referenceDay?: string;
-  onOpen: (view: string) => void;
-  onDismissWarning?: () => void;
-  navigationLevel?: 'peek' | 'expanded' | 'detail';
-  onExpand?: () => void;
-  onCollapse?: () => void;
-  gradesPreview?: React.ReactNode;
-  scheduleState?: string;
-}) {
-  const sorted = [...lessons].sort((a, b) =>
-    a.start_time.localeCompare(b.start_time),
-  );
-  const next =
-    sorted.find((lesson) => {
-      if (referenceDay && referenceDay !== dateISO()) return true;
-      const formatted = formatLessonTime(lesson.start_time);
-      if (!formatted) return false;
-      const [hours, minutes] = formatted.split(':').map(Number);
-      return (
-        hours * 60 + minutes >=
-        new Date().getHours() * 60 + new Date().getMinutes()
-      );
-    }) || sorted[0];
-  const task = [...homework].sort((a, b) =>
-    (a.due_at || '9999').localeCompare(b.due_at || '9999'),
-  )[0];
-  const scheduleUnavailable = /unavailable|not_available|not_published|not_materialized|missing|not_configured|error|blocked|disabled/.test(scheduleState || '');
-  const unavailableLabel = ['not_published', 'canonical_not_materialized'].includes(scheduleState || '') ? 'Неделя не опубликована' : 'Расписание недоступно';
-  const peek = (
-    <div className={`today-peek-row ${!next ? 'is-quiet' : ''}`}>
-      <button
-        className="today-card today-card--primary"
-        onClick={() => onOpen('schedule')}
-      >
-        <IslandIcon name="schedule" size={20} />
-        <span>
-          <small>
-            {scheduleWarning || scheduleUnavailable ? 'Расписание' : dayBlock
-              ? 'Самостоятельная работа'
-              : next
-              ? `${formatLessonTime(next.start_time) || 'Время не указано'} · ${teacher ? next.audience || 'группа' : 'ближайший урок'}`
-              : 'Учебный день'}
-          </small>
-          <strong>{scheduleWarning ? 'Неделя недоступна' : scheduleUnavailable ? unavailableLabel : dayBlock ? 'SDEP' : next?.subject || 'Сегодня без занятий'}</strong>
-          <em>
-            {scheduleWarning ? 'Откройте расписание для подробностей' : scheduleUnavailable ? 'Проверьте выбранную неделю' : dayBlock
-              ? dayBlock.description
-              : next
-              ? [next.room, scopeMarker(next)].filter(Boolean).join(' · ') ||
-                'Детали уточняются'
-              : 'Можно заглянуть в расписание'}
-          </em>
-        </span>
-      </button>
-      {(next || task) && (
-        <button
-          className="today-card today-card--secondary"
-          onClick={() => onOpen(teacher ? 'groups' : 'homework')}
-        >
-          <IslandIcon name={teacher ? 'groups' : 'homework'} size={19} />
-          <span>
-            <small>{teacher ? 'Рабочий контур' : 'На контроле'}</small>
-            <strong>
-              {teacher ? `${sorted.length} занятий` : task?.title || 'Задание'}
-            </strong>
-            <em>{teacher ? 'Мои группы' : formatDue(task?.due_at)}</em>
-          </span>
-        </button>
-      )}
-    </div>
-  );
-  const full = (
-    <div className="today-expanded">
-      <div className="today-expanded-date"><strong>{formatDate(referenceDay || isoDate(new Date()), true)}</strong><span>Учебный день</span></div>
-      {scheduleWarning ? <ScheduleNotice message={scheduleWarning} onDismiss={onDismissWarning} /> : scheduleUnavailable ? (
-        <div className="today-empty-line"><IslandIcon name="schedule" size={18} /><span>{unavailableLabel}</span></div>
-      ) : dayBlock ? (
-        <div className="today-sdep-line">
-          <IslandIcon name="schedule" size={18} />
-          <span><strong>SDEP</strong><small>Самостоятельная работа весь учебный день</small></span>
-        </div>
-      ) : sorted.length ? (
-        sorted
-          .slice(0, 5)
-          .map((lesson) => (
-            <LessonRow
-              key={`${lesson.start_time}-${lesson.subject}`}
-              lesson={lesson}
-            />
-          ))
-      ) : (
-        <div className="today-empty-line">
-          <IslandIcon name="schedule" size={18} />
-          <span>Сегодня без занятий</span>
-        </div>
-      )}
-      {information[0] && (
-        <button className="today-notice" onClick={() => onOpen('information')}>
-          <IslandIcon name="information" size={17} />
-          <span>
-            <strong>{information[0].title}</strong>
-            <small>Открыть сообщение</small>
-          </span>
-          <ChevronRight size={16} />
-        </button>
-      )}
-      {gradesPreview ? <section className="today-recent-grades"><header><strong>Последние оценки</strong><button type="button" onClick={() => onOpen('grades')}>Все оценки <ChevronRight size={16} /></button></header>{gradesPreview}</section> : null}
-    </div>
-  );
-  return (
-    <SpatialSheet
-      title="Сегодня"
-      kicker={formatDate(referenceDay || isoDate(new Date()), true)}
-      icon="schedule"
-      peek={peek}
-      full={full}
-      className="today-sheet"
-      controlledStage={navigationLevel}
-      onExpand={onExpand}
-      onCollapse={onCollapse}
-    />
-  );
-}
-
-function ContextualSheet({
-  title,
-  icon,
-  kicker,
-  peek,
-  children,
-  navigationLevel,
-  onExpand,
-  onCollapse,
-}: {
-  title: string;
-  icon: IslandIconName;
-  kicker: string;
-  peek: React.ReactNode;
-  children: React.ReactNode;
-  navigationLevel?: 'peek' | 'expanded' | 'detail';
-  onExpand?: () => void;
-  onCollapse?: () => void;
-}) {
-  return (
-    <SpatialSheet
-      title={title}
-      kicker={kicker}
-      icon={icon}
-      className={`context-sheet${icon === 'grades' ? ' student-journal-sheet' : ''}`}
-      peek={<div className="context-peek">{peek}</div>}
-      full={children}
-      controlledStage={navigationLevel}
-      onExpand={onExpand}
-      onCollapse={onCollapse}
-    />
-  );
-}
-
-function SheetSummary({
-  icon,
-  label,
-  value,
-  detail,
-}: {
-  icon: IslandIconName;
-  label: string;
-  value: string;
-  detail?: string;
-}) {
-  return (
-    <div className="sheet-summary">
-      <IslandIcon name={icon} size={19} />
-      <span>
-        <small>{label}</small>
-        <strong>{value}</strong>
-        {detail && <em>{detail}</em>}
-      </span>
-      <ChevronRight size={17} />
-    </div>
-  );
-}
-
-function SceneFrame({
-  variant,
-  locations,
-  selectedId,
-  onSelect,
-  onBack,
-  backLabel,
-  showBack,
-  sheet,
-  children,
-}: {
-  variant: 'student' | 'teacher';
-  locations: SceneHotspot[];
-  selectedId: string | null;
-  onSelect: (id: string) => void;
-  onBack: () => void;
-  backLabel?: string;
-  showBack?: boolean;
-  sheet?: React.ReactNode;
-  children: React.ReactNode;
-}) {
-  const selected = locations.find((item) => item.id === selectedId);
-  const { masterRef, closeupRef, opticsRef } = useSceneMotion(selected);
-  return (
-    <main className={`scene-app ${variant}-app ${selected ? 'has-focus' : ''}`}>
-      <div className="scene-optics" ref={opticsRef} aria-hidden="true">
-        <div className={`scene-canvas ${variant}-scene`} ref={masterRef} />
-        <div className="scene-focus-canvas" ref={closeupRef} />
-      </div>
-      <div className="scene-shade" />
-      {children}
-      <div className={`scene-hotspots ${selected ? 'is-focused' : ''}`}>
-        {locations.map((location) => (
-          <button
-            key={location.id}
-            className={`scene-hotspot hotspot--${location.id} ${selectedId === location.id ? 'is-selected' : ''}`}
-            style={{
-              left: `${location.x}%`,
-              top: `max(calc(var(--app-ui-top) + 22px), ${location.y}%)`,
-            }}
-            onClick={() => {
-              if (
-                !opticsRef.current?.dataset.motion ||
-                opticsRef.current.dataset.motion === 'idle'
-              )
-                onSelect(location.id);
-            }}
-            aria-label={location.label}
-          >
-            <span>
-              <IslandIcon name={location.icon} size={19} />
-            </span>
-            <strong>{location.label}</strong>
-          </button>
-        ))}
-      </div>
-      {(showBack ?? Boolean(selected)) && (
-        <button
-          className="scene-focus-back"
-          onClick={() => {
-            if (
-              !opticsRef.current?.dataset.motion ||
-              opticsRef.current.dataset.motion === 'idle'
-            )
-              onBack();
-          }}
-        >
-          <ChevronLeft size={18} />{' '}
-          {backLabel || (variant === 'student' ? 'К острову' : 'К кампусу')}
-        </button>
-      )}
-      {sheet}
-    </main>
-  );
-}
-
-function studentNavigationFromUrl(identityKey: string): CampusNavigationState {
-  if (typeof window === 'undefined') return initialCampusNavigation;
-  const storedIdentity = window.history.state?.campusIdentity;
-  if (typeof storedIdentity === 'string' && storedIdentity !== identityKey) return initialCampusNavigation;
-  if (storedIdentity === identityKey && window.history.state?.campusNavigation) return campusNavigationFromHistory(window.history.state.campusNavigation);
-  const screen = new URLSearchParams(window.location.search).get('screen') as CampusBuilding | null;
-  return screen && ['today', 'schedule', 'homework', 'grades', 'information', 'profile'].includes(screen)
-    ? { ...initialCampusNavigation, building: screen, level: 'peek', scopeId: `link:${screen}` }
-    : initialCampusNavigation;
-}
-
-function useStudentCampusNavigation(identityKey: string, scheduleContext: string) {
-  const [navigation, dispatch] = useReducer(campusNavigationReducer, identityKey, studentNavigationFromUrl);
-  const previousIdentity = useRef(identityKey);
-  const apply = useCallback((action: CampusNavigationAction, replace = false) => {
-    let next = campusNavigationReducer(navigation, action);
-    if (next === navigation) return;
-    const url = new URL(window.location.href);
-    if (next.building) url.searchParams.set('screen', next.building);
-    else url.searchParams.delete('screen');
-    let shouldReplace = replace;
-    if (action.type === 'open-building') {
-      const switchingFromBuilding = navigation.building !== null;
-      next = { ...next, scopeId: `${Date.now()}-${Math.random().toString(36).slice(2)}`, historyDepth: switchingFromBuilding ? 0 : 1 };
-      shouldReplace = switchingFromBuilding;
-    } else if (action.type === 'reset') {
-      next = { ...next, scopeId: `${Date.now()}-${Math.random().toString(36).slice(2)}`, historyDepth: 0 };
-      shouldReplace = true;
-    }
-    const state = { ...window.history.state, campusIdentity: identityKey, campusNavigation: next };
-    if (shouldReplace) window.history.replaceState(state, '', `${url.pathname}${url.search}${url.hash}`);
-    else window.history.pushState(state, '', `${url.pathname}${url.search}${url.hash}`);
-    dispatch({ type: 'restore', state: next });
-  }, [identityKey, navigation]);
-  useEffect(() => {
-    const safe = campusNavigationForContext(navigation, scheduleContext);
-    if (safe !== navigation) apply({ type: 'restore', state: safe }, true);
-  }, [apply, navigation, scheduleContext]);
-  useEffect(() => {
-    if (previousIdentity.current === identityKey) return;
-    previousIdentity.current = identityKey;
-    apply({ type: 'reset' });
-  }, [identityKey, apply]);
-  useEffect(() => {
-    const state = { ...window.history.state, campusIdentity: identityKey, campusNavigation: navigation };
-    window.history.replaceState(state, '', window.location.href);
-    const restore = () => {
-      const sameIdentity = window.history.state?.campusIdentity === identityKey;
-      const candidate = sameIdentity && window.history.state?.campusNavigation
-        ? campusNavigationFromHistory(window.history.state.campusNavigation)
-        : studentNavigationFromUrl(identityKey);
-      const restored = candidate.scopeId !== navigation.scopeId
-        ? { ...initialCampusNavigation, scopeId: navigation.scopeId }
-        : campusNavigationForContext(candidate, scheduleContext);
-      if (candidate.scopeId !== navigation.scopeId) {
-        const url = new URL(window.location.href); url.searchParams.delete('screen');
-        window.history.replaceState({ ...window.history.state, campusIdentity: identityKey, campusNavigation: restored }, '', `${url.pathname}${url.search}${url.hash}`);
-      }
-      dispatch({ type: 'restore', state: restored });
-    };
-    window.addEventListener('popstate', restore);
-    return () => window.removeEventListener('popstate', restore);
-  }, [identityKey, navigation, scheduleContext]);
-  const goBack = useCallback(() => {
-    if (navigation.historyDepth > 0) window.history.back();
-    else if (navigation.level === 'detail') apply({ type: 'close-detail' }, true);
-    else apply({ type: 'close' }, true);
-  }, [apply, navigation.historyDepth, navigation.level]);
-  useTelegramBack(navigation.level !== 'closed', goBack);
-  return { navigation, apply, goBack };
-}
-
-function StudentApp({
-  data,
-  identityKey,
-  onReload,
-  roleControl,
-  day,
-  onDayChange,
-  scheduleWarning,
-  scheduleWarningSource,
-}: {
-  data: ApiData;
-  identityKey: string;
-  onReload: () => void;
-  roleControl?: React.ReactNode;
-  day: string;
-  onDayChange: (day: string) => void;
-  scheduleWarning: string;
-  scheduleWarningSource: string;
-}) {
-  const { navigation, apply, goBack } = useStudentCampusNavigation(identityKey, periodFor(day).start);
-  const scheduleWeek = periodFor(day).start;
-  const previousScheduleWeek = useRef(scheduleWeek);
-  useEffect(() => {
-    if (previousScheduleWeek.current === scheduleWeek) return;
-    previousScheduleWeek.current = scheduleWeek;
-    if (navigation.building === 'schedule' && navigation.level === 'detail') apply({ type: 'close-detail' }, true);
-  }, [scheduleWeek, navigation.building, navigation.level, apply]);
-  const warningKey = scheduleWarning ? `campus-schedule-warning:${identityKey}:${periodFor(day).start}:${scheduleWarningSource}:${scheduleWarning}` : '';
-  const [dismissedWarning, setDismissedWarning] = useState('');
-  const wasDismissed = Boolean(warningKey && (dismissedWarning === warningKey || (typeof window !== 'undefined' && window.sessionStorage.getItem(warningKey) === 'dismissed')));
-  const visibleScheduleWarning = warningKey && !wasDismissed ? scheduleWarning : '';
-  const dismissScheduleWarning = () => { if (!warningKey) return; window.sessionStorage.setItem(warningKey, 'dismissed'); setDismissedWarning(warningKey); };
-  const open = (next: StudentView | 'today') => { if (next) apply({ type: 'open-building', building: next as CampusBuilding }); };
-  const selectedId = navigation.building && !['profile', 'today'].includes(navigation.building) ? navigation.building : null;
-  const name = data.profile.user.display_name;
-  const studentLocations: SceneHotspot[] = islandLocations.map((location) => ({
-    ...location,
-    icon: location.id,
-  }));
-  const nextHomework = [...data.homework].sort((a, b) =>
-    (a.due_at || '9999').localeCompare(b.due_at || '9999'),
-  )[0];
-  const latestInfo = data.today.announcements[0];
-  const hasScheduleProjection = Array.isArray(data.scheduleProjection.days);
-  const contextualPeek =
-      selectedId === 'schedule' ? (
-      visibleScheduleWarning ? <ScheduleNotice message={visibleScheduleWarning} onDismiss={dismissScheduleWarning} /> : hasScheduleProjection ? <ScheduleFocusPeek projection={data.scheduleProjection} referenceDay={day} scheduleState={data.scheduleState} /> : <SheetSummary icon="schedule" label="Расписание" value={data.schedule.length ? `${data.schedule.length} занятий` : ['not_published', 'canonical_not_materialized'].includes(data.scheduleState || '') ? 'Неделя не опубликована' : 'Ближайших занятий нет'} />
-    ) : selectedId === 'homework' ? (
-      <SheetSummary
-        icon="homework"
-        label={nextHomework ? formatDue(nextHomework.due_at) : 'Домашка'}
-        value={nextHomework?.title || 'Новых заданий нет'}
-        detail={nextHomework?.course_title || undefined}
-      />
-    ) : selectedId === 'information' ? (
-      <SheetSummary
-        icon="information"
-        label="Последнее сообщение"
-        value={latestInfo?.title || 'Новых сообщений нет'}
-        detail={latestInfo?.author_name}
-      />
-    ) : selectedId === 'grades' ? (
-      <div className="grades-peek-content"><StudentGradesPeek api={api} /><button type="button" className="grades-peek-action" onClick={() => document.dispatchEvent(new Event('my-island:expand-sheet'))}>Все оценки <ChevronRight size={16} aria-hidden="true" /></button></div>
-    ) : (
-      <SheetSummary
-        icon="grades"
-        label="Журнал"
-        value="Работы и результаты" detail="Откройте школьные журналы"
-      />
-    );
-  const contextual = selectedId ? (
-    <ContextualSheet
-      title={
-        islandLocations.find((item) => item.id === selectedId)?.label ||
-        'Остров'
-      }
-      icon={selectedId as IslandIconName}
-      kicker="Место на острове"
-      peek={contextualPeek}
-      navigationLevel={navigation.level === 'closed' ? 'peek' : navigation.level}
-      onExpand={() => apply({ type: 'expand' })}
-      onCollapse={goBack}
-    >
-      {selectedId === 'schedule' ? <CampusPeriod day={day} onChange={onDayChange} /> : null}
-      {selectedId === 'schedule' ? (
-        <>{visibleScheduleWarning ? <ScheduleNotice message={visibleScheduleWarning} onDismiss={dismissScheduleWarning} /> : null}{hasScheduleProjection ? <StudentSchedulePanel key={day} projection={data.scheduleProjection} initialDay={day} navigationLevel={navigation.level === 'closed' ? 'peek' : navigation.level} detailKey={navigation.detailKey} onOpenLesson={(detailKey, scrollTop) => apply({ type: 'open-detail', detailKey, detailContext: periodFor(day).start, scrollTop })} onSaveScroll={scrollTop => apply({ type: 'save-scroll', scrollTop }, true)} onBack={goBack} scheduleState={data.scheduleState} initialScrollTop={navigation.scrollTop} /> : <SchedulePanel key={day} schedule={data.schedule} dayBlocks={data.scheduleDayBlocks} initialDay={day} />}</>
-      ) : selectedId === 'homework' ? (
-        <HomeworkPanel homework={data.homework} />
-      ) : selectedId === 'information' ? (
-        <InfoPanel items={data.today.announcements} />
-      ) : (
-        <GradesPanel api={api} selectedKey={navigation.detailKey} onOpenDetail={(key, scrollTop) => apply({ type: 'open-detail', detailKey: key, scrollTop })} onBackFromDetail={goBack} onSaveScroll={(scrollTop) => apply({ type: 'save-scroll', scrollTop }, true)} initialScrollTop={navigation.scrollTop} />
-      )}
-      <button className="panel-refresh" onClick={onReload}>
-        <RefreshCw size={15} /> Обновить данные
-      </button>
-    </ContextualSheet>
-  ) : undefined;
-  return (
-    <>
-      <SceneFrame
-        variant="student"
-        locations={studentLocations}
-        selectedId={selectedId}
-        onSelect={(id) => open(id as StudentView)}
-        onBack={goBack}
-        backLabel={navigation.level === 'peek' ? 'К острову' : 'Назад'}
-        showBack={Boolean(selectedId) || (navigation.building === 'today' && navigation.level !== 'closed')}
-        sheet={
-          navigation.building === 'today' && navigation.level !== 'closed' ? (
-            <TodaySheet
-              referenceDay={day}
-              scheduleWarning={visibleScheduleWarning}
-              lessons={data.today.schedule}
-              dayBlock={data.today.day_block}
-              homework={data.today.homework}
-              information={data.today.announcements}
-              onOpen={(next) => open(next as StudentView)}
-              onDismissWarning={dismissScheduleWarning}
-              navigationLevel={navigation.level}
-              onExpand={() => apply({ type: 'expand' })}
-              onCollapse={goBack}
-              gradesPreview={<StudentGradesPeek api={api} />}
-              scheduleState={data.scheduleState}
-            />
-          ) : contextual
-        }
-      >
-        <Topbar name={name} onProfile={() => open('profile')} onToday={() => open('today')} right={roleControl} />
-      </SceneFrame>
-      {navigation.building === 'profile' && (
-        <PanelShell
-          title="Профиль"
-          backLabel="Остров"
-          onClose={goBack}
-        >
-          <ProfilePanel profile={data.profile} roleLabel="ученик" />
-          <button className="panel-refresh" onClick={onReload}>
-            <RefreshCw size={15} /> Обновить данные
-          </button>
-        </PanelShell>
-      )}
-    </>
-  );
-}
-
-function TeacherGroups({
-  groups,
-  courses,
-}: {
-  groups: Group[];
-  courses: Array<Record<string, unknown>>;
-}) {
-  const [selected, setSelected] = useState<Group | null>(null);
-  const [detail, setDetail] = useState<TeacherGroupDetail | null>(null);
-  const [tab, setTab] = useState<
-    'overview' | 'students' | 'journal' | 'analytics'
-  >('overview');
-  const choose = async (group: Group) => {
-    setSelected(group);
-    setDetail(null);
-    setTab('overview');
-    try {
-      setDetail(
-        await api<TeacherGroupDetail>(`/api/teacher/groups/${group.id}`),
-      );
-    } catch {
-      setDetail({
-        students: [],
-        grade_histories: [],
-        assessments: [],
-        analytics: {},
-      });
-    }
-  };
-  if (selected) {
-    const average = displayValue(detail?.analytics.average, '—');
-    return (
-      <div className="section-panel">
-        <button
-          className="back-button inline-back"
-          onClick={() => setSelected(null)}
-        >
-          <ChevronLeft size={17} /> Мои группы
-        </button>
-        <div className="panel-intro">
-          <span className="panel-icon">
-            <Users size={21} />
-          </span>
-          <div>
-            <p className="eyebrow">{selected.subject || selected.group_type}</p>
-            <h2>{selected.name}</h2>
-            <p>
-              {selected.student_count || detail?.students.length || 0} учеников
-              · среднее {average}
-            </p>
-          </div>
-        </div>
-        <div className="subtabs">
-          {(['overview', 'students', 'journal', 'analytics'] as const).map(
-            (item) => (
-              <button
-                key={item}
-                className={tab === item ? 'is-active' : ''}
-                onClick={() => setTab(item)}
-              >
-                {
-                  {
-                    overview: 'Обзор',
-                    students: 'Ученики',
-                    journal: 'Журнал',
-                    analytics: 'Аналитика',
-                  }[item]
-                }
-              </button>
-            ),
-          )}
-        </div>
-        {!detail ? (
-          <LoadingState label="Загружаем группу" />
-        ) : tab === 'students' ? (
-          <div className="people-list">
-            {detail.students.map((student, index) => (
-              <div
-                className="person-row"
-                key={displayValue(student.id, String(index))}
-              >
-                <span className="avatar-mini">
-                  {displayValue(student.display_name, '?').slice(0, 1)}
-                </span>
-                <div>
-                  <strong>{displayValue(student.display_name)}</strong>
-                  <small>
-                    {displayValue(student.class_name)} ·{' '}
-                    {displayValue(student.source)}
-                  </small>
-                  {detail.grade_histories
-                    .filter(
-                      (history) =>
-                        displayValue(history.name) ===
-                        displayValue(student.display_name),
-                    )
-                    .map((history) => (
-                      <small key={displayValue(history.name)}>
-                        История: {displayValue(history.average, '—')} среднее ·{' '}
-                        {Array.isArray(history.history)
-                          ? history.history.length
-                          : 0}{' '}
-                        работ
-                      </small>
-                    ))}
-                </div>
-              </div>
-            ))}
-          </div>
-        ) : tab === 'journal' ? (
-          <div className="assessment-list">
-            {detail.assessments.length ? (
-              detail.assessments.map((assessment, index) => (
-                <article
-                  className="assessment-card"
-                  key={displayValue(assessment.id, String(index))}
-                >
-                  <div>
-                    <strong>{displayValue(assessment.title)}</strong>
-                    <small>
-                      {displayValue(assessment.date)} · вес{' '}
-                      {displayValue(assessment.weight, '—')} · максимум{' '}
-                      {displayValue(assessment.max_score, '—')}
-                    </small>
-                  </div>
-                  <span className="count-badge">
-                    {Array.isArray(assessment.results)
-                      ? assessment.results.length
-                      : 0}
-                  </span>
-                </article>
-              ))
-            ) : (
-              <EmptyState
-                icon={BarChart3}
-                title="Журнал не сопоставлен"
-                detail="Журнал для этой группы пока не подключён."
-              />
-            )}
-          </div>
-        ) : tab === 'analytics' ? (
-          <>
-            <div className="metric-grid">
-              <div className="metric-card">
-                <span>Среднее</span>
-                <strong>{average}</strong>
-              </div>
-              <div className="metric-card">
-                <span>Результатов</span>
-                <strong>
-                  {displayValue(detail.analytics.result_count, '0')}
-                </strong>
-              </div>
-              <div className="metric-card">
-                <span>Числовых</span>
-                <strong>
-                  {displayValue(detail.analytics.numeric_count, '0')}
-                </strong>
-              </div>
-            </div>
-            <div className="subsection-title">Распределение статусов</div>
-            <div className="assessment-list">
-              {Object.entries(
-                (detail.analytics.status_distribution || {}) as Record<
-                  string,
-                  unknown
-                >,
-              ).map(([status, count]) => (
-                <div className="context-link" key={status}>
-                  <span>{status}</span>
-                  <strong>{displayValue(count)}</strong>
-                </div>
-              ))}
-              {!Object.keys(detail.analytics.status_distribution || {})
-                .length && (
-                <p className="sync-summary sync-summary--empty">
-                  Статусов пока нет
-                </p>
-              )}
-            </div>
-          </>
-        ) : (
-          <>
-            <div className="metric-grid">
-              <div className="metric-card">
-                <span>Ученики</span>
-                <strong>{detail.students.length}</strong>
-              </div>
-              <div className="metric-card">
-                <span>Работы</span>
-                <strong>{detail.assessments.length}</strong>
-              </div>
-              <div className="metric-card">
-                <span>Среднее</span>
-                <strong>{average}</strong>
-              </div>
-            </div>
-            <div className="subsection-title">
-              <BookOpen size={16} /> Classroom
-            </div>
-            {courses
-              .filter(
-                (course) =>
-                  displayValue(course.group_id) === displayValue(selected.id),
-              )
-              .map((course, index) => (
-                <div className="context-link" key={index}>
-                  <span>{displayValue(course.title, 'Курс')}</span>
-                  <ExternalLink size={15} />
-                </div>
-              ))}
-          </>
-        )}
-      </div>
-    );
-  }
-  return (
-    <div className="section-panel">
-      <div className="panel-intro">
-        <span className="panel-icon">
-          <Users size={21} />
-        </span>
-        <div>
-          <p className="eyebrow">Предметная работа</p>
-          <h2>Мои группы</h2>
-          <p>Назначенные группы и журналы доступны только в пределах школьных назначений.</p>
-        </div>
-      </div>
-      <TeacherRoleJournals api={api} />
-      {groups.length ? (
-        <div className="group-grid">
-          {groups.map((group) => (
-            <button
-              className="group-tile"
-              key={group.id}
-              onClick={() => void choose(group)}
-            >
-              <span className="group-tile__icon">
-                <School size={20} />
-              </span>
-              <div>
-                <strong>{group.display_name || group.name}</strong>
-                <small>
-                  {group.subject || humanGroupType(group.group_type)} ·{' '}
-                  {group.student_count || 0} учеников
-                </small>
-              </div>
-              <ChevronRight size={17} />
-            </button>
-          ))}
-        </div>
-      ) : (
-        <EmptyState
-          icon={Users}
-          title="Нет назначенных групп"
-          detail="Группы появятся после назначения школой."
-        />
-      )}
-    </div>
-  );
-}
-function TeacherApp({
-  data,
-  onLogout,
-  onReload,
-  onOpenAdmin,
-  roleControl,
-  day,
-  onDayChange,
-  scheduleWarning,
-}: {
-  data: TeacherData;
-  onLogout: () => void;
-  onReload: () => void;
-  onOpenAdmin?: () => void;
-  roleControl?: React.ReactNode;
-  day: string;
-  onDayChange: (day: string) => void;
-  scheduleWarning: string;
-}) {
-  const [view, setView] = useCampusScreen<NonNullable<TeacherView>>(teacherScreens);
-  const homeroom = data.groups.find((group) => group.is_homeroom);
-  const teacherLocations: SceneHotspot[] = teacherCampusLocations
-    .filter((location) => location.id !== 'homeroom' || Boolean(homeroom))
-    .map((location) => ({ ...location, icon: location.id }));
-  const selectedId = view && view !== 'profile' ? view : null;
-  const nextTeacherLesson = [...data.schedule]
-    .filter((lesson) => lesson.lesson_date >= day)
-    .sort((a, b) =>
-      `${a.lesson_date}${a.start_time}`.localeCompare(
-        `${b.lesson_date}${b.start_time}`,
-      ),
-    )[0];
-  const subjectGroups = data.groups.filter((group) => !group.is_homeroom);
-  const teacherPeek =
-    selectedId === 'schedule' ? (
-      scheduleWarning ? <ScheduleNotice message={scheduleWarning} /> : <SheetSummary
-        icon="schedule"
-        label={
-          nextTeacherLesson
-            ? formatDate(nextTeacherLesson.lesson_date, true)
-            : 'Расписание'
-        }
-        value={
-          nextTeacherLesson
-            ? `${formatLessonTime(nextTeacherLesson.start_time) || 'Время не указано'} · ${nextTeacherLesson.subject}${nextTeacherLesson.activity_format === 'independent_practice' ? ' · Самостоятельная практика' : ''}`
-            : 'Ближайших занятий нет'
-        }
-        detail={nextTeacherLesson?.audience || undefined}
-      />
-    ) : selectedId === 'groups' ? (
-      <SheetSummary
-        icon="groups"
-        label="Предметные группы"
-        value={
-          subjectGroups.length
-            ? `${subjectGroups.length} групп`
-            : 'Назначенных групп нет'
-        }
-        detail={subjectGroups[0]?.name}
-      />
-    ) : selectedId === 'homeroom' ? (
-      <SheetSummary
-        icon="homeroom"
-        label="Классное руководство"
-        value={homeroom?.name || 'Класс не назначен'}
-        detail={
-          homeroom?.student_count
-            ? `${homeroom.student_count} учеников`
-            : undefined
-        }
-      />
-    ) : (
-      <SheetSummary
-        icon="information"
-        label="Для сотрудников"
-        value={data.information[0]?.title || 'Новых сообщений нет'}
-        detail={data.information[0]?.author_name}
-      />
-    );
-  const contextual = selectedId ? (
-    <ContextualSheet
-      title={
-        teacherLocations.find((item) => item.id === selectedId)?.label ||
-        'Кампус'
-      }
-      icon={selectedId}
-      kicker="Рабочая зона кампуса"
-      peek={teacherPeek}
-    >
-      {selectedId === 'schedule' ? <CampusPeriod day={day} onChange={onDayChange} /> : null}
-      {selectedId === 'schedule' ? (
-        scheduleWarning ? <ScheduleNotice message={scheduleWarning} /> : <SchedulePanel key={day} schedule={data.schedule} dayModes={data.dayModes} initialDay={day} />
-      ) : selectedId === 'groups' ? (
-        <TeacherGroups
-          groups={data.groups.filter((group) => !group.is_homeroom)}
-          courses={data.courses}
-        />
-      ) : selectedId === 'homeroom' ? (
-        <TeacherGroups
-          groups={homeroom ? [homeroom] : []}
-          courses={data.courses}
-        />
-      ) : (
-        <InfoPanel items={data.information} staff />
-      )}
-      <button className="panel-refresh" onClick={onReload}>
-        <RefreshCw size={15} /> Обновить
-      </button>
-      <button className="panel-refresh" onClick={onLogout}>
-        <LogOut size={15} /> Завершить сессию
-      </button>
-    </ContextualSheet>
-  ) : undefined;
-  return (
-    <>
-      <SceneFrame
-        variant="teacher"
-        locations={teacherLocations}
-        selectedId={selectedId}
-        onSelect={(id) => setView(id as TeacherView)}
-        onBack={() => setView(null)}
-        sheet={
-          contextual || (
-            <TodaySheet
-              referenceDay={day}
-              scheduleWarning={view === 'profile' ? '' : scheduleWarning}
-              lessons={data.today}
-              information={data.information}
-              teacher
-              onOpen={(next) => setView(next as TeacherView)}
-            />
-          )
-        }
-      >
-        <Topbar
-          name={data.profile?.user.display_name || "Учитель"}
-          onProfile={() => setView('profile')}
-          right={
-            roleControl || (onOpenAdmin && (
-              <button className="top-action" onClick={onOpenAdmin}>
-                <ShieldCheck size={16} /> <span>Admin</span>
-              </button>
-            ))
-          }
-        />
-      </SceneFrame>
-      {view === 'profile' && (
-        <PanelShell
-          title="Профиль"
-          backLabel="Кампус"
-          onClose={() => setView(null)}
-        >
-          <ProfilePanel
-            profile={data.profile || undefined}
-            roleLabel={onOpenAdmin ? 'Учитель · Администратор' : 'Учитель'}
-          />
-          <button className="panel-refresh" onClick={onReload}>
-            <RefreshCw size={15} /> Обновить
-          </button>
-          <button className="panel-refresh" onClick={onLogout}>
-            <LogOut size={15} /> Завершить сессию
-          </button>
-        </PanelShell>
-      )}
-    </>
-  );
-}
-
 function PendingState({
   state,
   onRetry,
@@ -1826,6 +483,8 @@ function PendingState({
           'Подключитесь к Острову',
           'Откройте школьного бота и отправьте заявку. После подтверждения администратором вы сможете войти.',
         ]
+      : state === 'unmapped_profile'
+        ? ['Школьный профиль не сопоставлен', 'Обратитесь к администратору школы для проверки привязки.']
       : state === 'revoked'
         ? ['Доступ приостановлен', 'Обратитесь к администратору школы, чтобы восстановить доступ.']
       : state === 'reopen_telegram'
@@ -1865,32 +524,465 @@ function PendingState({
   );
 }
 
+
+type TeacherGroupDetail = {
+  students: Array<Record<string, unknown>>;
+  grade_histories: Array<Record<string, unknown>>;
+  assessments: Array<Record<string, unknown>>;
+  analytics: Record<string, unknown>;
+};
+type DayMode = { date: string; mode: 'online' | 'sdep'; class_name?: string };
+type SchoolSchedule = StudentScheduleProjection & { state?: string; publications?: unknown[]; day_modes?: DayMode[] };
+type StudentToday = { schedule?: Lesson[]; announcements?: Information[] };
+type TeacherHome = { schedule?: Lesson[]; groups?: Group[]; information?: Information[] };
+type LoadResult<T> = { value?: T; status: 'loading' | 'ready' | 'failed'; receivedAt?: number };
+
+const schoolDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Moscow', year: 'numeric', month: '2-digit', day: '2-digit' });
+const schoolTime = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Moscow', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+
+function schoolClock(now = new Date()) {
+  const parts = schoolDate.formatToParts(now);
+  const datePart = (name: string) => parts.find(part => part.type === name)?.value;
+  return { day: [datePart('year'), datePart('month'), datePart('day')].join('-'), minutes: clockMinutes(schoolTime.format(now)) };
+}
+
+function clockMinutes(raw: string | null | undefined) {
+  const time = formatLessonTime(raw);
+  if (!time) return -1;
+  const [hour, minute] = time.split(':').map(Number);
+  return hour * 60 + minute;
+}
+
+function daysOfWeek(day: string) {
+  const start = new Date(periodFor(day).start + 'T12:00:00');
+  return Array.from({ length: 7 }, (_, index) => {
+    const date = new Date(start);
+    date.setDate(start.getDate() + index);
+    return dateISO(date);
+  });
+}
+
+function scheduleMessage(state: string) {
+  if (['not_published', 'canonical_not_materialized', 'draft', 'superseded'].includes(state)) return { code: 'unpublished', title: 'Неделя не опубликована', detail: 'Для этой недели школа ещё не опубликовала расписание.' };
+  if (/unavailable|not_available|missing|not_configured|error|blocked|disabled|not_found/.test(state)) return { code: 'unavailable', title: 'Расписание недоступно', detail: 'Повторите загрузку, когда источник снова будет доступен.' };
+  return { code: 'empty', title: 'Занятий нет', detail: 'На этот день нет занятий в опубликованном расписании.' };
+}
+
+function useCampusRequest<T>(path: string | null, revision: number, onAccessError: (error: ApiError) => void): LoadResult<T> {
+  const [current, setCurrent] = useState<(LoadResult<T> & { path: string }) | null>(null);
+  const cache = useRef(new Map<string, { value: T; receivedAt: number }>());
+  useEffect(() => {
+    if (!path) return;
+    const requestPath = path;
+    const controller = new AbortController();
+    setCurrent({ ...cache.current.get(requestPath), path: requestPath, status: 'loading' });
+    const load = async () => {
+      try {
+        const value = await api<T>(requestPath, { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        const receivedAt = Date.now();
+        if (cache.current.size >= 5 && !cache.current.has(requestPath)) {
+          const oldest = cache.current.keys().next().value;
+          if (oldest) cache.current.delete(oldest);
+        }
+        cache.current.set(requestPath, { value, receivedAt });
+        setCurrent({ path: requestPath, value, status: 'ready', receivedAt });
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+          cache.current.clear();
+          setCurrent({ path: requestPath, status: 'failed' });
+          onAccessError(error);
+        } else {
+          setCurrent({ ...cache.current.get(requestPath), path: requestPath, status: 'failed' });
+        }
+      }
+    };
+    void load();
+    return () => controller.abort();
+  }, [path, revision, onAccessError]);
+  return current?.path === path ? current : { status: 'loading' as const };
+}
+
+function SourceNotice({ source, retry }: { source: LoadResult<unknown>; retry?: () => void }) {
+  if (source.status === 'ready' || source.status === 'loading' && source.value !== undefined) return null;
+  return <div className="harbor-notice"><output>
+    {source.status === 'loading' ? 'Загружаем данные…' : source.value === undefined ? 'Источник временно недоступен.' :
+      'Последний успешный снимок от ' + new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(source.receivedAt) + '. Источник временно недоступен.'}
+    </output>{source.status === 'failed' && retry ? <button type="button" className="harbor-retry" onClick={retry}>Повторить</button> : null}
+  </div>;
+}
+
+const buildings: CampusBuilding[] = ['today', 'directory', 'schedule', 'homework', 'grades', 'groups', 'homeroom', 'information', 'profile'];
+
+function navigationFromUrl(identityKey: string): CampusNavigationState {
+  if (typeof window === 'undefined') return initialCampusNavigation;
+  const storedIdentity = window.history.state?.campusIdentity;
+  if (typeof storedIdentity === 'string' && storedIdentity !== identityKey) return initialCampusNavigation;
+  if (storedIdentity === identityKey && window.history.state?.campusNavigation) return campusNavigationFromHistory(window.history.state.campusNavigation);
+  const screen = new URLSearchParams(window.location.search).get('screen') as CampusBuilding | null;
+  return screen && buildings.includes(screen) ? { ...initialCampusNavigation, building: screen, level: 'peek' } : initialCampusNavigation;
+}
+
+function useHarborNavigation(identityKey: string, scheduleContext: string) {
+  const [navigation, dispatch] = useReducer(campusNavigationReducer, identityKey, navigationFromUrl);
+  const latest = useRef(navigation);
+  const write = useCallback((next: CampusNavigationState, replace: boolean) => {
+    const url = new URL(window.location.href);
+    if (next.building && next.building !== 'directory') url.searchParams.set('screen', next.building);
+    else url.searchParams.delete('screen');
+    if (!url.searchParams.has('embeddedPreview')) {
+      if (scheduleContext === schoolClock().day) url.searchParams.delete('date');
+      else url.searchParams.set('date', scheduleContext);
+    }
+    const state = { ...window.history.state, campusIdentity: identityKey, campusNavigation: next };
+    if (replace) window.history.replaceState(state, '', url);
+    else window.history.pushState(state, '', url);
+    latest.current = next;
+    dispatch({ type: 'restore', state: next });
+  }, [identityKey, scheduleContext]);
+
+  const apply = useCallback((action: CampusNavigationAction, replace = false) => {
+    const previous = latest.current;
+    const next = campusNavigationReducer(previous, action);
+    if (next !== previous) write(next, replace);
+  }, [write]);
+
+  const open = useCallback((building: CampusBuilding, detailKey?: string) => {
+    const previous = latest.current;
+    const next = campusNavigationReducer(previous, { type: 'open-building', building });
+    // Selecting a site in the directory keeps its place as the first entry above the island.
+    next.historyDepth = previous.building ? previous.historyDepth : 1;
+    write(next, Boolean(previous.building));
+    if (detailKey) {
+      apply({ type: 'expand' });
+      apply({ type: 'open-detail', detailKey, detailContext: scheduleContext });
+    }
+  }, [apply, scheduleContext, write]);
+
+  useEffect(() => {
+    const safe = campusNavigationForContext(latest.current, scheduleContext);
+    if (safe !== latest.current) write(safe, true);
+    const restore = () => {
+      const candidate = navigationFromUrl(identityKey);
+      write(campusNavigationForContext(candidate, scheduleContext), true);
+    };
+    window.addEventListener('popstate', restore);
+    return () => window.removeEventListener('popstate', restore);
+  }, [identityKey, scheduleContext, write]);
+
+  useEffect(() => {
+    write(latest.current, true);
+  }, [write]);
+
+  const back = useCallback(() => {
+    const state = latest.current;
+    if (state.historyDepth > 0) window.history.back();
+    else if (state.level === 'detail') apply({ type: 'close-detail' }, true);
+    else if (state.level === 'expanded') apply({ type: 'collapse' }, true);
+    else apply({ type: 'close' }, true);
+  }, [apply]);
+
+  const close = useCallback(() => {
+    const depth = latest.current.historyDepth;
+    if (depth > 0) {
+      latest.current = initialCampusNavigation;
+      dispatch({ type: 'restore', state: initialCampusNavigation });
+      window.history.go(-depth);
+    } else apply({ type: 'close' }, true);
+  }, [apply]);
+
+  useTelegramBack(navigation.level !== 'closed', back);
+  return { navigation, apply, open, back, close };
+}
+
+function teacherLessonKey(lesson: Lesson, index: number) {
+  return ['teacher-lesson', lesson.lesson_date, lesson.start_time, index].join(':');
+}
+
+function lessonPlace(room?: string | null, format?: string | null, fallback?: string | null) {
+  if (format === 'independent_practice') return [room ? normalizeRoomDisplay(room) : '', 'Самостоятельная практика'].filter(Boolean).join(' · ');
+  return (room ? normalizeRoomDisplay(room) : '') || fallback || 'Место уточняется';
+}
+
+function handbookLessons(studentSchedule: StudentScheduleDay[], teachers: Lesson[], day: string, clock: ReturnType<typeof schoolClock>, mode: DayMode | undefined, source: LoadResult<SchoolSchedule>): { lead: HarborLesson; following: HarborLesson[] } {
+  const entries = [
+    ...studentSchedule.flatMap(entry => entry.items.flatMap((item, index) => item.state === 'no_lesson' ? [] : [{
+      detailKey: scheduleDetailKey(item, index), date: item.date, start: item.slot.start, end: item.slot.end,
+      name: item.state === 'conflict' ? item.conflict?.alternatives.map(row => row.title).join(' / ') || 'Расписание уточняется' :
+        item.state === 'special_event' ? item.special_event?.title || 'Событие' : item.canonical_title || 'Занятие',
+      place: lessonPlace(item.room, item.activity_format, entry.mode === 'online' ? 'Онлайн' : ''),
+      context: [item.activity_format === 'independent_practice' ? item.responsible_teacher : item.teacher,
+        Array.isArray(item.group_context) ? item.group_context.join(' · ') : item.group_context].filter(Boolean).join(' · '),
+    }])),
+    ...teachers.map((item, index) => ({
+      detailKey: teacherLessonKey(item, index), date: item.lesson_date, start: item.start_time, end: item.end_time,
+      name: item.subject, place: lessonPlace(item.room, item.activity_format, item.audience),
+      context: item.room ? item.audience || undefined : undefined,
+    })),
+  ].filter(item => item.date >= day && clockMinutes(item.start) >= 0).sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start));
+  const currentMinutes = day === clock.day ? clock.minutes : -1;
+  const during = entries.find(item => item.date === day && clockMinutes(item.start) <= currentMinutes && clockMinutes(item.end) > currentMinutes);
+  const upcoming = entries.filter(item => item.date > day || clockMinutes(item.start) >= currentMinutes);
+  const selected = during || upcoming[0];
+  const show = (item: typeof selected, label: string) => ({
+    label, name: item.name, detailKey: item.detailKey, date: item.date, place: item.place, context: item.context,
+    time: [item.date !== day ? formatDate(item.date) : '', formatLessonTimeRange(item.start, item.end)].filter(Boolean).join(' · '),
+  });
+  const following = upcoming.filter(item => item !== selected).slice(0, 3).map(item => show(item, 'Дальше'));
+  const state = scheduleMessage(source.value?.state || '');
+  if (!source.value) return { lead: { label: 'Расписание', name: source.status === 'loading' ? 'Загружаем расписание…' : 'Расписание недоступно' }, following: [] };
+  if (state.code !== 'empty') return { lead: { label: 'Расписание', name: state.title }, following: [] };
+  if (mode?.mode === 'sdep' && (!selected || selected.date > day)) return { lead: { label: 'Сегодня по расписанию', name: 'Самостоятельная работа', place: mode.class_name }, following };
+  if (selected) return { lead: show(selected, during ? 'Сейчас по расписанию' : 'Ближайшее занятие'), following };
+  return { lead: { label: 'Расписание', name: entries.some(item => item.date === day) ? 'Учебный день закончен' : 'Ближайших занятий нет', place: mode?.mode === 'online' ? 'Дистанционный день' : undefined }, following: [] };
+}
+
+function TeacherSchedule({ schedule, dayModes, selectedDay, onDayChange, detailKey, onOpenLesson, scheduleState }: {
+  schedule: Lesson[]; dayModes: DayMode[]; selectedDay: string; onDayChange: (day: string) => void;
+  detailKey: string | null; onOpenLesson: (key: string) => void; scheduleState: string;
+}) {
+  const detail = schedule.find((entry, index) => teacherLessonKey(entry, index) === detailKey);
+  if (detail) return <div className="harbor-entry-detail"><h3>{detail.subject}</h3><p>{formatDate(detail.lesson_date, true)} · {formatLessonTimeRange(detail.start_time, detail.end_time)}</p><LessonRow lesson={detail} /></div>;
+  const selected = schedule.map((entry, index) => ({ entry, key: teacherLessonKey(entry, index) })).filter(({ entry }) => entry.lesson_date === selectedDay).sort((a, b) => a.entry.start_time.localeCompare(b.entry.start_time));
+  const modes = [...new Map(dayModes.filter(item => item.date === selectedDay).map(item => [item.mode + ':' + (item.class_name || ''), item])).values()];
+  const empty = scheduleMessage(scheduleState);
+  return <div className="section-panel">
+    <div className="day-picker">{daysOfWeek(selectedDay).map(day => <button type="button" key={day} className={day === selectedDay ? 'is-active' : ''} aria-pressed={day === selectedDay} aria-label={formatDate(day, true)} onClick={() => onDayChange(day)}><small>{shortWeekdayForDate(day)}</small><strong>{day.slice(8)}</strong></button>)}</div>
+    <div className="panel-date"><strong>{formatDate(selectedDay, true)}</strong><span>{empty.code === 'empty' ? formatStudentLessonCount(selected.length) : empty.title}</span></div>
+    {modes.map((item, index) => <div key={index} className={'campus-day-mode ' + item.mode}><strong>{item.mode === 'sdep' ? 'SDEP' : 'Онлайн'}</strong><span>{item.mode === 'sdep' ? 'Самостоятельная работа по расписанию' : 'Занятия проходят дистанционно'}{item.class_name ? ' · ' + item.class_name : ''}</span></div>)}
+    {selected.length ? <div className="lesson-stack">{selected.map(({ entry, key }) => <div className="harbor-teacher-lesson" key={key}><LessonRow lesson={entry} /><button aria-label={'Подробности урока: ' + entry.subject} onClick={() => onOpenLesson(key)}><ChevronRight size={18} /></button></div>)}</div> : !modes.length ? <EmptyState icon={CalendarDays} title={empty.title} detail={empty.detail} /> : null}
+  </div>;
+}
+
+
+
+function HomeworkRoom({ items, submissions, detailKey, open, filter, setFilter }: { items: Homework[]; submissions: Submission[]; detailKey: string | null; open: (key: string) => void; filter: string; setFilter: (value: string) => void }) {
+  const selected = items.find(item => homeworkKey(item) === detailKey);
+  if (selected) return <div className="harbor-entry-detail"><h3>{selected.title}</h3><p>{[selected.course_title, formatDue(selected.due_at), courseworkStatus(selected, submissions)].filter(Boolean).join(' · ')}</p>
+    {selected.description ? <p>{selected.description}</p> : null}
+    {selected.alternate_link && /^https:\/\//i.test(selected.alternate_link) ? <a href={selected.alternate_link} target="_blank" rel="noreferrer">Открыть в Classroom <ExternalLink size={15} /></a> : null}
+  </div>;
+  const visible = items.filter(item => (item.title + ' ' + (item.course_title || '')).toLocaleLowerCase('ru').includes(filter.toLocaleLowerCase('ru')));
+  return <>
+    {items.length ? <input className="harbor-filter" aria-label="Поиск задания" placeholder="Поиск задания" type="search" value={filter} onChange={event => setFilter(event.target.value)} /> : null}
+    {visible.length ? <div className="harbor-entry-list">{visible.map(item => <button type="button" key={homeworkKey(item)} onClick={() => open(homeworkKey(item))}><span><strong>{item.title}</strong><small>{[item.course_title, formatDue(item.due_at), courseworkStatus(item, submissions)].filter(Boolean).join(' · ')}</small></span><ChevronRight size={17} aria-hidden="true" /></button>)}</div> : <EmptyState icon={BookOpen} title={items.length ? 'Задания не найдены' : 'Нет опубликованных заданий'} detail={items.length ? 'Измените поисковый запрос.' : 'Задания появятся после публикации в Classroom.'} />}
+  </>;
+}
+
+function InformationRoom({ items, detailKey, open }: { items: Information[]; detailKey: string | null; open: (key: string) => void }) {
+  const newsKey = (item: Information, index: number) => 'news:' + (item.id || index);
+  const selected = items.find((item, index) => newsKey(item, index) === detailKey);
+  if (selected) return <div className="harbor-entry-detail"><h3>{selected.title}</h3><p>{selected.body || selected.content}</p>{selected.author_name ? <small>{selected.author_name}</small> : null}</div>;
+  return items.length ? <div className="harbor-entry-list">{items.map((item, index) => <button type="button" key={newsKey(item, index)} onClick={() => open(newsKey(item, index))}><span><strong>{item.title}</strong><small>{[item.pinned ? 'Закреплено' : '', item.author_name].filter(Boolean).join(' · ')}</small></span><ChevronRight size={17} aria-hidden="true" /></button>)}</div> :
+    <EmptyState icon={Megaphone} title="Новых сообщений нет" detail="Здесь появятся объявления для вашей аудитории." />;
+}
+
+const groupTabs = ['overview', 'students', 'journal', 'analytics'] as const;
+type GroupTab = typeof groupTabs[number];
+const tabNames: Record<GroupTab, string> = { overview: 'Обзор', students: 'Ученики', journal: 'Работы', analytics: 'Показатели' };
+function GroupRoom({ groups, courses, detailKey, teachingRevision, open, onAccessError, retry, tabs, onTabChange, search, setSearch }: {
+  groups: Group[]; courses: Array<Record<string, unknown>>; detailKey: string | null; teachingRevision: number;
+  open: (key: string) => void; onAccessError: (error: ApiError) => void; retry: () => void;
+  tabs: Record<string, GroupTab>; onTabChange: (group: string, tab: GroupTab) => void;
+  search: string; setSearch: (value: string) => void;
+}) {
+  const selectedId = detailKey?.split(':')[1] || '';
+  const selected = groups.find(group => String(group.id) === selectedId);
+  const checkGroupAccess = useCallback((error: ApiError) => {
+    if (error.status === 401) onAccessError(error);
+  }, [onAccessError]);
+  const groupData = useCampusRequest<TeacherGroupDetail>(selected ? '/api/teacher/groups/' + encodeURIComponent(selectedId) : null, teachingRevision, checkGroupAccess);
+  const detail = groupData.value;
+  const tab = tabs[selectedId] || 'overview';
+  const groupName = (group: Group) => group.display_name || group.name || 'Школьная группа';
+  const visibleGroups = groups.filter(group => (groupName(group) + ' ' + (group.subject || '')).toLocaleLowerCase('ru').includes(search.toLocaleLowerCase('ru')));
+  const studentKey = (student: Record<string, unknown>, index: number) => 'group:' + selectedId + ':student:' + (displayValue(student.id) || String(index));
+  const workKey = (work: Record<string, unknown>, index: number) => 'group:' + selectedId + ':work:' + (displayValue(work.id) || String(index));
+  const student = detail?.students.find((item, index) => studentKey(item, index) === detailKey);
+  const work = detail?.assessments.find((item, index) => workKey(item, index) === detailKey);
+  if (!selected) return <>{groups.length ? <input className="harbor-filter" type="search" aria-label="Поиск группы" placeholder="Поиск группы" value={search} onChange={event => setSearch(event.target.value)} /> : null}
+    {visibleGroups.length ? <div className="harbor-entry-list">{visibleGroups.map(group => <button type="button" key={group.id} onClick={() => open('group:' + group.id)}><Users size={20} /><span><strong>{groupName(group)}</strong><small>{[group.subject || humanGroupType(group.group_type), group.student_count != null ? group.student_count + ' учеников' : ''].filter(Boolean).join(' · ')}</small></span><ChevronRight size={17} /></button>)}</div> : <EmptyState icon={Users} title={groups.length ? 'Группы не найдены' : 'Нет назначенных групп'} detail={groups.length ? 'Измените поисковый запрос.' : 'Группы появятся после назначения школой.'} />}
+  </>;
+  if (student) {
+    const history = detail?.grade_histories.find(row => Boolean(displayValue(student.identity_id) && displayValue(row.identity_id) === displayValue(student.identity_id)) || Boolean(displayValue(student.id) && displayValue(row.journal_student_id) === displayValue(student.id)));
+    const results = Array.isArray(history?.history) ? history.history as Array<Record<string, unknown>> : [];
+    return <div className="harbor-entry-detail"><h3>{displayValue(student.display_name, 'Ученик')}</h3><p>{displayValue(student.class_name) || groupName(selected)}</p><SourceNotice source={groupData} retry={retry} />
+      {results.length ? <ul>{results.map((result, index) => <li key={index}>{[displayValue(result.title || result.assessment_title, 'Работа'), displayValue(result.score ?? result.numeric_score), displayValue(result.status)].filter(Boolean).join(' · ')}</li>)}</ul> : <p>Сопоставленных результатов нет.</p>}
+    </div>;
+  }
+  if (work) {
+    const results = Array.isArray(work.results) ? work.results as Array<Record<string, unknown>> : [];
+    return <div className="harbor-entry-detail"><h3>{displayValue(work.title, 'Работа')}</h3><p>{[displayValue(work.date), work.max_score != null ? 'Максимум ' + displayValue(work.max_score) : ''].filter(Boolean).join(' · ')}</p><SourceNotice source={groupData} retry={retry} />
+      {results.length ? <ul>{results.map((result, index) => <li key={index}>{[displayValue(result.student_name ?? result.name, 'Ученик'), displayValue(result.score ?? result.numeric_score), displayValue(result.status)].filter(Boolean).join(' · ')}</li>)}</ul> : <p>Опубликованных результатов нет.</p>}
+    </div>;
+  }
+  return <div className="harbor-entry-detail">
+    <h3>{groupName(selected)}</h3>
+    <div className="subtabs">{groupTabs.map(item => <button type="button" key={item} className={item === tab ? 'is-active' : ''} aria-pressed={item === tab} onClick={() => onTabChange(selectedId, item)}>{tabNames[item]}</button>)}</div>
+    <SourceNotice source={groupData} retry={retry} />
+    {detail ? tab === 'students' ? <div className="harbor-entry-list">
+      {detail.students.length ? detail.students.map((item, index) => <button type="button" key={studentKey(item, index)} onClick={() => open(studentKey(item, index))}><span><strong>{displayValue(item.display_name)}</strong><small>{displayValue(item.class_name)}</small></span><ChevronRight size={17} /></button>) : <p>Подтверждённого состава нет.</p>}
+    </div> : tab === 'journal' ? <div className="harbor-entry-list">
+      {detail.assessments.length ? detail.assessments.map((item, index) => <button type="button" key={workKey(item, index)} onClick={() => open(workKey(item, index))}><span><strong>{displayValue(item.title)}</strong><small>{displayValue(item.date)}</small></span><ChevronRight size={17} /></button>) : <p>Подключённых работ нет.</p>}
+    </div> : tab === 'analytics' ? <dl className="harbor-group-metrics">
+      <div><dt>Результатов</dt><dd>{displayValue(detail.analytics.result_count, '—')}</dd></div>
+      <div><dt>Числовых результатов</dt><dd>{displayValue(detail.analytics.numeric_count, '—')}</dd></div>
+    </dl> : <>
+      <p>{detail.students.length} учеников · {detail.assessments.length} работ</p>
+      {courses.filter(course => String(course.group_id) === selectedId).map((item, index) => <p key={index}>{displayValue(item.title, 'Курс Classroom')}</p>)}
+    </> : null}
+  </div>;
+}
+
+function CampusRoleApp({
+  role, identityKey, accountKey, day, clock, revision, onDayChange, onReload, onLogout, onAccessError, roleControl, embedded,
+}: {
+  role: 'student' | 'teacher'; identityKey: string; accountKey: string; day: string; clock: ReturnType<typeof schoolClock>; revision: number;
+  onDayChange: (day: string) => void; onReload: () => void; onLogout: () => void; onAccessError: (error: ApiError) => void; roleControl?: React.ReactNode; embedded: boolean;
+}) {
+  const period = periodFor(day);
+  const { navigation, apply, open, back, close } = useHarborNavigation(identityKey, day);
+  const teacher = role === 'teacher';
+  const [homeworkFilter, setHomeworkFilter] = useState('');
+  const [groupFilter, setGroupFilter] = useState('');
+  const [groupTabsState, setGroupTabs] = useState<Record<string, GroupTab>>({});
+  const [journalPeriod, setJournalPeriod] = useState('current');
+  const [dismissedWarnings, setDismissedWarnings] = useState<string[]>([]);
+  const profile = useCampusRequest<Profile>('/api/' + role + '/profile', revision, onAccessError);
+  const schedule = useCampusRequest<SchoolSchedule>('/api/' + role + '/schedule?start_day=' + period.start + '&end_day=' + period.end, revision, onAccessError);
+  const studentToday = useCampusRequest<StudentToday>(teacher ? null : '/api/student/today?day=' + clock.day + '&summary_only=true', revision, onAccessError);
+  const teacherHome = useCampusRequest<TeacherHome>(teacher ? '/api/teacher/home?day=' + clock.day + '&summary_only=true' : null, revision, onAccessError);
+  const homework = useCampusRequest<Coursework>(!teacher && navigation.building === 'homework' ? '/api/student/homework' : null, revision, onAccessError);
+  const courses = useCampusRequest<{ items: Array<Record<string, unknown>> }>(teacher && (navigation.building === 'groups' || navigation.building === 'homeroom') ? '/api/teacher/courses' : null, revision, onAccessError);
+  const roleApi = useCallback(async function requestRoleData<T>(path: string, options?: RequestInit) {
+    try { return await api<T>(path, options); }
+    catch (error) {
+      if (error instanceof ApiError && error.status === 401) onAccessError(error);
+      throw error;
+    }
+  }, [onAccessError]);
+  const previewLoaded = Boolean(profile.value?.user);
+  useEffect(() => {
+    if (!embedded) return;
+    if (previewLoaded) window.parent.postMessage({ type: 'my-island:preview-loaded' }, window.location.origin);
+    else if (profile.status === 'failed') window.parent.postMessage({ type: 'my-island:preview-error', message: 'Не удалось загрузить профиль.' }, window.location.origin);
+  }, [embedded, previewLoaded, profile.status]);
+  if (!profile.value) return profile.status === 'failed' ? <PendingState state="api_error" onRetry={onReload} /> : <main className="status-screen"><LoadingState label="Загружаем профиль…" /></main>;
+  if (!profile.value.user) return <PendingState state="unmapped_profile" onRetry={onReload} />;
+
+  const studentDays: StudentScheduleDay[] = teacher ? [] : Array.isArray(schedule.value?.days) ? schedule.value.days : campusStudentDays(schedule.value?.items || [], schedule.value?.day_modes);
+  const teacherLessons = teacher ? campusLessons(schedule.value?.items) : [];
+  const modes = schedule.value?.day_modes || [];
+  const matchingMode = modes.find(item => item.date === day && item.mode === 'sdep') || modes.find(item => item.date === day);
+  const studentMode = studentDays.find(item => item.date === day);
+  const guide = handbookLessons(studentDays, teacherLessons, day, clock, matchingMode || (studentMode?.special?.kind === 'sdep' ? { date: day, mode: 'sdep' } : undefined), schedule);
+  const homeGroups = teacherHome.value?.groups || [];
+  const confirmedHomeroom = homeGroups.filter(item => item.is_homeroom);
+  const assignments = homeGroups.filter(item => !item.is_homeroom);
+  const information = teacher ? teacherHome.value?.information || [] : studentToday.value?.announcements || [];
+  const homeworkItems = (homework.value?.items || []).filter(item => !item.state || item.state.toUpperCase() === 'PUBLISHED');
+  const world = teacher ? 'faculty' : harborWorldForClass(profile.value.user.class_name);
+  const entries: Array<{ id: HarborBuilding; building: CampusBuilding; title: string; icon: typeof Users }> = [
+    { id: 'schedule', building: 'schedule', title: 'Расписание', icon: CalendarDays },
+    { id: 'work', building: teacher ? 'groups' : 'homework', title: teacher ? 'Группы' : 'Домашние задания', icon: teacher ? Users : BookOpen },
+    { id: 'results', building: 'grades', title: teacher ? 'Журналы' : 'Оценки', icon: BarChart3 },
+    { id: 'news', building: 'information', title: 'Информация', icon: Megaphone },
+    { id: 'profile', building: 'profile', title: 'Профиль', icon: UserRound },
+  ];
+  if (confirmedHomeroom.length) entries.splice(1, 0, { id: 'homeroom', building: 'homeroom', title: 'Мой класс', icon: Users });
+  const locations: HarborLocation[] = entries.map(({ building, ...entry }) => ({ ...entry, open: () => open(building) }));
+  const selected = entries.find(item => item.building === navigation.building);
+  const detailKey = navigation.detailKey;
+  const openDetail = (key: string) => apply({ type: 'open-detail', detailKey: key, detailContext: navigation.building === 'schedule' ? day : null });
+  const toggle = () => navigation.level === 'peek' ? apply({ type: 'expand' }) : back();
+  const section = navigation.building;
+  const settings = detailKey === 'settings';
+  const profileSource = <SourceNotice source={profile} retry={onReload} />;
+  const profileRoom = <>{profileSource}<ProfilePanel profile={profile.value} roleLabel={teacher ? 'Преподаватель' : 'Ученик'} />
+    <div className="harbor-profile-actions"><button type="button" onClick={() => openDetail('settings')}><Settings size={19} /> Настройки</button><button type="button" onClick={onReload}><RefreshCw size={17} /> Обновить данные</button><button type="button" onClick={onLogout}><LogOut size={17} /> {embedded ? 'В админку' : 'Завершить сессию'}</button></div>
+  </>;
+  const scheduleState = schedule.value?.state || '';
+  const scheduleNoticeKey = 'my-island:harbor:notice:' + identityKey + ':' + period.start + ':' + scheduleState;
+  const scheduleStatus = scheduleMessage(scheduleState);
+  const scheduleNotice = scheduleStatus.code !== 'empty' && !dismissedWarnings.includes(scheduleNoticeKey) && !window.sessionStorage.getItem(scheduleNoticeKey) ?
+    <div className="harbor-notice campus-schedule-notice"><strong>{scheduleStatus.title}</strong><p>{scheduleStatus.detail}</p><button type="button" aria-label="Закрыть предупреждение о расписании" onClick={() => {
+      setDismissedWarnings(previous => [...previous, scheduleNoticeKey]);
+      window.sessionStorage.setItem(scheduleNoticeKey, 'dismissed');
+    }}><X size={17} /></button></div> : null;
+  const scheduleDetail = (section === 'schedule' || section === 'today') && Boolean(detailKey);
+  const dayPanel = <>
+    {!scheduleDetail ? <CampusPeriod day={day} onChange={onDayChange} today={clock.day} /> : null}
+    <SourceNotice source={schedule} retry={onReload} />
+    {!scheduleDetail ? scheduleNotice : null}
+    {schedule.value ? teacher ? <TeacherSchedule schedule={teacherLessons} dayModes={modes} selectedDay={day} onDayChange={onDayChange} detailKey={detailKey} onOpenLesson={openDetail} scheduleState={scheduleState} /> :
+      <StudentSchedulePanel projection={{ ...schedule.value, days: studentDays }} selectedDay={day} onDayChange={onDayChange} detailKey={detailKey} onOpenLesson={openDetail} onBack={back} scheduleState={scheduleState} /> : null}
+  </>;
+  const sectionSummary = section === 'schedule' || section === 'today' ? <><SourceNotice source={schedule} retry={onReload} />{scheduleNotice || <div className="harbor-entry-detail"><h3>{guide.lead.name}</h3><p>{[guide.lead.time, guide.lead.place, guide.lead.context].filter(Boolean).join(' · ')}</p></div>}</> :
+    section === 'grades' ? teacher || navigation.level !== 'peek' ? 'Школьные журналы' : <div className="grades-peek-content"><StudentGradesPeek api={roleApi} /><button type="button" className="grades-peek-action" onClick={() => apply({ type: 'expand' })}>Все оценки <ChevronRight size={16} /></button></div> :
+    section === 'profile' ? <><h3 className="harbor-profile-name">{profile.value.user.display_name}</h3><button type="button" className="panel-refresh" onClick={() => { apply({ type: 'expand' }); openDetail('settings'); }}><Settings size={17} /> Настройки</button></> :
+    section === 'homework' ? <><SourceNotice source={homework} retry={onReload} />{homework.value ? homeworkItems[0]?.title || 'Нет опубликованных заданий' : null}</> :
+    section === 'information' ? <><SourceNotice source={teacher ? teacherHome : studentToday} retry={onReload} />{teacherHome.value || studentToday.value ? information[0]?.title || 'Новых сообщений нет' : null}</> :
+    <SourceNotice source={teacherHome} retry={onReload} />;
+  let room: React.ReactNode;
+  if (section === 'schedule' || section === 'today') room = dayPanel;
+  if (section === 'profile') room = profileRoom;
+  if (section === 'homework' && !teacher) room = <><SourceNotice source={homework} retry={onReload} />{homework.value ? <HomeworkRoom items={homeworkItems} submissions={homework.value.submissions || []} detailKey={detailKey} open={openDetail} filter={homeworkFilter} setFilter={setHomeworkFilter} /> : null}</>;
+  if (section === 'information') room = <><SourceNotice source={teacher ? teacherHome : studentToday} retry={onReload} />{teacherHome.value || studentToday.value ? <InformationRoom items={information} detailKey={detailKey} open={openDetail} /> : null}</>;
+  if (section === 'groups' || section === 'homeroom') room = <><SourceNotice source={teacherHome} retry={onReload} />{teacherHome.value ? <GroupRoom groups={section === 'homeroom' ? confirmedHomeroom : assignments} courses={courses.value?.items || []} detailKey={detailKey} teachingRevision={revision} tabs={groupTabsState} onTabChange={(group, tab) => setGroupTabs(previous => ({ ...previous, [group]: tab }))} search={groupFilter} setSearch={setGroupFilter} open={openDetail} onAccessError={onAccessError} retry={onReload} /> : null}</>;
+  if (section === 'grades' && navigation.level !== 'peek') room = teacher ? <TeacherRoleJournals api={roleApi} revision={revision} /> : <StudentRoleJournals api={roleApi} revision={revision} selectedPeriod={journalPeriod} onPeriodChange={setJournalPeriod} selectedKey={detailKey} onOpenDetail={openDetail} onBackFromDetail={back} />;
+  const title = settings ? 'Настройки' : section === 'directory' ? 'Места острова' : section === 'today' ? 'Сегодня' : selected?.title || '';
+  const openLesson = (lesson: HarborLesson) => {
+    if (lesson.date && day !== lesson.date) onDayChange(lesson.date);
+    if (lesson.date && day !== lesson.date) {
+      open('schedule');
+      apply({ type: 'expand' });
+      apply({ type: 'open-detail', detailKey: lesson.detailKey || '', detailContext: lesson.date });
+    } else {
+      open('schedule', lesson.detailKey);
+    }
+  };
+
+  return <div className={embedded ? 'preview-runtime' : undefined}>
+    {embedded ? <div className="preview-runtime-banner">Предпросмотр · {profile.value.user.display_name} · только чтение <button type="button" onClick={onLogout}>В админку</button></div> : null}
+    <HarborShell world={world} identityKey={accountKey} locations={locations} active={selected?.id || null} title={title} level={navigation.level} settings={settings} directory={section === 'directory'}
+      roomKey={[section, detailKey].filter(Boolean).join(':')} activeDay={formatDate(day, true)} lead={guide.lead} following={guide.following} nextLesson={openLesson}
+      roleControl={roleControl} onDirectory={() => open('directory')} onBack={back} onClose={close} onToggle={toggle} peek={sectionSummary}
+      bookNotice={<SourceNotice source={schedule} retry={onReload} />}>
+      {room}{room && section !== 'profile' && !detailKey ? <button type="button" className="panel-refresh" onClick={onReload}><RefreshCw size={16} /> Обновить данные</button> : null}
+    </HarborShell>
+  </div>;
+}
+
+
+
 type EmbeddedPreviewConfig = { id: string; role: 'student' | 'teacher'; day: string; initData?: string; localAdmin?: boolean; revision?: number };
+
+function initialDay() {
+  if (typeof window === 'undefined') return null;
+  const value = new URLSearchParams(window.location.search).get('date');
+  return value && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value)) ? value : null;
+}
 
 export default function Home() {
   useTelegramLayout();
   const [embedded] = useState(() => typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('embeddedPreview'));
   const [config, setConfig] = useState<EmbeddedPreviewConfig | null>(null);
   const [state, setState] = useState<LoadState>('loading');
-  const [errorMessage, setErrorMessage] = useState('');
+  const [accessError, setAccessError] = useState('');
   const [session, setSession] = useState<Session | null>(null);
-  const [data, setData] = useState<ApiData | null>(null);
-  const [teacherData, setTeacherData] = useState<TeacherData | null>(null);
+  const [signedOut, setSignedOut] = useState(false);
   const [desiredRole, setDesiredRole] = useState<CampusRole>(() => {
-    if (typeof window === 'undefined') return 'student';
-    const role = new URLSearchParams(window.location.search).get('role');
+    const role = typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('role');
     return role === 'admin' || role === 'teacher' ? role : 'student';
   });
-  const [day, setDay] = useState(() => {
-    const value = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('date') : null;
-    return value && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value)) ? value : dateISO();
-  });
+  const [explicitDay, setExplicitDay] = useState(initialDay);
+  const [clock, setClock] = useState(schoolClock);
   const [reload, setReload] = useState(0);
-  const [scheduleWarning, setScheduleWarning] = useState('');
-  const [scheduleWarningSource, setScheduleWarningSource] = useState('');
-  const sequence = useRef(0);
-  const chosenDay = config?.day || day;
-  const actualRole = config?.role || session?.user.role || desiredRole;
+  const [readyRevision, setReadyRevision] = useState(0);
+  const chosenDay = config?.day || explicitDay || clock.day;
+  const actualRole = config?.role || session?.user.role;
+  const refresh = useCallback(() => setReload(value => value + 1), []);
 
   useEffect(() => {
     if (!embedded) return;
@@ -1899,109 +991,154 @@ export default function Home() {
       const value = event.data;
       if (value?.type !== 'my-island:preview-config' || typeof value.id !== 'string' || !['student', 'teacher'].includes(value.role) || !/^\d{4}-\d{2}-\d{2}$/.test(value.day) || Number.isNaN(Date.parse(value.day))) return;
       const next = { id: value.id, role: value.role, day: value.day, initData: String(value.initData || ''), localAdmin: value.localAdmin === true, revision: Number(value.revision || 0) };
-      // ready/onLoad may both deliver the same configuration. Do not reboot
-      // Campus and interrupt navigation when the school queries finish slowly.
-      setConfig((previous) => previous && previous.id === next.id && previous.role === next.role
-        && previous.day === next.day && previous.initData === next.initData
-        && previous.localAdmin === next.localAdmin && previous.revision === next.revision ? previous : next);
+      activeRolePreviewId = next.id;
+      previewInitData = next.initData;
+      previewLocalAdmin = next.localAdmin;
+      setState('approved');
+      setAccessError('');
+      setConfig(previous => previous && previous.id === next.id && previous.role === next.role && previous.day === next.day && previous.initData === next.initData && previous.localAdmin === next.localAdmin && previous.revision === next.revision ? previous : next);
     };
     window.addEventListener('message', receive);
     window.parent.postMessage({ type: 'my-island:preview-ready' }, window.location.origin);
-    return () => { window.removeEventListener('message', receive); activeRolePreviewId = ''; previewInitData = ''; previewLocalAdmin = false; };
+    return () => {
+      window.removeEventListener('message', receive);
+      activeRolePreviewId = '';
+      previewInitData = '';
+      previewLocalAdmin = false;
+    };
   }, [embedded]);
 
   useEffect(() => {
-    if (embedded && !config) return;
-    const version = ++sequence.current;
-    const current = () => version === sequence.current;
-    const load = async () => {
-      setState('loading'); setErrorMessage(''); setScheduleWarning(''); setScheduleWarningSource('');
+    if (embedded || signedOut) return;
+    const controller = new AbortController();
+    const authenticate = async () => {
       try {
-        let role = desiredRole;
-        if (config) {
-          activeRolePreviewId = config.id; previewInitData = config.initData || ''; previewLocalAdmin = Boolean(config.localAdmin); role = config.role;
-        } else {
-          activeRolePreviewId = ''; previewInitData = ''; previewLocalAdmin = false;
-          const telegram = await telegramInitData();
-          if (!current()) return;
-          if (telegram.kind !== 'ready') { setState(telegram.kind); return; }
-          activeTelegramInitData = telegram.value;
-          const next = await api<Session>('/api/auth/session', { method: 'POST', body: JSON.stringify({ role: desiredRole, init_data: telegram.value || null }) });
-          if (!current()) return;
-          setSession(next);
-          if (next.state !== 'approved') { setState(next.state === 'revoked' ? 'revoked' : next.state === 'reopen_telegram' ? 'reopen_telegram' : 'needs_identity'); return; }
-          role = next.user.role as CampusRole;
+        const telegram = await telegramInitData();
+        if (controller.signal.aborted) return;
+        if (telegram.kind !== 'ready') {
+          setState(telegram.kind);
+          setSession(null);
+          return;
         }
-        if (role === 'admin') { if (current()) setState('approved'); return; }
-        const period = periodFor(chosenDay);
-        let scheduleState = '';
-        let scheduleSource = '';
-        if (role === 'student') {
-          const [today, schedule, homework, profile] = await Promise.all([
-            api<ApiData['today']>(`/api/student/today?day=${chosenDay}`),
-            api<StudentScheduleProjection & { state?: string }>(`/api/student/schedule?start_day=${period.start}&end_day=${period.end}`),
-            api<{ items: Homework[] }>('/api/student/homework'), api<Profile>('/api/student/profile'),
-          ]);
-          scheduleState = schedule.state || '';
-          scheduleSource = [scheduleState, schedule.identity_id, schedule.start_day].filter(Boolean).join(':');
-          if (current()) setData({ today: { ...today, schedule: campusLessons(today.schedule) }, schedule: campusLessons(schedule.items), scheduleProjection: { ...schedule, items: campusLessons(schedule.items), days: Array.isArray(schedule.days) ? schedule.days : campusStudentDays(schedule.items, schedule.day_modes) }, scheduleState, scheduleDayBlocks: schedule.day_blocks || [], homework: homework.items, profile });
-        } else {
-          const [home, schedule, courses, profile] = await Promise.all([
-            api<{ schedule: Lesson[]; groups: Group[]; information: Information[] }>(`/api/teacher/home?day=${chosenDay}`),
-            api<{ items: Lesson[]; state?: string; identity_id?: string; start_day?: string; day_modes?: Array<{ date: string; mode: 'online' | 'sdep'; class_name?: string }> }>(`/api/teacher/schedule?start_day=${period.start}&end_day=${period.end}`),
-            api<{ items: Array<Record<string, unknown>> }>('/api/teacher/courses'), api<Profile & { state: string }>('/api/teacher/profile'),
-          ]);
-          scheduleState = schedule.state || '';
-          scheduleSource = [scheduleState, schedule.identity_id, schedule.start_day].filter(Boolean).join(':');
-          if (!profile.user) throw new ApiError('api_error', 'К роли преподавателя ещё не привязана школьная личность.', 403);
-          if (current()) setTeacherData({ today: campusLessons(home.schedule), groups: home.groups, information: home.information, schedule: campusLessons(schedule.items), dayModes: schedule.day_modes || [], courses: courses.items, profile: profile.user ? profile : null });
+        if (activeTelegramInitData && activeTelegramInitData !== telegram.value) {
+          setSession(null);
+          setState('loading');
         }
-        if (!current()) return;
-        if (scheduleState === 'canonical_backend_disabled') { setScheduleWarningSource(scheduleSource); setScheduleWarning('Источник расписания ещё не активирован. Это не подтверждение отсутствия занятий.'); }
-        else if (/unavailable|not_available|not_published|not_materialized|missing|not_configured|error|blocked/.test(scheduleState)) { setScheduleWarningSource(scheduleSource); setScheduleWarning('Опубликованное расписание за этот период недоступно. Проверьте выбранную неделю и настройки источника.'); }
-        setState('approved');
-        if (embedded) window.parent.postMessage({ type: 'my-island:preview-loaded' }, window.location.origin);
+        activeTelegramInitData = telegram.value;
+        const next = await api<Session>('/api/auth/session', {
+          method: 'POST', body: JSON.stringify({ role: desiredRole, init_data: telegram.value || null }),
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        setSession(next);
+        setAccessError('');
+        setState(next.state === 'approved' ? 'approved' : next.state === 'revoked' ? 'revoked' : next.state === 'reopen_telegram' ? 'reopen_telegram' : 'needs_identity');
+        setReadyRevision(reload);
       } catch (error) {
-        if (!current()) return;
-        const message = error instanceof Error ? error.message : 'Не удалось загрузить данные';
-        setErrorMessage(message); setState(error instanceof ApiError ? error.kind : 'api_error');
-        if (embedded) window.parent.postMessage({ type: 'my-island:preview-error', message }, window.location.origin);
+        if (controller.signal.aborted) return;
+        if (error instanceof ApiError && (error.kind === 'network_error' || (error.status || 0) >= 500)) {
+          setState(previous => previous === 'approved' ? previous : 'network_error');
+          setReadyRevision(reload);
+          return;
+        }
+        setSession(null);
+        setState(error instanceof ApiError && error.status === 403 ? 'needs_identity' : error instanceof ApiError ? error.kind : 'api_error');
       }
     };
-    void load();
-    return () => { sequence.current = version + 1; };
-  }, [embedded, config, desiredRole, chosenDay, reload]);
+    void authenticate();
+    return () => controller.abort();
+  }, [embedded, desiredRole, reload, signedOut]);
+
+  useEffect(() => {
+    const update = () => {
+      const current = schoolClock();
+      setClock(previous => previous.day === current.day && previous.minutes === current.minutes ? previous : current);
+    };
+    update();
+    const timer = window.setInterval(update, 15000);
+    let lastResume = Date.now();
+    const resume = () => {
+      if (document.visibilityState !== 'visible') return;
+      update();
+      if (Date.now() - lastResume > 4000) {
+        lastResume = Date.now();
+        refresh();
+      }
+    };
+    const connect = () => {
+      const app = window.Telegram?.WebApp;
+      if (!app) return false;
+      app.onEvent?.('activated', resume);
+      detach = () => app.offEvent?.('activated', resume);
+      return true;
+    };
+    let detach = () => {};
+    const bridgeTimer = connect() ? undefined : window.setInterval(() => { if (connect()) window.clearInterval(bridgeTimer); }, 250);
+    document.addEventListener('visibilitychange', resume);
+    window.addEventListener('pageshow', resume);
+    return () => {
+      window.clearInterval(timer);
+      window.clearInterval(bridgeTimer);
+      document.removeEventListener('visibilitychange', resume);
+      window.removeEventListener('pageshow', resume);
+      detach();
+    };
+  }, [refresh]);
+
+  const onAccessError = useCallback((error: ApiError) => {
+    if (embedded) {
+      setAccessError(error.message);
+      setState('api_error');
+      window.parent.postMessage({ type: 'my-island:preview-error', message: error.message }, window.location.origin);
+      return;
+    }
+    setSession(null);
+    setState(error.status === 401 ? 'telegram_rejected' : 'unmapped_profile');
+  }, [embedded]);
 
   const switchRole = (role: CampusRole) => {
     if (!session?.user.roles?.includes(role)) return;
-    const url = new URL(window.location.href); url.searchParams.set('role', role); url.searchParams.delete('screen'); url.hash = '';
-    window.history.replaceState({}, '', `${url.pathname}${url.search}`); setDesiredRole(role);
-  };
-  const changeDay = (value: string) => {
-    if (embedded) { window.parent.postMessage({ type: 'my-island:preview-date', day: value }, window.location.origin); return; }
-    const url = new URL(window.location.href); url.searchParams.set('date', value); window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`); setDay(value);
-  };
-  const roleControl = !embedded && session ? <CampusRoleSwitch roles={session.user.roles || [session.user.role]} value={actualRole} onChange={switchRole} /> : undefined;
-  const refresh = () => setReload((value) => value + 1);
-  const leave = () => {
-    if (embedded) { window.parent.postMessage({ type: 'my-island:preview-close' }, window.location.origin); return; }
-    void (async () => {
-      if (window.sessionStorage.getItem('my_island_admin_session')) await api('/api/admin/auth/logout', { method: 'POST' }).catch(() => undefined);
-      window.sessionStorage.removeItem('my_island_admin_session'); window.sessionStorage.removeItem('my_island_telegram_init_data');
-      window.Telegram?.WebApp?.close?.(); setState('telegram_init_data_empty'); setErrorMessage('Сессия завершена. Для входа откройте My Island снова.');
-    })();
+    const url = new URL(window.location.href);
+    url.searchParams.set('role', role);
+    url.searchParams.delete('screen');
+    window.history.replaceState({}, '', url);
+    setState('loading');
+    setDesiredRole(role);
   };
 
-  if (state === 'loading' || (embedded && !config)) return <main className="status-screen status-screen--island"><div className="loading-orb"><LoaderCircle className="spin" size={28} /><span>Открываем остров…</span></div></main>;
-  if (state !== 'approved') return <>{roleControl ? <div className="campus-error-actions">{roleControl}</div> : null}{errorMessage ? <div className="campus-source-warning" role="alert">{errorMessage}</div> : null}<PendingState state={state} onRetry={refresh} botUsername={session?.bot_username} /></>;
-  if (actualRole === 'admin' && session?.user.roles?.includes('admin')) {
-    return <ModernAdmin embeddedSession={session.user} onRoleChange={switchRole} />;
-  }
-  return <div className={embedded ? 'preview-runtime' : undefined}>
-    {embedded ? <div className="preview-runtime-banner">Предпросмотр · {actualRole === 'teacher' ? teacherData?.profile?.user.display_name : data?.profile.user.display_name} · только чтение <button onClick={leave}>В админку</button></div> : null}
-    {actualRole === 'teacher' && teacherData ? <TeacherApp data={teacherData} onReload={refresh} onLogout={leave} roleControl={roleControl} day={chosenDay} onDayChange={changeDay} scheduleWarning={scheduleWarning} /> : data ? <StudentApp data={data} identityKey={String(config?.id || session?.user.identity_id || session?.user.id || data.profile.user.id || data.profile.user.display_name)} onReload={refresh} roleControl={roleControl} day={chosenDay} onDayChange={changeDay} scheduleWarning={scheduleWarning} scheduleWarningSource={scheduleWarningSource} /> : <PendingState state="api_error" onRetry={refresh} />}
-  </div>;
+  const changeDay = (value: string) => {
+    if (embedded) { window.parent.postMessage({ type: 'my-island:preview-date', day: value }, window.location.origin); return; }
+    const url = new URL(window.location.href);
+    if (value === clock.day) url.searchParams.delete('date');
+    else url.searchParams.set('date', value);
+    window.history.replaceState(window.history.state, '', url);
+    setExplicitDay(value === clock.day ? null : value);
+  };
+
+  const leave = () => {
+    if (embedded) { window.parent.postMessage({ type: 'my-island:preview-close' }, window.location.origin); return; }
+    setSignedOut(true);
+    setSession(null);
+    setState('telegram_init_data_empty');
+    setAccessError('Сессия завершена. Для входа откройте My Island снова.');
+    const logout = window.sessionStorage.getItem('my_island_admin_session') ? api('/api/admin/auth/logout', { method: 'POST' }).catch(() => undefined) : Promise.resolve();
+    window.sessionStorage.removeItem('my_island_admin_session');
+    window.sessionStorage.removeItem('my_island_telegram_init_data');
+    activeTelegramInitData = '';
+    void logout.finally(() => window.Telegram?.WebApp?.close?.());
+  };
+
+  if (state === 'loading' || (embedded && !config)) return <main className="status-screen"><LoadingState label="Открываем остров…" /></main>;
+  if (state !== 'approved') return <>{accessError ? <div className="campus-source-warning" role="alert">{accessError}</div> : null}<PendingState state={state} onRetry={signedOut ? () => window.location.reload() : embedded ? () => setState('approved') : refresh} botUsername={session?.bot_username} /></>;
+  if (actualRole === 'admin' && session?.user.roles?.includes('admin')) return <ModernAdmin embeddedSession={session.user} onRoleChange={switchRole} />;
+  if (actualRole !== 'teacher' && actualRole !== 'student') return <PendingState state="unmapped_profile" onRetry={refresh} />;
+  const roleControl = !embedded && session ? <CampusRoleSwitch roles={session.user.roles || [session.user.role]} value={actualRole} onChange={switchRole} /> : undefined;
+  const accountKey = config ? 'preview:' + config.id : 'account:' + session?.user.id;
+  const identityKey = accountKey + ':' + (session?.user.identity_id || '') + ':' + actualRole;
+  return <CampusRoleApp key={identityKey} identityKey={identityKey} accountKey={accountKey} role={actualRole} day={chosenDay} clock={clock} revision={embedded ? (config?.revision || 0) + reload : readyRevision}
+    onDayChange={changeDay} onReload={refresh} onLogout={leave} onAccessError={onAccessError} roleControl={roleControl} embedded={embedded} />;
 }
+
 
 declare global {
   interface Window {

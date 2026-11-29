@@ -15,7 +15,7 @@ const output = path.resolve(process.env.ADMIN_CAPTURE_DIR || 'docs/reports/admin
 await mkdir(output, { recursive: true });
 
 const targets = [
-  { label: 'before', origin: 'http://127.0.0.1:3032', proxyApi: true },
+  { label: 'before', origin: process.env.CONSTRUCTOR_BASELINE_LOCALHOST === '1' ? 'http://localhost:3032' : 'http://127.0.0.1:3032', proxyApi: true },
   { label: 'after', origin: 'http://localhost:3041', proxyApi: false },
 ];
 const viewports = [['mobile-390',390,844],['desktop-1366',1366,768],['desktop-1440',1440,900]];

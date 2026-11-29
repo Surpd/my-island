@@ -284,7 +284,7 @@ for (const role of ['student', 'teacher'] as const) {
     });
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/?role=' + role + '&date=' + day);
-    await page.locator('.scene-hotspot.hotspot--schedule').click();
+    await page.getByRole('button', { name: 'Расписание', exact: true }).click();
     await page
       .getByRole('button', { name: 'Развернуть раздел', exact: true })
       .click();

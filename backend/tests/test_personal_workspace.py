@@ -69,6 +69,44 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(reset["widgets"], first.json()["widgets"])
         self.assertEqual(reset["revision"], 2)
 
+    def test_default_views_share_day_and_journal_responses(self):
+        headers = {"X-Dev-Auth": "1"}
+        with patch("backend.handlers.api.school_day", return_value=(date(2026, 11, 25), "Europe/Moscow")):
+            response = self.client.get(self.path + "?day=2026-12-30", headers=headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        layout = response.json()
+        self.assertEqual(layout["school_day"], "2026-11-25")
+        self.assertEqual(layout["selected_day"], "2026-12-30")
+        requests = layout["requests"]
+        self.assertEqual(requests["/api/admin/operations/day?day=2026-12-30"], ["today", "attention", "changes"])
+        self.assertEqual(requests["/api/admin/analytics/journals"], ["attention", "journals"])
+        self.assertEqual(requests["/api/admin/operations/next-week-drafts?day=2026-12-30"], ["next-week"])
+        workload = "/api/admin/analytics/teachers?compact=true&end_day=2027-01-03&start_day=2026-12-28"
+        self.assertEqual(requests[workload], ["teachers"])
+
+    def test_added_widgets_validate_filters_and_keep_distinct_requests(self):
+        headers = {"X-Dev-Auth": "1"}
+        widgets = [
+            {"instance_id": "class", "type": "class_load", "filters": {"group_id": "class-7"}},
+            {"instance_id": "first", "type": "journals", "filters": {"grade": "07", "subject": "Информатика"}},
+            {"instance_id": "second", "type": "journals", "filters": {"grade": "8", "subject": "Информатика"}},
+        ]
+        for kind, filters in (("class_load", {"end_day": "2026-11-29"}),
+                              ("class_load", {"start_day": "2026-01-01", "end_day": "2027-01-02"}),
+                              ("journals", {"grade": "12"}),
+                              ("journals", {"start": "2026-11-29", "end": "2026-11-01"}),
+                              ("occupied_rooms", {"teacher_id": "unrelated"})):
+            invalid = [{"instance_id": "invalid", "type": kind, "filters": filters}]
+            self.assertEqual(self.client.put(self.path, json={"expected_revision": 0, "widgets": invalid}, headers=headers).status_code, 422)
+        response = self.client.put(self.path + "?day=2026-11-29", json={"expected_revision": 0, "widgets": widgets}, headers=headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        layout = response.json()
+        self.assertEqual(layout["widgets"][1]["filters"]["grade"], "7")
+        self.assertEqual(list(layout["requests"].values()), [["class"], ["first"], ["second"]])
+        with patch.dict("os.environ", {"SCHEDULE_BACKEND": "canonical"}):
+            for request in layout["requests"]:
+                self.assertEqual(self.client.get(request, headers=headers).status_code, 200, request)
+
     def test_future_schema_survives_a_stale_client(self):
         headers = {"X-Dev-Auth": "1"}
         with self.db.connection() as conn:

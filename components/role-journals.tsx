@@ -11,16 +11,17 @@ export function StudentGradesPeek({ api }: { api: RoleJournalsApi }) {
   const [items, setItems] = useState<StudentJournalItem[] | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
-    let active = true;
-    void api<{ items?: StudentJournalItem[] }>('/api/student/journals').then(result => {
-      if (active) { setItems(Array.isArray(result?.items) ? result.items : []); setFailed(false); }
-    }).catch(() => { if (active) { setItems([]); setFailed(true); } });
-    return () => { active = false; };
+    const controller = new AbortController();
+    void api<{ items?: StudentJournalItem[] }>('/api/student/journals', { signal: controller.signal }).then(result => {
+      if (!controller.signal.aborted) { setItems(Array.isArray(result?.items) ? result.items : []); setFailed(false); }
+    }).catch(() => { if (!controller.signal.aborted) { setFailed(true); } });
+    return () => controller.abort();
   }, [api]);
-  const recent = recentResultsAcrossSubjects((items || []).filter(isDefaultJournalPeriod), 3);
+  const currentItems = (items || []).filter(isDefaultJournalPeriod);
+  const recent = recentResultsAcrossSubjects(currentItems, 3);
   return <div className="student-grades-peek" aria-label="Последние оценки">
     {items === null ? <span className="student-grades-peek__quiet">Загружаем последние оценки…</span> : failed ? <span className="student-grades-peek__quiet">Не удалось загрузить оценки</span> : recent.length ? recent.map(({ item, assessment, result }) => <div key={`${journalKey(item)}:${assessment.id}`}>
-      <span>{item.source.subject}</span><strong>{studentResultDisplay(result, assessment.max_score).value}</strong>
+      <span>{item.source.subject}{journalFreshness(item.source) ? <small>{journalFreshness(item.source)}</small> : null}</span><strong>{studentResultDisplay(result, assessment.max_score).value}</strong>
     </div>) : <span className="student-grades-peek__quiet">Пока нет опубликованных оценок</span>}
   </div>;
 }
@@ -50,6 +51,9 @@ type TeacherJournalDetail = {
     academic_year: string;
     term_number?: number | null;
     period_status: string;
+    last_synced_at?: string | null;
+    status?: string | null;
+    last_error_code?: string | null;
   };
   students: Array<{
     journal_student_id: string | number;
@@ -94,6 +98,11 @@ function formatDate(value?: string | null): string {
   if (!value) return 'Дата не указана';
   const parsed = new Date(`${value.slice(0, 10)}T00:00:00`);
   return Number.isNaN(parsed.getTime()) ? value : new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long' }).format(parsed);
+}
+
+function journalFreshness(source: { last_synced_at?: string | null; status?: string | null; last_error_code?: string | null }): string {
+  if ((!source.status || ['ready', 'empty'].includes(source.status)) && !source.last_error_code) return '';
+  return source.last_synced_at ? 'Последний успешный снимок · ' + formatDate(source.last_synced_at) : 'Журнал временно недоступен';
 }
 
 function termLabel(source: { grade: number; term_number?: number | null; period_status: string }): string {
@@ -148,11 +157,12 @@ function journalError(error: unknown, fallback: string): string {
   return fallback;
 }
 
-export function StudentRoleJournals({ api, selectedKey: controlledKey, onOpenDetail, onBackFromDetail, onSaveScroll, initialScrollTop = 0 }: { api: RoleJournalsApi; selectedKey?: string | null; onOpenDetail?: (key: string, scrollTop: number) => void; onBackFromDetail?: () => void; onSaveScroll?: (scrollTop: number) => void; initialScrollTop?: number }) {
+export function StudentRoleJournals({ api, revision = 0, selectedPeriod, onPeriodChange, selectedKey: controlledKey, onOpenDetail, onBackFromDetail, onSaveScroll, initialScrollTop = 0 }: { api: RoleJournalsApi; revision?: number; selectedPeriod?: string; onPeriodChange?: (period: string) => void; selectedKey?: string | null; onOpenDetail?: (key: string, scrollTop: number) => void; onBackFromDetail?: () => void; onSaveScroll?: (scrollTop: number) => void; initialScrollTop?: number }) {
   const [items, setItems] = useState<StudentJournalItem[] | null>(null);
   const [mappingState, setMappingState] = useState<string | null>(null);
   const [error, setError] = useState('');
-  const [view, setView] = useState('current');
+  const [localView, setView] = useState('current');
+  const view = selectedPeriod ?? localView;
   const [workLimit, setWorkLimit] = useState(8);
   const [reload, setReload] = useState(0);
   const [localSelectedKey, setLocalSelectedKey] = useState('');
@@ -168,34 +178,33 @@ export function StudentRoleJournals({ api, selectedKey: controlledKey, onOpenDet
   const previousDetailKey = useRef('');
 
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
     async function load() {
-      setItems(null);
       setError('');
       try {
-        const result = await api<{ items?: StudentJournalItem[]; mapping_state?: string }>('/api/student/journals');
-        if (!active) return;
+        const result = await api<{ items?: StudentJournalItem[]; mapping_state?: string }>('/api/student/journals', { signal: controller.signal });
+        if (controller.signal.aborted) return;
         setItems(Array.isArray(result?.items) ? result.items : []);
         setMappingState(result?.mapping_state || null);
       } catch (cause) {
-        if (!active) return;
+        if (controller.signal.aborted) return;
         setError(journalError(cause, 'Не удалось загрузить результаты школьного журнала.'));
-        setItems(null);
-        setMappingState(null);
+        if (cause && typeof cause === 'object' && 'status' in cause && (cause.status === 401 || cause.status === 403)) {
+          setItems(null);
+          setMappingState(null);
+        }
       }
     }
     void load();
-    return () => { active = false; };
-  }, [api, reload]);
+    return () => controller.abort();
+  }, [api, reload, revision]);
 
   const visibleItems = useMemo(() => (items || []).filter(item => view === 'current' ? isDefaultJournalPeriod(item) : view.startsWith('period:') ? studentPeriodKey(item) === view : periodMatches(studentPeriodStatus(item), view as JournalView)), [items, view]);
   const periods = new Map((items || []).map(item => [studentPeriodKey(item), studentPeriodLabel(item)]));
   const currentPeriods = new Map((items || []).filter(isDefaultJournalPeriod).map(item => [studentPeriodKey(item), studentPeriodLabel(item)]));
   const periodGroups = new Map<string, StudentJournalItem[]>();
   for (const item of visibleItems) { const key = studentPeriodKey(item); periodGroups.set(key, [...(periodGroups.get(key) || []), item]); }
-  const currentLabel = currentPeriods.size === 1
-    ? [...currentPeriods.values()][0]
-    : items?.some(item => item.source.grade >= 10) ? 'Текущий период' : 'II триместр · 2026/27';
+  const currentLabel = currentPeriods.size === 1 ? [...currentPeriods.values()][0] : 'Текущий период';
   const disambiguation = (item: StudentJournalItem) => {
     const peers = (periodGroups.get(studentPeriodKey(item)) || []).filter(peer => peer.source.subject === item.source.subject);
     if (peers.length < 2) return '';
@@ -203,7 +212,7 @@ export function StudentRoleJournals({ api, selectedKey: controlledKey, onOpenDet
     return [item.student.group_marker !== 'all' ? `Группа ${item.student.group_marker}` : '', sameGroup ? item.source.sheet_title || item.source.spreadsheet_title : ''].filter(Boolean).join(' · ');
   };
   const selected = visibleItems.find(item => journalKey(item) === selectedKey);
-  const scrollContainer = useCallback(() => sectionRef.current?.closest<HTMLElement>('.sheet-full'), []);
+  const scrollContainer = useCallback(() => sectionRef.current?.closest<HTMLElement>('.harbor-room-content') || sectionRef.current?.closest<HTMLElement>('.sheet-full'), []);
   useEffect(() => {
     const previousKey = previousDetailKey.current;
     previousDetailKey.current = selectedKey;
@@ -262,7 +271,9 @@ export function StudentRoleJournals({ api, selectedKey: controlledKey, onOpenDet
     };
   }, [selectedKey, scrollContainer, isControlled, onBackFromDetail, onOpenDetail]);
   const changePeriod = (next: string) => {
-    setView(next); setSelectedKey(''); listScrollTop.current = 0;
+    if (onPeriodChange) onPeriodChange(next);
+    else setView(next);
+    setSelectedKey(''); listScrollTop.current = 0;
     scrollContainer()?.scrollTo({ top: 0 });
   };
 
@@ -281,15 +292,16 @@ export function StudentRoleJournals({ api, selectedKey: controlledKey, onOpenDet
       </select>
     </header> : null}
     {!selected && visibleItems.length ? <div className="student-subject-columns" aria-hidden="true"><span>Предмет</span><span>Последние результаты</span><span /></div> : null}
-    {error ? <p className="sync-summary sync-summary--empty" role="alert">{error} <button className="panel-refresh" onClick={() => { setSelectedKey(''); setReload(value => value + 1); }}><RefreshCw size={15} /> Повторить</button></p> : null}
+    {error ? <p className="sync-summary sync-summary--empty" role="alert">{items ? 'Последний успешный снимок. ' : ''}{error} <button className="panel-refresh" onClick={() => { setSelectedKey(''); setReload(value => value + 1); }}><RefreshCw size={15} /> Повторить</button></p> : null}
     {items === null && !error ? <output className="loading-state"><LoaderCircle size={17} className="spin" /> Загружаем результаты</output> : null}
-    {items !== null && !error ? <>
+    {items !== null ? <>
       {!visibleItems.length ? <p className="sync-summary sync-summary--empty">{periodEmptyText(emptyView, archivedAvailable, unassignedAvailable, mappingState)}</p> : null}
       {selected ? <div className="student-journal-detail">
         <header className="student-journal-header">
           <button type="button" className="student-journal-back" aria-label="К предметам" title="К предметам" onClick={backToSubjects}><ChevronLeft size={23} aria-hidden="true" /></button>
           <div><h2 id="student-journals-title" ref={detailHeadingRef} tabIndex={-1}>{selected.source.subject}</h2><p>{studentPeriodLabel(selected)}{disambiguation(selected) ? ` · ${disambiguation(selected)}` : ''}</p></div>
         </header>
+        {journalFreshness(selected.source) ? <p className="sync-summary">{journalFreshness(selected.source)}</p> : null}
         {highlights.length ? <dl className="student-journal-summaries">{highlights.map(summary => <div key={`${summary.summary_type}:${summary.label}`}><dt>{summary.label}</dt><dd>{typeof summary.numeric_value === 'number' ? journalValue(summary.numeric_value) : summaryText(summary)}</dd></div>)}</dl> : null}
         <ol className="student-journal-assessments" aria-label="Работы: сначала последние">{works.slice(0, workLimit).map(({ assessment, result }) => {
           const presentation = studentResultDisplay(result, assessment.max_score);
@@ -314,7 +326,7 @@ export function StudentRoleJournals({ api, selectedKey: controlledKey, onOpenDet
           const results = recentStudentResults(item).slice(0, 3);
           const statuses = recentStudentStatuses(item);
           return <button type="button" className="student-subject-row" key={journalKey(item)} data-journal-key={journalKey(item)} aria-label={`Открыть журнал: ${item.source.subject}`} onClick={() => openJournal(item)}>
-            <span className="student-subject-copy"><strong title={item.source.subject}>{item.source.subject}</strong>{context ? <small>{context}</small> : null}{studentSummaryPreview(item).map(summary => <small key={summary.label}>Итог · {journalValue(summary.numeric_value ?? summary.text_value)}</small>)}</span>
+            <span className="student-subject-copy"><strong title={item.source.subject}>{item.source.subject}</strong>{context ? <small>{context}</small> : null}{journalFreshness(item.source) ? <small>{journalFreshness(item.source)}</small> : null}{studentSummaryPreview(item).map(summary => <small key={summary.label}>Итог · {journalValue(summary.numeric_value ?? summary.text_value)}</small>)}</span>
             <span className="student-subject-results" aria-label={results.length ? 'Последние оценки' : 'Нет оценок'}>{results.length ? results.map(({ assessment, result }) => { const presentation = studentResultDisplay(result, assessment.max_score); return <b className={`is-${presentation.kind}`} key={assessment.id}>{presentation.value}</b>; }) : <span>—</span>}{statuses.length ? <small className="student-subject-status">{statuses.map(({ status }) => status).join(' · ')}</small> : null}</span>
             <ChevronRight size={17} aria-hidden="true" />
           </button>;
@@ -324,7 +336,7 @@ export function StudentRoleJournals({ api, selectedKey: controlledKey, onOpenDet
   </section>;
 }
 
-export function TeacherRoleJournals({ api }: { api: RoleJournalsApi }) {
+export function TeacherRoleJournals({ api, revision = 0 }: { api: RoleJournalsApi; revision?: number }) {
   const [sources, setSources] = useState<TeacherJournalSource[] | null>(null);
   const [selectedKey, setSelectedKey] = useState('');
   const [detail, setDetail] = useState<TeacherJournalDetail | null>(null);
@@ -335,26 +347,25 @@ export function TeacherRoleJournals({ api }: { api: RoleJournalsApi }) {
   const [detailReload, setDetailReload] = useState(0);
 
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
     async function load() {
       try {
-        setSources(null);
         setSourceError('');
-        const result = await api<{ items?: TeacherJournalSource[] }>('/api/teacher/journals');
-        if (active) {
+        const result = await api<{ items?: TeacherJournalSource[] }>('/api/teacher/journals', { signal: controller.signal });
+        if (!controller.signal.aborted) {
           setSourceError('');
           setSources(Array.isArray(result?.items) ? result.items : []);
         }
       } catch (cause) {
-        if (active) {
-          setSources(null);
+        if (!controller.signal.aborted) {
+          if (cause && typeof cause === 'object' && 'status' in cause && (cause.status === 401 || cause.status === 403)) setSources(null);
           setSourceError(journalError(cause, 'Не удалось загрузить доступные журналы.'));
         }
       }
     }
     void load();
-    return () => { active = false; };
-  }, [api, sourceReload]);
+    return () => controller.abort();
+  }, [api, sourceReload, revision]);
 
   const visibleSources = useMemo(() => (sources || []).filter((source) => periodMatches(source.period_status, view)), [sources, view]);
   const selected = visibleSources.find((item) => `${item.source_id}:${item.group_marker}` === selectedKey) || visibleSources[0] || null;
@@ -362,34 +373,38 @@ export function TeacherRoleJournals({ api }: { api: RoleJournalsApi }) {
     const sourceId = String(selected?.source_id ?? '');
     const groupMarker = selected?.group_marker ?? '';
     if (!sourceId || !groupMarker) return;
-    let cancelled = false;
+    const controller = new AbortController();
     async function loadDetail() {
       try {
-        const result = await api<TeacherJournalDetail>(`/api/teacher/journals/${encodeURIComponent(sourceId)}/${encodeURIComponent(groupMarker)}`);
-        if (!cancelled) {
+        const result = await api<TeacherJournalDetail>(`/api/teacher/journals/${encodeURIComponent(sourceId)}/${encodeURIComponent(groupMarker)}`, { signal: controller.signal });
+        if (!controller.signal.aborted) {
           setDetail(result);
           setDetailError('');
         }
       } catch (cause) {
-        if (!cancelled) { setDetail(null); setDetailError(journalError(cause, 'Не удалось открыть этот журнал.')); }
+        if (!controller.signal.aborted) {
+          if (cause && typeof cause === 'object' && 'status' in cause && (cause.status === 401 || cause.status === 403)) setDetail(null);
+          setDetailError(journalError(cause, 'Не удалось открыть этот журнал.'));
+        }
       }
     }
     void loadDetail();
-    return () => { cancelled = true; };
-  }, [api, selected?.source_id, selected?.group_marker, detailReload]);
+    return () => controller.abort();
+  }, [api, selected?.source_id, selected?.group_marker, detailReload, revision]);
 
   const detailMatchesSelection = Boolean(selected && detail
     && String(detail.source_id) === String(selected.source_id)
     && detail.group_marker === selected.group_marker);
-  const detailLoading = Boolean(selected && !detailMatchesSelection && !detailError);
+  const currentDetail = detailMatchesSelection ? detail : null;
+  const detailLoading = Boolean(selected && !currentDetail && !detailError);
   const archivedAvailable = Boolean(sources?.some((item) => item.period_status === 'archived'));
 
   return (
     <section className="profile-section" aria-labelledby="teacher-journals-title">
       <div className="subsection-title" id="teacher-journals-title"><BookOpen size={16} /> Журналы по назначениям</div>
-      {sourceError ? <p className="sync-summary sync-summary--empty" role="alert">{sourceError} <button className="panel-refresh" onClick={() => setSourceReload((value) => value + 1)}><RefreshCw size={15} /> Повторить</button></p> : null}
+      {sourceError ? <p className="sync-summary sync-summary--empty" role="alert">{sources ? 'Последний успешный список журналов. ' : ''}{sourceError} <button className="panel-refresh" onClick={() => setSourceReload((value) => value + 1)}><RefreshCw size={15} /> Повторить</button></p> : null}
       {sources === null && !sourceError ? <div className="loading-state"><LoaderCircle size={17} className="spin" /> Загружаем доступные журналы</div> : null}
-      {sources !== null && !sourceError ? <>
+      {sources !== null ? <>
           <div className="journal-detail-nav"><PeriodViewControl view={view} onChange={next => { setDetailError(''); setView(next); }} /></div>
           {!visibleSources.length ? <p className="sync-summary sync-summary--empty">{sources.length === 0 ? 'Подтверждённых назначений на группы журнала пока нет.' : view === 'archived' ? 'Для архивных журналов назначений нет.' : view === 'current' && sources.some((item) => item.period_status === 'unassigned') ? 'В текущем периоде назначений нет. Журналы без назначенного периода доступны в выборе «Все периоды».' : view === 'current' && archivedAvailable ? 'В текущем периоде назначений нет. Архивные журналы доступны в выборе периода.' : 'Подтверждённых назначений на группы журнала пока нет.'}</p> : <>
           <div className="journal-detail-nav"><label>Источник и группа
@@ -400,8 +415,9 @@ export function TeacherRoleJournals({ api }: { api: RoleJournalsApi }) {
               })}
             </select>
           </label></div>
-          {selected ? <p className="sync-summary">{detail?.source?.grade || selected.grade} класс · {detail?.source?.subject || selected.subject} · {detail?.source?.academic_year || selected.academic_year} · {termLabel(detail?.source || selected)}{selected.base_class_name ? ` · ${selected.base_class_name}` : ''}{selected.subject_subgroup ? ` · подгруппа ${selected.subject_subgroup}` : ''}</p> : null}
-          {detailError ? <p className="sync-summary sync-summary--empty" role="alert">{detailError} <button className="panel-refresh" onClick={() => { setDetailError(''); setDetailReload((value) => value + 1); }}><RefreshCw size={15} /> Повторить</button></p> : null}
+          {selected ? <p className="sync-summary">{currentDetail?.source?.grade || selected.grade} класс · {currentDetail?.source?.subject || selected.subject} · {currentDetail?.source?.academic_year || selected.academic_year} · {termLabel(currentDetail?.source || selected)}{selected.base_class_name ? ` · ${selected.base_class_name}` : ''}{selected.subject_subgroup ? ` · подгруппа ${selected.subject_subgroup}` : ''}</p> : null}
+          {detailMatchesSelection && detail && journalFreshness(detail.source) ? <p className="sync-summary">{journalFreshness(detail.source)}</p> : null}
+          {detailError ? <p className="sync-summary sync-summary--empty" role="alert">{detailMatchesSelection ? 'Последний успешный снимок. ' : ''}{detailError} <button className="panel-refresh" onClick={() => { setDetailError(''); setDetailReload((value) => value + 1); }}><RefreshCw size={15} /> Повторить</button></p> : null}
           {detailLoading ? <div className="loading-state"><LoaderCircle size={17} className="spin" /> Загружаем журнал</div> : detailMatchesSelection && detail && (detail.assessments.length > 0 || detail.students.some((student) => student.summaries.length > 0)) ? (
             <>
               {detail.assessments.length ? <div className="assessment-list">

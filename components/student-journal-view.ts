@@ -3,7 +3,7 @@ export type StudentJournalItem = {
   source: {
     source_id: string | number; spreadsheet_title: string; grade: number;
     subject: string; sheet_title: string; academic_year: string;
-    term_number?: number | null; period_status: string; last_synced_at?: string | null;
+    term_number?: number | null; period_status: string; last_synced_at?: string | null; status?: string | null; last_error_code?: string | null;
   };
   student: { journal_student_id: string | number; display_name: string; group_marker: string };
   assessments: Array<{

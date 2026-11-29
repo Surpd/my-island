@@ -298,6 +298,39 @@ class ClassroomSyncTests(unittest.TestCase):
                 self.assertEqual(connection.execute("SELECT COUNT(*) FROM classroom_coursework_materials").fetchone()[0], 2)
                 self.assertEqual(connection.execute("SELECT COUNT(*) FROM classroom_student_submissions").fetchone()[0], 1)
 
+    def test_student_reads_only_assigned_published_work_and_final_submission_data(self):
+        class FakeClient:
+            def coursework(self, course_id):
+                return [
+                    {"id": f"{course_id}-published", "title": "Published", "state": "PUBLISHED"},
+                    {"id": f"{course_id}-draft", "title": "Draft", "state": "DRAFT"},
+                ]
+
+            def coursework_materials(self, course_id):
+                return []
+
+            def student_submissions(self, course_id, coursework_id):
+                return [{"id": f"{course_id}-{coursework_id}", "userId": "student-1", "state": "RETURNED",
+                         "assignedGrade": 0, "draftGrade": 9}]
+
+        with tempfile.TemporaryDirectory() as directory:
+            database = Database(os.path.join(directory, "test.db"))
+            database.initialize()
+            student = database.create_identity("student", "Student One", "9-В")
+            assigned = database.create_group("Math", "subject_group")
+            unassigned = database.create_group("Physics", "subject_group")
+            with database.connection() as connection:
+                database.execute(connection, "INSERT INTO memberships(identity_id,group_id,member_role,source,active) VALUES (?,?, 'student', 'test', TRUE)",
+                                 (student["id"], assigned["id"]))
+            for external_id, group in (("math", assigned), ("physics", unassigned)):
+                sync_classroom_course(database, FakeClient(), {"id": external_id, "name": external_id},
+                    teacher_account="teacher@example.test", identity_map={"student-1": student["id"]}, group_id=group["id"])
+            user_id = f"identity:{student['id']}"
+            work = [dict(row) for row in database.list_classroom_coursework_for_user(user_id)]
+            submissions = [dict(row) for row in database.list_classroom_submissions_for_user(user_id)]
+            self.assertEqual([(item["external_course_id"], item["external_coursework_id"]) for item in work], [("math", "math-published")])
+            self.assertEqual(submissions, [{"external_course_id": "math", "external_coursework_id": "math-published", "assigned_grade": 0, "late": 0, "state": "RETURNED"}])
+
     def test_existing_classroom_mapping_cannot_be_reassigned_by_sync(self):
         class EmptyClient:
             def coursework(self, course_id):

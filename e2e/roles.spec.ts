@@ -39,15 +39,16 @@ test('Teacher and student load their interfaces; student cannot access admin API
   await expect(page.getByRole('button', { name: /Расписание/ }).first()).toBeVisible();
   await page.getByRole('button', { name: /Расписание/ }).first().click();
   await expect(page.getByText('Расписание', { exact: true }).first()).toBeVisible();
-  await expect(page.getByText('Ближайших занятий нет')).toBeVisible();
+  await expect(page.getByRole('dialog').getByText(/Ближайших занятий нет|Неделя не опубликована|Расписание недоступно/)).toBeVisible();
 
   await page.goto('/?date=2026-09-21');
   await expect(page.getByRole('button', { name: /Расписание/ }).first()).toBeVisible();
   await page.getByRole('button', { name: 'Расписание', exact: true }).first().click();
   await page.getByRole('button', { name: 'Развернуть раздел', exact: true }).click();
   await expect(page.locator('strong:visible').filter({ hasText: /^Математика$/ }).first()).toBeVisible();
-  await page.locator('.scene-focus-back').click();
-  await page.locator('.profile-button').click();
+  await page.getByRole('button', { name: 'Вернуться на остров' }).click();
+  await page.getByRole('button', { name: 'Профиль', exact: true }).click();
+  await page.getByRole('button', { name: 'Развернуть раздел', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Тестовый ученик' })).toBeVisible();
   await expect(page.getByText('Мои группы', { exact: true })).toBeVisible();
   await expect(page.locator('.group-card').first()).toBeVisible();

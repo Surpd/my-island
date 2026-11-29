@@ -26,7 +26,7 @@ from backend.services.schedule_experiments import experiment_change_history
 from backend.services.directory_revisions import add_group_members, check_revision, directory_edit, directory_history, directory_transaction, directory_version
 from backend.database import Database
 from backend.services.school_preview_workspace import SchoolPreviewDatabase
-from backend.services.journal_analytics import journal_analytics, journal_overview
+from backend.services.journal_analytics import journal_analytics, journal_debts, journal_filter_options, journal_overview
 from backend.services.personal_workspace import LayoutUpdate, read_layout, save_layout
 from backend.services.auth import AuthError, live_telegram_subject, resolve_auth
 from backend.services.account_access import AccessError, access_snapshot, bootstrap_manager, change_account, review_claim as resolve_access_claim
@@ -928,7 +928,7 @@ def create_router(database: Database) -> APIRouter:
         raise HTTPException(status_code=410, detail="Пожалуйста, подайте заявку через школьного Telegram-бота.")
 
     @router.get("/student/today")
-    def student_today(day: str | None = None, init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data"), x_student_preview_id: str | None = Header(default=None, alias="X-Student-Preview-Id"), x_preview_id: str | None = Header(default=None, alias="X-Preview-Id")):
+    def student_today(day: str | None = None, summary_only: bool = False, init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data"), x_student_preview_id: str | None = Header(default=None, alias="X-Student-Preview-Id"), x_preview_id: str | None = Header(default=None, alias="X-Preview-Id")):
         telegram_user = authenticate(init_data, x_dev_auth, x_telegram_init_data)
         user = student_subject(telegram_user, x_preview_id or x_student_preview_id)
         requested_day = day or date.today().isoformat()
@@ -936,6 +936,8 @@ def create_router(database: Database) -> APIRouter:
             date.fromisoformat(requested_day)
         except ValueError as error:
             raise HTTPException(status_code=400, detail="day must be ISO date") from error
+        if summary_only:
+            return {"announcements": [dict(row) for row in database.list_active_announcements(f"identity:{user['identity_id']}", "student")]}
         if not canonical_backend_enabled():
             return {"mode": "dev" if telegram_user.get("dev") else "telegram", "state": "canonical_backend_disabled", "schedule": [], "day_block": None, "schedule_issues": [], "homework": [dict(row) for row in database.list_classroom_coursework_for_user(f"identity:{user['identity_id']}")], "announcements": [dict(row) for row in database.list_active_announcements(f"identity:{user['identity_id']}", "student")]}
         projection = student_campus_projection(database, user["identity_id"], requested_day)
@@ -1030,7 +1032,7 @@ def create_router(database: Database) -> APIRouter:
     @router.get("/admin/analytics/teachers")
     def admin_teacher_load(start_day: str, end_day: str | None = None, teacher_id: str | None = None,
                            activity_type: str | None = None, activity_format: str | None = None,
-                           group_id: str | None = None,
+                           group_id: str | None = None, compact: bool = False,
                            init_data: str | None = None, x_dev_auth: str | None = Header(default=None),
                            x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):
         telegram_user = authenticate(init_data, x_dev_auth, x_telegram_init_data)
@@ -1040,7 +1042,7 @@ def create_router(database: Database) -> APIRouter:
         try:
             return teacher_load_analytics(database, start_day, end_day, teacher_id,
                                           activity_type=activity_type, activity_format=activity_format,
-                                          group_id=group_id)
+                                          group_id=group_id, compact=compact)
         except ValueError as error:
             raise HTTPException(status_code=400, detail="Select between 1 and 366 calendar days with ISO start_day and end_day") from error
         except (sqlite3.OperationalError, PostgresOperationalError) as error:
@@ -1561,6 +1563,25 @@ def create_router(database: Database) -> APIRouter:
             raise HTTPException(status_code=404, detail="Журнал или группа не найдены")
         return journal_analytics(detail, start, end)
 
+    @router.get("/admin/analytics/journals/filters")
+    def admin_journal_filter_options(init_data: str | None = None, x_dev_auth: str | None = Header(default=None),
+                                     x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):
+        require_role(authenticate(init_data, x_dev_auth, x_telegram_init_data), "admin")
+        return journal_filter_options(database)
+
+    @router.get("/admin/analytics/journals/debts")
+    def admin_journal_debts(
+        grade: int | None = None, subject: str | None = None, academic_year: str | None = None,
+        term_number: int | None = None, group_marker: str | None = None, source_id: str | None = None,
+        offset: int = Query(default=0, ge=0), limit: int = Query(default=30, ge=1, le=100),
+        init_data: str | None = None, x_dev_auth: str | None = Header(default=None),
+        x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data"),
+    ):
+        require_role(authenticate(init_data, x_dev_auth, x_telegram_init_data), "admin")
+        return journal_debts(database, grade=grade, subject=subject, academic_year=academic_year,
+                             term_number=term_number, group_marker=group_marker, source_id=source_id,
+                             offset=offset, limit=limit)
+
     @router.get("/admin/journals/{source_id}/cell-activity")
     def admin_journal_cell_activity(
         source_id: str, group_marker: str | None = None, init_data: str | None = None,
@@ -1652,7 +1673,7 @@ def create_router(database: Database) -> APIRouter:
     @router.get("/admin/analytics/classes")
     def admin_class_load(start_day: str, end_day: str | None = None,
                          group_id: str | None = None, group_type: str | None = None,
-                         trajectory: str | None = None,
+                         trajectory: str | None = None, compact: bool = False,
                          init_data: str | None = None, x_dev_auth: str | None = Header(default=None),
                          x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):
         telegram_user = authenticate(init_data, x_dev_auth, x_telegram_init_data)
@@ -1661,7 +1682,7 @@ def create_router(database: Database) -> APIRouter:
             raise HTTPException(503, "Published schedule backend is disabled")
         try:
             return class_load_analytics(database, start_day, end_day, group_id=group_id,
-                                        group_type=group_type, trajectory=trajectory)
+                                        group_type=group_type, trajectory=trajectory, compact=compact)
         except ValueError as error:
             raise HTTPException(400, "Use valid ISO dates in order, up to 366 days inclusive") from error
         except (sqlite3.OperationalError, PostgresOperationalError) as error:
@@ -1730,28 +1751,29 @@ def create_router(database: Database) -> APIRouter:
         return {route.path for route in router.routes if "GET" in getattr(route, "methods", ())}
 
     @router.get("/admin/workspace/layout")
-    def admin_workspace_layout(response: Response, init_data: str | None = None, x_dev_auth: str | None = Header(default=None),
+    def admin_workspace_layout(response: Response, day: date | None = None, init_data: str | None = None, x_dev_auth: str | None = Header(default=None),
                               x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):
         user = require_role(authenticate(init_data, x_dev_auth, x_telegram_init_data), "admin")
         response.headers["Cache-Control"] = "private, no-store"
-        return read_layout(database, user["id"], school_day()[0], workspace_data_endpoints())
+        return read_layout(database, user["id"], school_day()[0], workspace_data_endpoints(), day)
 
     @router.put("/admin/workspace/layout")
-    def save_admin_workspace_layout(payload: LayoutUpdate, response: Response, init_data: str | None = None,
+    def save_admin_workspace_layout(payload: LayoutUpdate, response: Response, day: date | None = None, init_data: str | None = None,
                                    x_dev_auth: str | None = Header(default=None),
                                    x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):
         user = require_role(authenticate(init_data, x_dev_auth, x_telegram_init_data), "admin")
         response.headers["Cache-Control"] = "private, no-store"
-        saved, layout = save_layout(database, user["id"], payload, school_day()[0], workspace_data_endpoints())
+        saved, layout = save_layout(database, user["id"], payload, school_day()[0], workspace_data_endpoints(), day)
         if not saved:
             raise HTTPException(409, {"code": "layout_changed", "current": layout}, headers={"Cache-Control": "no-store"})
         return layout
 
     @router.get("/admin/operations/day")
-    def admin_operational_day(day: date | None = None, edition: str | None = None, record: str | None = None,
+    def admin_operational_day(response: Response, day: date | None = None, edition: str | None = None, record: str | None = None,
                               init_data: str | None = None, x_dev_auth: str | None = Header(default=None),
                               x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):
         require_role(authenticate(init_data, x_dev_auth, x_telegram_init_data), "admin")
+        response.headers["Cache-Control"] = "private, no-store"
         if not canonical_admin_backend_enabled():
             raise HTTPException(503, "Published schedule backend is disabled")
         today, zone = school_day()
@@ -1769,7 +1791,9 @@ def create_router(database: Database) -> APIRouter:
             row = next((r for r in (*result["items"], *result["alerts"]) if r["id"] == record), None)
             if row is None:
                 raise HTTPException(404, "Record is unavailable in this edition")
-            return {"day": result["day"], "publication": result["publication"], "record": row}
+            related_ids = set(row.get("occurrence_ids") or [])
+            related = [item for item in result["items"] if item["id"] in related_ids]
+            return {"day": result["day"], "publication": result["publication"], "record": row, "related": related}
         return result
 
     @router.get("/admin/operations/next-week-drafts")
@@ -2991,7 +3015,7 @@ def create_router(database: Database) -> APIRouter:
         return {"mode": "dev" if telegram_user.get("dev") else "telegram", "state": "approved", "items": [dict(item) for item in database.list_teacher_courses(f"identity:{user['identity_id']}")]}
 
     @router.get("/teacher/home")
-    def teacher_home(day: str | None = None, init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data"), x_preview_id: str | None = Header(default=None, alias="X-Preview-Id")):
+    def teacher_home(day: str | None = None, summary_only: bool = False, init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data"), x_preview_id: str | None = Header(default=None, alias="X-Preview-Id")):
         telegram_user = authenticate(init_data, x_dev_auth, x_telegram_init_data)
         user = preview_subject(telegram_user, x_preview_id, "teacher") if x_preview_id else require_role(telegram_user, "teacher")
         requested_day = day or date.today().isoformat()
@@ -3000,22 +3024,25 @@ def create_router(database: Database) -> APIRouter:
         except ValueError as error:
             raise HTTPException(status_code=400, detail="day must be ISO date") from error
         if not user["identity_id"]:
-            return {"state": "not_configured", "schedule": [], "groups": [], "information": []}
+            return {"state": "not_configured", "schedule": [], "day_modes": [], "groups": [], "information": []}
+        if summary_only:
+            return {"groups": preview_teacher_groups(user) if x_preview_id else database.list_teacher_groups(f"identity:{user['identity_id']}"),
+                    "information": [] if x_preview_id else [dict(row) for row in database.list_active_announcements(f"identity:{user['identity_id']}", "teacher")]}
         if not canonical_backend_enabled():
             return {
                 "state": "canonical_backend_disabled",
-                "schedule": [],
+                "schedule": [], "day_modes": [],
                 "groups": database.list_teacher_groups(f"identity:{user['identity_id']}"),
                 "information": [dict(row) for row in database.list_active_announcements(f"identity:{user['identity_id']}", "teacher")],
             }
         schedule_projection = project_teacher_range(database, user["identity_id"], requested_day)
         if x_preview_id:
             return {"state": schedule_projection.get("status"), "schedule": schedule_projection.get("items", []),
-                    "schedule_issues": schedule_projection.get("issues", []), "groups": preview_teacher_groups(user), "information": []}
+                    "day_modes": schedule_projection.get("day_modes", []), "schedule_issues": schedule_projection.get("issues", []), "groups": preview_teacher_groups(user), "information": []}
         return {
             "state": schedule_projection.get("status"),
             "schedule": schedule_projection.get("items", []),
-            "schedule_issues": schedule_projection.get("issues", []),
+            "day_modes": schedule_projection.get("day_modes", []), "schedule_issues": schedule_projection.get("issues", []),
             "groups": database.list_teacher_groups(f"identity:{user['identity_id']}"),
             "information": [dict(row) for row in database.list_active_announcements(f"identity:{user['identity_id']}", "teacher")],
         }
@@ -3095,11 +3122,11 @@ def create_router(database: Database) -> APIRouter:
         except ValueError as error:
             raise HTTPException(status_code=400, detail="start_day and end_day must be ISO dates") from error
         if not user["identity_id"]:
-            return {"mode": "dev" if telegram_user.get("dev") else "telegram", "state": "not_configured", "items": []}
+            return {"mode": "dev" if telegram_user.get("dev") else "telegram", "state": "not_configured", "items": [], "day_modes": []}
         if not canonical_backend_enabled():
-            return {"mode": "dev" if telegram_user.get("dev") else "telegram", "state": "canonical_backend_disabled", "items": [], "issues": []}
+            return {"mode": "dev" if telegram_user.get("dev") else "telegram", "state": "canonical_backend_disabled", "items": [], "issues": [], "day_modes": []}
         projection = project_teacher_range(database, user["identity_id"], start_day, end_day)
-        return {"mode": "dev" if telegram_user.get("dev") else "telegram", "state": projection.get("status"), "items": projection.get("items", []), "issues": projection.get("issues", []),
+        return {"mode": "dev" if telegram_user.get("dev") else "telegram", "state": projection.get("status"), "items": projection.get("items", []), "issues": projection.get("issues", []), "day_modes": projection.get("day_modes", []),
                 "publications": projection.get("publications", [projection["publication"]] if projection.get("publication") else [])}
 
     @router.api_route("/student/{preview_guard_path:path}", methods=["POST", "PUT", "PATCH", "DELETE"])

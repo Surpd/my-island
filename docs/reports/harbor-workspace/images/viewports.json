@@ -1,0 +1,268 @@
+[
+  {
+    "screen": "student-320x568",
+    "engine": "chromium",
+    "viewport": 320,
+    "document": 320,
+    "height": 568
+  },
+  {
+    "screen": "student-360x800",
+    "engine": "chromium",
+    "viewport": 360,
+    "document": 360,
+    "height": 800
+  },
+  {
+    "screen": "student-390x844",
+    "engine": "chromium",
+    "viewport": 390,
+    "document": 390,
+    "height": 844
+  },
+  {
+    "screen": "student-390x490",
+    "engine": "chromium",
+    "viewport": 390,
+    "document": 390,
+    "height": 490
+  },
+  {
+    "screen": "student-430x932",
+    "engine": "chromium",
+    "viewport": 430,
+    "document": 430,
+    "height": 932
+  },
+  {
+    "screen": "student-schedule-390",
+    "engine": "chromium",
+    "viewport": 390,
+    "document": 390,
+    "height": 844
+  },
+  {
+    "screen": "student-night-390",
+    "engine": "chromium",
+    "viewport": 390,
+    "document": 390,
+    "height": 844
+  },
+  {
+    "screen": "teacher-320x568",
+    "engine": "chromium",
+    "viewport": 320,
+    "document": 320,
+    "height": 568
+  },
+  {
+    "screen": "teacher-360x800",
+    "engine": "chromium",
+    "viewport": 360,
+    "document": 360,
+    "height": 800
+  },
+  {
+    "screen": "teacher-390x844",
+    "engine": "chromium",
+    "viewport": 390,
+    "document": 390,
+    "height": 844
+  },
+  {
+    "screen": "teacher-390x490",
+    "engine": "chromium",
+    "viewport": 390,
+    "document": 390,
+    "height": 490
+  },
+  {
+    "screen": "teacher-430x932",
+    "engine": "chromium",
+    "viewport": 430,
+    "document": 430,
+    "height": 932
+  },
+  {
+    "screen": "today-360",
+    "engine": "chromium",
+    "viewport": 360,
+    "document": 360,
+    "height": 844
+  },
+  {
+    "screen": "today-390",
+    "engine": "chromium",
+    "viewport": 390,
+    "document": 390,
+    "height": 844
+  },
+  {
+    "screen": "today-430",
+    "engine": "chromium",
+    "viewport": 430,
+    "document": 430,
+    "height": 844
+  },
+  {
+    "screen": "today-1366",
+    "engine": "chromium",
+    "viewport": 1366,
+    "document": 1366,
+    "height": 900
+  },
+  {
+    "screen": "today-1440",
+    "engine": "chromium",
+    "viewport": 1440,
+    "document": 1440,
+    "height": 900
+  },
+  {
+    "screen": "widgets-1440",
+    "engine": "chromium",
+    "viewport": 1440,
+    "document": 1440,
+    "height": 900
+  },
+  {
+    "screen": "analytics-1440",
+    "engine": "chromium",
+    "viewport": 1440,
+    "document": 1440,
+    "height": 900
+  },
+  {
+    "screen": "student-320x568",
+    "engine": "webkit",
+    "viewport": 320,
+    "document": 320,
+    "height": 568
+  },
+  {
+    "screen": "student-360x800",
+    "engine": "webkit",
+    "viewport": 360,
+    "document": 360,
+    "height": 800
+  },
+  {
+    "screen": "student-390x844",
+    "engine": "webkit",
+    "viewport": 390,
+    "document": 390,
+    "height": 844
+  },
+  {
+    "screen": "student-390x490",
+    "engine": "webkit",
+    "viewport": 390,
+    "document": 390,
+    "height": 490
+  },
+  {
+    "screen": "student-430x932",
+    "engine": "webkit",
+    "viewport": 430,
+    "document": 430,
+    "height": 932
+  },
+  {
+    "screen": "student-schedule-390",
+    "engine": "webkit",
+    "viewport": 390,
+    "document": 390,
+    "height": 844
+  },
+  {
+    "screen": "student-night-390",
+    "engine": "webkit",
+    "viewport": 390,
+    "document": 390,
+    "height": 844
+  },
+  {
+    "screen": "teacher-320x568",
+    "engine": "webkit",
+    "viewport": 320,
+    "document": 320,
+    "height": 568
+  },
+  {
+    "screen": "teacher-360x800",
+    "engine": "webkit",
+    "viewport": 360,
+    "document": 360,
+    "height": 800
+  },
+  {
+    "screen": "teacher-390x844",
+    "engine": "webkit",
+    "viewport": 390,
+    "document": 390,
+    "height": 844
+  },
+  {
+    "screen": "teacher-390x490",
+    "engine": "webkit",
+    "viewport": 390,
+    "document": 390,
+    "height": 490
+  },
+  {
+    "screen": "teacher-430x932",
+    "engine": "webkit",
+    "viewport": 430,
+    "document": 430,
+    "height": 932
+  },
+  {
+    "screen": "today-360",
+    "engine": "webkit",
+    "viewport": 360,
+    "document": 360,
+    "height": 844
+  },
+  {
+    "screen": "today-390",
+    "engine": "webkit",
+    "viewport": 390,
+    "document": 390,
+    "height": 844
+  },
+  {
+    "screen": "today-430",
+    "engine": "webkit",
+    "viewport": 430,
+    "document": 430,
+    "height": 844
+  },
+  {
+    "screen": "today-1366",
+    "engine": "webkit",
+    "viewport": 1366,
+    "document": 1366,
+    "height": 900
+  },
+  {
+    "screen": "today-1440",
+    "engine": "webkit",
+    "viewport": 1440,
+    "document": 1440,
+    "height": 900
+  },
+  {
+    "screen": "widgets-1440",
+    "engine": "webkit",
+    "viewport": 1440,
+    "document": 1440,
+    "height": 900
+  },
+  {
+    "screen": "analytics-1440",
+    "engine": "webkit",
+    "viewport": 1440,
+    "document": 1440,
+    "height": 900
+  }
+]

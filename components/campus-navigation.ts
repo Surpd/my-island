@@ -1,5 +1,5 @@
 export type CampusLevel = 'closed' | 'peek' | 'expanded' | 'detail';
-export type CampusBuilding = 'today' | 'schedule' | 'homework' | 'grades' | 'information' | 'profile';
+export type CampusBuilding = 'today' | 'schedule' | 'homework' | 'grades' | 'information' | 'profile' | 'groups' | 'homeroom' | 'directory';
 export type CampusNavigationState = {
   building: CampusBuilding | null;
   level: CampusLevel;
@@ -29,7 +29,7 @@ export function campusNavigationReducer(state: CampusNavigationState, action: Ca
     case 'open-building': return { building: action.building, level: 'peek', detailKey: null, detailContext: null, scrollTop: 0, historyDepth: state.building ? 0 : state.historyDepth + 1, scopeId: action.scopeId || state.scopeId };
     case 'expand': return state.building && state.level === 'peek' ? { ...state, level: 'expanded', historyDepth: state.historyDepth + 1 } : state;
     case 'collapse': return state.building && state.level === 'expanded' ? { ...state, level: 'peek', detailKey: null } : state;
-    case 'open-detail': return state.building && state.level === 'expanded' ? { ...state, level: 'detail', detailKey: action.detailKey, detailContext: action.detailContext ?? null, scrollTop: action.scrollTop ?? state.scrollTop, historyDepth: state.historyDepth + 1 } : state;
+    case 'open-detail': return state.building && (state.level === 'expanded' || state.level === 'detail') ? { ...state, level: 'detail', detailKey: action.detailKey, detailContext: action.detailContext ?? null, scrollTop: action.scrollTop ?? state.scrollTop, historyDepth: state.historyDepth + 1 } : state;
     case 'close-detail': return state.level === 'detail' ? { ...state, level: 'expanded', detailKey: null, detailContext: null } : state;
     case 'close': return { ...initialCampusNavigation, scopeId: state.scopeId };
     case 'reset': return { ...initialCampusNavigation, scopeId: action.scopeId || state.scopeId };
@@ -41,7 +41,7 @@ export function campusNavigationReducer(state: CampusNavigationState, action: Ca
 export function campusNavigationFromHistory(value: unknown): CampusNavigationState {
   if (!value || typeof value !== 'object') return initialCampusNavigation;
   const candidate = value as Partial<CampusNavigationState>;
-  const buildings: CampusBuilding[] = ['today', 'schedule', 'homework', 'grades', 'information', 'profile'];
+  const buildings: CampusBuilding[] = ['today', 'schedule', 'homework', 'grades', 'information', 'profile', 'groups', 'homeroom', 'directory'];
   const levels: CampusLevel[] = ['closed', 'peek', 'expanded', 'detail'];
   if (!levels.includes(candidate.level as CampusLevel) || (candidate.building !== null && !buildings.includes(candidate.building as CampusBuilding))) return initialCampusNavigation;
   if (candidate.level === 'closed' && candidate.building !== null) return initialCampusNavigation;

@@ -68,9 +68,9 @@ async function installStudentApi(page: Page, journals: unknown, scheduleState = 
 
 async function openGrades(page: Page) {
   await page.goto('/?role=student&date=2026-10-26');
-  await page.locator('.scene-hotspot.hotspot--grades').click();
+  await page.getByRole('button', { name: 'Оценки', exact: true }).click();
   await page.getByRole('button', { name: 'Развернуть раздел', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Оценки', level: 2 })).toBeVisible();
+  await expect(page.locator('.student-journals').getByRole('heading', { name: 'Оценки', level: 2 })).toBeVisible();
   await expect(page.getByLabel('Период')).toBeVisible();
 }
 
@@ -78,8 +78,8 @@ test('grades building opens a stable peek and browser back unwinds detail before
   await page.setViewportSize({ width: 390, height: 844 });
   await installStudentApi(page, { items: [journal('source-current', 'current', 2, '11А'), journal('source-history', 'current', 2, '11Б', 'История', 5)] });
   await page.goto('/?role=student&date=2026-10-26');
-  await expect(page.locator('.today-sheet')).toHaveCount(0); // the island starts closed
-  await page.locator('.scene-hotspot.hotspot--grades').click();
+  await expect(page.locator('.harbor-room[open]')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Оценки', exact: true }).click();
   await expect(page.locator('.student-grades-peek')).toContainText('Математика');
   await expect(page.getByRole('button', { name: 'Все оценки' })).toBeVisible();
   await expect(page.locator('.student-journal-sheet')).toHaveClass(/is-partial/);
@@ -95,8 +95,8 @@ test('grades building opens a stable peek and browser back unwinds detail before
   await page.goBack();
   await expect(page.locator('.student-journal-sheet')).toHaveClass(/is-partial/);
   await page.goBack();
-  await expect(page.locator('.student-journal-sheet')).toHaveCount(0);
-  await expect(page.locator('.scene-hotspot.hotspot--grades')).toBeVisible();
+  await expect(page.locator('dialog.student-journal-sheet[open]')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Оценки', exact: true })).toBeVisible();
 });
 
 test('student reload preserves grade detail and data refresh preserves the expanded table for the same identity', async ({ page }) => {
@@ -125,7 +125,7 @@ test('sheet drag is limited to its handle and content scrolling does not collaps
   await page.mouse.move(bounds!.x + bounds!.width / 2, bounds!.y + bounds!.height / 2 - 100, { steps: 5 });
   await page.mouse.up();
   await expect(page.locator('.student-journal-sheet')).toHaveClass(/is-full/);
-  await page.locator('.sheet-full').evaluate(element => element.scrollTo({ top: 100 }));
+  await page.locator('.harbor-room-content').evaluate(element => element.scrollTo({ top: 100 }));
   await expect(page.locator('.student-journal-sheet')).toHaveClass(/is-full/);
   await page.getByRole('button', { name: 'Свернуть раздел' }).click();
   await expect(page.locator('.student-journal-sheet')).toHaveClass(/is-partial/);
@@ -133,23 +133,24 @@ test('sheet drag is limited to its handle and content scrolling does not collaps
   await expect(page.locator('.student-journal-sheet')).toHaveClass(/is-full/);
 });
 
-test('Today is an explicit campus level with a date, lessons, and a route to grades', async ({ page }) => {
+test('the island daybook shows a scheduled lesson and opens its details', async ({ page }) => {
   await installLessonApi(page, 'student');
   await page.goto('/?role=student&date=2026-10-26');
-  await expect(page.locator('.today-sheet')).toHaveCount(0);
-  await page.getByRole('button', { name: 'Сегодня', exact: true }).click();
-  await expect(page.locator('.today-sheet')).toHaveClass(/is-partial/);
-  await page.getByRole('button', { name: 'Развернуть раздел', exact: true }).click();
-  await expect(page.locator('.today-expanded-date')).toBeVisible();
-  await expect(page.locator('.today-expanded')).toContainText('Синтетическая математика');
-  await page.getByRole('button', { name: 'Все оценки' }).click();
-  await expect(page.locator('.student-journal-sheet')).toHaveClass(/is-partial/);
+  const daybook = page.getByRole('complementary', { name: 'Учебный день' });
+  await expect(daybook.getByRole('heading')).toContainText('26 октября');
+  const lead = daybook.getByRole('button', { name: /Ближайшее занятие Синтетическая математика/ });
+  await expect(lead).toContainText('09:05–09:45');
+  await lead.click();
+  await expect(page.locator('.student-lesson-detail')).toContainText('Педагог E2E');
+  await page.getByRole('button', { name: 'Вернуться на остров' }).click();
+  await expect(daybook).toBeVisible();
 });
 
 test('independent practice is distinct in Student and Teacher Campus', async ({ page }) => {
   await installLessonApi(page, 'student', true);
   await page.goto('/?role=student&date=2026-10-26');
-  await page.locator('.scene-hotspot.hotspot--schedule').click();
+  await page.getByRole('button', { name: 'Расписание', exact: true }).click();
+  await page.getByRole('button', { name: 'Развернуть раздел', exact: true }).click();
   const studentSchedule = page.locator('.student-schedule-stack');
   await expect(studentSchedule).toContainText('Самостоятельная практика');
   await expect(studentSchedule).toContainText('Ответственный за задание: Педагог E2E');
@@ -158,7 +159,8 @@ test('independent practice is distinct in Student and Teacher Campus', async ({ 
   await page.unroute('**/api/**');
   await installLessonApi(page, 'teacher', true);
   await page.goto('/?role=teacher&date=2026-10-26');
-  await page.locator('.scene-hotspot.hotspot--schedule').click();
+  await page.getByRole('button', { name: 'Расписание', exact: true }).click();
+  await page.getByRole('button', { name: 'Развернуть раздел', exact: true }).click();
   await expect(page.locator('.lesson-stack .lesson-card')).toContainText('Самостоятельная практика');
   await expect(page.locator('.lesson-stack .lesson-card')).toContainText('Вы не ведёте это занятие');
 });
@@ -369,7 +371,7 @@ test('returning from a journal restores the subject list scroll and focus', asyn
   await installStudentApi(page, { items: Array.from({ length: 12 }, (_, index) => journal(`scroll-${index}`, 'current', 2, '11А', `Предмет ${index + 1}`)) });
   await openGrades(page);
   const last = page.getByRole('button', { name: 'Открыть журнал: Предмет 12', exact: true });
-  const scroll = page.locator('.sheet-full');
+  const scroll = page.locator('.harbor-room-content');
   await last.scrollIntoViewIfNeeded();
   const before = await scroll.evaluate(element => element.scrollTop);
   expect(before).toBeGreaterThan(0);
@@ -391,7 +393,7 @@ test('missing mapping is explained and unpublished schedule warning stays out of
   await expect(page.locator('.campus-schedule-notice:visible').first()).toBeVisible();
   await page.goto('/?role=student&date=2026-10-26&screen=grades');
   await page.getByRole('button', { name: 'Развернуть раздел', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Оценки', level: 2 })).toBeVisible();
+  await expect(page.locator('.student-journals').getByRole('heading', { name: 'Оценки', level: 2 })).toBeVisible();
   await expect(page.locator('.campus-schedule-notice:visible')).toHaveCount(0);
 });
 
@@ -424,13 +426,8 @@ test('canonical schedule week without a materialized publication is labeled unpu
 test('student displays seconds-bearing synthetic lesson times as HH:MM in Today and the full schedule', async ({ page }) => {
   await installLessonApi(page, 'student');
   await page.goto('/?role=student&date=2026-10-26');
-  await expect(page.locator('.today-sheet')).toHaveCount(0);
-  await page.getByRole('button', { name: 'Сегодня', exact: true }).click();
-  await page.getByRole('button', { name: 'Развернуть раздел', exact: true }).click();
-  await expect(page.locator('.today-expanded .lesson-card time')).toHaveText('09:05');
-  await page.getByRole('button', { name: 'Назад', exact: true }).click();
-  await page.getByRole('button', { name: 'К острову', exact: true }).click();
-  await page.getByRole('button', { name: 'Расписание', exact: true }).first().click();
+  await expect(page.locator('.harbor-lead time')).toHaveText('09:05–09:45');
+  await page.getByRole('button', { name: 'Расписание', exact: true }).click();
   await page.getByRole('button', { name: 'Развернуть раздел', exact: true }).click();
   const fullScheduleTime = page.locator('.student-schedule-lesson time');
   await expect(fullScheduleTime).toHaveText('09:05–09:45');
@@ -443,22 +440,23 @@ test('student displays seconds-bearing synthetic lesson times as HH:MM in Today 
   await expect(page.locator('.student-schedule-lesson time')).toHaveText('09:05–09:45');
   await page.getByLabel('Дата расписания').fill('2026-11-02');
   await expect(page.locator('.student-lesson-detail')).toHaveCount(0);
-  await expect(page.locator('.spatial-sheet.is-full')).toBeVisible();
+  await expect(page.locator('.harbor-room.is-full')).toBeVisible();
   await expect(page.locator('.student-schedule-lesson')).toHaveCount(0);
 });
 
 test('teacher displays seconds-bearing synthetic lesson times as HH:MM in Today and the full schedule', async ({ page }) => {
   await installLessonApi(page, 'teacher');
   await page.goto('/?role=teacher&date=2026-10-26');
-  const todayCard = page.locator('.today-card--primary');
+  const todayCard = page.locator('.harbor-lead');
   await expect(todayCard).toBeVisible();
-  await expect(todayCard).toContainText('09:05 · 7 класс');
+  await expect(todayCard).toContainText('09:05–09:45');
+  await expect(todayCard).toContainText('каб. 12');
   await expect(todayCard).toContainText('Синтетическая математика');
   await expect(todayCard).not.toContainText('09:05:00');
 
   await page.getByRole('button', { name: 'Расписание', exact: true }).first().click();
   await page.getByRole('button', { name: 'Развернуть раздел', exact: true }).click();
   const fullScheduleTime = page.locator('.lesson-card time');
-  await expect(fullScheduleTime).toHaveText('09:05');
+  await expect(fullScheduleTime).toHaveText('09:05–09:45');
   await expect(page.getByText('09:05:00', { exact: true })).toHaveCount(0);
 });
