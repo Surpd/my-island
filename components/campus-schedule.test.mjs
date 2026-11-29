@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { campusLessons, campusStudentDays } from './campus-schedule.ts';
+import { campusLessons, campusStudentDays, lessonConnectionUrl } from './campus-schedule.ts';
 
 test('published canonical API activities render as dated lessons with teacher and normalized room', () => {
   const raw = [{ date: '2026-09-21', state: 'ACTIVITY', activity: 'Математика', start_time: '09:00', end_time: '09:45', teacher_names: ['Тестовый педагог'], room: '17', audiences: ['Математика A · 7'] }];
@@ -31,6 +31,34 @@ test('personal conflicts keep each assigned title and mark voluntary consultatio
   const [english, physics, consultation] = campusStudentDays(rows)[0].items;
   assert.equal(english.conflict.alternatives[0].title, 'Английский');
   assert.equal(physics.conflict.alternatives[0].title, 'Физика');
-  assert.equal(consultation.room, 'Онлайн');
-  assert.match(consultation.canonical_title, /по желанию/);
+  assert.equal(consultation.room, '');
+  assert.equal(consultation.delivery_mode, 'online');
+  assert.equal(consultation.activity_type, 'consultation');
+  assert.equal(consultation.optional_attendance, true);
+});
+
+test('personal practice retains independently confirmed roles and the names of other staff', () => {
+  const row = { date: '2026-10-19', start_time: '09:55', state: 'ACTIVITY', activity: 'Физика',
+    activity_format: 'independent_practice', lesson_id: 'published-1',
+    teacher_names: ['Тёзка'], responsible_teachers: ['Тёзка', 'Тёзка'],
+    other_teacher_names: [], other_responsible_teachers: ['Тёзка'],
+    my_role: { conducts: true, responsible: true }, physical_presence: false };
+  const [lesson] = campusLessons([row]);
+  assert.deepEqual(lesson.my_role, { conducts: true, responsible: true });
+  assert.equal(lesson.teacher, '');
+  assert.equal(lesson.responsible_teacher, 'Тёзка');
+  assert.equal(lesson.lesson_id, 'published-1');
+  assert.equal(campusLessons([{ ...row, my_role: undefined }])[0].my_role, undefined);
+});
+
+test('online links require an explicit lesson mode and an HTTP(S) URL', () => {
+  const row = { date: '2026-10-19', start_time: '09:55', state: 'ACTIVITY', activity: 'Физика',
+    connection_info: 'https://example.test/lesson', room: '17' };
+  assert.equal(campusLessons([row])[0].connection_info, '');
+  const [online] = campusLessons([{ ...row, delivery_mode: 'online' }]);
+  assert.equal(online.room, '');
+  assert.equal(lessonConnectionUrl(online.connection_info), row.connection_info);
+  assert.equal(lessonConnectionUrl('javascript:alert(1)'), undefined);
+  assert.equal(lessonConnectionUrl('https://student@example.test/lesson'), undefined);
+  assert.equal(lessonConnectionUrl('Откройте звонок в Classroom'), undefined);
 });

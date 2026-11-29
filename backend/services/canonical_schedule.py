@@ -1134,6 +1134,27 @@ def resolve_published_week(database: Database, day: str) -> PublishedWeek:
     return PublishedWeek(metadata, effective["canonical_status"], effective, source, publication_id)
 
 
+def workload_unresolved_records(edition: PublishedWeek, first: date, last: date) -> list[dict[str, Any]]:
+    monday = date.fromisoformat(edition.metadata["week_start"])
+    offsets = range((first - monday).days, (last - monday).days + 1)
+    return [record for record in (edition.source or {}).get("records", [])
+            if record.get("status") == "unresolved"
+            and (record.get("day") not in range(7) or record["day"] in offsets)]
+
+
+def workload_week_metadata(edition: PublishedWeek, first: date, last: date) -> dict[str, Any]:
+    metadata = dict(edition.metadata)
+    if edition.source:
+        records = workload_unresolved_records(edition, first, last)
+        monday = date.fromisoformat(metadata["week_start"])
+        days = sorted({(monday + timedelta(days=record["day"])).isoformat()
+                       for record in records
+                       if record.get("day") in range(7)})
+        metadata.update(unresolved_items=len(records), unresolved_days=days,
+                        coverage="partial" if records else "complete")
+    return metadata
+
+
 def effective_status(database: Database, week_start: str | None = None) -> dict[str, Any]:
     version = canonical_version(database)
     result = {"canonical": version, "effective_week": None, "status": "canonical_not_imported" if not version else version["status"]}
@@ -1840,12 +1861,16 @@ def _project_student_block(
                 "room": display_room(metadata.get("room")),
                 "provenance": {**provenance, "source_cells": selected["source_cells"]},
             }
-            if metadata.get("day_plan_mode") == "online":
-                result.update(delivery_mode="online", room="", connection_info=(metadata.get("constructor_details") or {}).get("connectionInfo", ""))
+            result.update(_campus_activity_details(metadata))
+            result["group_context"] = [
+                str(context.groups[group_id].get("display_name") or context.groups[group_id].get("name") or "")
+                for group_id in selected.get("group_ids", []) if group_id in context.groups
+            ]
             if metadata.get("audience_coverage") == "explicit" and metadata.get("joint_activity_id"):
                 result["provenance"]["joint_activity_id"] = metadata["joint_activity_id"]
             if metadata.get('activity_format')=='independent_practice':
                 result['activity_format']='independent_practice'
+                result['independent_work']=not bool(result['teacher_ids'])
                 result['responsible_teacher_ids']=metadata.get('responsible_teacher_ids') or []
                 result['responsible_teachers']=metadata.get('responsible_teachers') or []
         elif result is None:
@@ -2099,7 +2124,8 @@ def project_student(
             if joint_key in seen_joint_activities:
                 continue
             seen_joint_activities.add(joint_key)
-        items.append({"block_key": block["block_key"], "date": day, "weekday": int(block["weekday"]), "start_time": block.get("start_time"), "end_time": block.get("end_time"), **({"day_mode":day_modes_by_date[day]} if day in day_modes_by_date else {}), **state})
+        change = _campus_activity_change(block)
+        items.append({"block_key": block["block_key"], "date": day, "weekday": int(block["weekday"]), "start_time": block.get("start_time"), "end_time": block.get("end_time"), "class_name": student.get("class_name"), **change, **({"day_mode":day_modes_by_date[day]} if day in day_modes_by_date else {}), **state})
     unresolved=_published_unresolved_items(published_source,publication_id,student_id,week_start,'student')
     if unresolved:
         intervals={(i['date'],i['start_time'],i['end_time']) for i in unresolved}
@@ -2149,10 +2175,15 @@ def student_campus_projection(database: Database, identity_id: Any, start_day: s
     """Expose only student-facing fields of the already personal schedule."""
     result = project_student_range(database, identity_id, start_day, end_day)
     display_fields = ("date", "weekday", "start_time", "end_time", "state", "activity", "activity_type",
-                      "day_mode", "delivery_mode", "connection_info", "teacher_names", "room", "activity_format", "responsible_teachers")
+                      "class_name", "group_context", "day_mode", "delivery_mode", "connection_info",
+                      "description", "place", "teacher_names", "room", "activity_format", "responsible_teachers",
+                      "change_kind", "independent_work")
     items = []
     for row in result["items"]:
         item = {key: row[key] for key in display_fields if key in row}
+        if row.get("block_key") or row.get("lesson_id"):
+            stable_id = str(row.get("lesson_id") or row["block_key"])
+            item["lesson_id"] = hashlib.sha256(stable_id.encode("utf-8")).hexdigest()[:24]
         if row.get("activities"):
             item["activities"] = [{key: activity[key] for key in ("activity", "activity_type") if key in activity}
                                   for activity in row["activities"]]
@@ -2161,6 +2192,23 @@ def student_campus_projection(database: Database, identity_id: Any, start_day: s
     issues = [{key: issue[key] for key in ("code", "date", "start_time", "end_time") if key in issue}
               for issue in result["issues"] if start_day <= str(issue.get("date") or "") <= finish]
     return {**result, "items": items, "issues": issues, "optional_activities": []}
+
+
+def _campus_activity_details(metadata: Mapping[str, Any]) -> dict[str, Any]:
+    details = _assignment_metadata(metadata).get("constructor_details")
+    details = details if isinstance(details, Mapping) else {}
+    result = {key: value.strip() for key in ("description", "place")
+              if isinstance(value := details.get(key), str) and value.strip()}
+    if details.get("format") == "online" or metadata.get("delivery_mode") == "online" or metadata.get("day_plan_mode") == "online":
+        connection = details.get("connectionInfo") or metadata.get("connection_info") or ""
+        result.update(delivery_mode="online", room="", connection_info=connection if isinstance(connection, str) else "")
+        result.pop("place", None)
+    return result
+
+
+def _campus_activity_change(block: Mapping[str, Any]) -> dict[str, Any]:
+    kind = block.get("change_kind")
+    return {"change_kind": kind} if kind in {"added", "moved", "replaced", "weekly_only"} else {}
 
 
 def project_teacher(database: Database, identity_id: Any, week_start: str) -> dict[str, Any]:
@@ -2220,10 +2268,14 @@ def project_teacher(database: Database, identity_id: Any, week_start: str) -> di
                     "teacher_names": metadata.get("teachers") or [], "room": display_room(metadata.get("room")),
                     "provenance": {"block_key": block["block_key"], "source_provenance": block.get("source_provenance") or {}}}
             item["activity_type"] = metadata.get("activity_type", "lesson")
-            if metadata.get("day_plan_mode") == "online":
-                item.update(delivery_mode="online", room="", connection_info=(metadata.get("constructor_details") or {}).get("connectionInfo", ""))
+            item.update(_campus_activity_details(metadata))
+            item["my_role"] = {"conducts": teacher_id in teacher_ids, "responsible": teacher_id in responsible_ids}
+            if metadata.get("constructor_lesson_id"):
+                item["lesson_id"] = str(metadata["constructor_lesson_id"])
+            item.update(_campus_activity_change(block))
             if metadata.get("activity_format") == "independent_practice":
                 item['activity_format']='independent_practice'
+                item['independent_work']=not bool(teacher_ids)
                 item['responsible_teacher_ids']=responsible_ids
                 item['responsible_teachers']=metadata.get('responsible_teachers') or []
                 item['physical_presence']=teacher_id in teacher_ids
@@ -2248,6 +2300,20 @@ def project_teacher(database: Database, identity_id: Any, week_start: str) -> di
             issues.append({"date": key[0], "start_time": key[1], "reason": "teacher has simultaneous canonical assignments", "items": values})
     published_source, publication_id = publication.source, publication.source_publication_id
     items.extend(_published_unresolved_items(published_source,publication_id,teacher_id,week_start,'teacher'))
+    staff_ids = {str(staff_id) for item in items
+                 for field in ("teacher_ids", "responsible_teacher_ids")
+                 for staff_id in item.get(field, []) if str(staff_id) != teacher_id}
+    staff_names = {}
+    ids = sorted(staff_ids)
+    for offset in range(0, len(ids), 50):
+        batch = ids[offset:offset + 50]
+        placeholders = ",".join("?" for _ in batch)
+        staff_names.update({str(row["id"]): row["display_name"] for row in _single_fetchall(
+            database, f"SELECT id,display_name FROM identities WHERE kind='teacher' AND id IN ({placeholders})", tuple(batch))})
+    for item in items:
+        if "my_role" in item:
+            item["other_teacher_names"] = [staff_names[staff_id] for staff_id in item["teacher_ids"] if staff_names.get(staff_id)]
+            item["other_responsible_teachers"] = [staff_names[staff_id] for staff_id in item.get("responsible_teacher_ids", []) if staff_names.get(staff_id)]
     day_modes=_teacher_day_modes(database,published_source,teacher_id,week_start)
     return {"publication": publication.metadata, "identity_id": teacher_id, "week_start": week_start, "status": effective["canonical_status"], "source_snapshot_id": effective["source_snapshot_id"], "items": items, "issues": issues, "day_modes":day_modes}
 

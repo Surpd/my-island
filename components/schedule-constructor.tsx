@@ -229,7 +229,10 @@ function scheduleDraftLink() {
   const hash = window.location.hash;
   const hashQuery = hash.startsWith('#/admin/') && hash.includes('?') ? hash.slice(hash.indexOf('?') + 1) : '';
   const query = new URLSearchParams(hashQuery || window.location.search);
-  return { draftId: query.get('draft'), lessonId: query.get('lesson') };
+  const date = query.get('edit_date') || '';
+  const parsed = new Date(`${date}T12:00:00Z`);
+  const editDate = /^\d{4}-\d{2}-\d{2}$/.test(date) && !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date ? date : undefined;
+  return { draftId: query.get('draft'), lessonId: query.get('lesson'), publication: query.get('review') === 'publication', editDate };
 }
 function audiencePreviewLesson(lesson: Lesson) {
   const { id, day, period, start, end, kind, canonicalRole, specialMark, informational,
@@ -716,6 +719,7 @@ export function ScheduleConstructor({ api, diagnostic = false }: { api: Api; dia
   const [consolidatedSchedule, setConsolidatedSchedule] = useState(false);
   const [reviewFilter,setReviewFilter] = useState<'all'|'conflict'>();
   const [reviewMode, setReviewMode] = useState<'review' | 'history' | null>(null);
+  const [publicationFirst, setPublicationFirst] = useState(false);
   const [reviewRosterLessonId, setReviewRosterLessonId] = useState('');
   const [resolutionFromReview, setResolutionFromReview] = useState(false);
   const [resolutionIssue, setResolutionIssue] = useState<Issue|null>(null);
@@ -993,7 +997,7 @@ export function ScheduleConstructor({ api, diagnostic = false }: { api: Api; dia
     const schoolReady = capabilities.school_available && Boolean(schoolDirectory.groups?.length);
     setDirectoryAccess(schoolReady ? 'school' : capabilities.demo_available ? 'demo' : 'school');
     if (schoolDirectoryError) setStatus(`Справочник школы временно недоступен: ${schoolDirectoryError}`);
-    if (schoolReady && (!capabilities.demo_available || scheduleDraftLink().draftId)) {
+    if (schoolReady && (!capabilities.demo_available || scheduleDraftLink().draftId || scheduleDraftLink().editDate)) {
       workspaceRef.current = 'school';
       setWorkspace('school');
       setDrafts(schoolList.items || []);
@@ -1074,7 +1078,7 @@ export function ScheduleConstructor({ api, diagnostic = false }: { api: Api; dia
     setDrafts(items);
     if (workspace === 'school') setSchoolDrafts(items); else setDemoDrafts(items);
   };
-  const open = async (id: string, lessonId?: string, comparisonOnly = false) => {
+  const open = async (id: string, lessonId?: string, comparisonOnly = false, weekday?: number) => {
     offlineBeforeToggle.current.clear();
     setTypeChange(null);
     const request = ++draftOpenRequest.current;
@@ -1109,12 +1113,14 @@ export function ScheduleConstructor({ api, diagnostic = false }: { api: Api; dia
       setHistory([]);
       setFuture([]);
       const lesson = lessonId ? opened.payload.lessons.find(item => item.id === lessonId) : undefined;
+      const requestedDayExists = weekday !== undefined && opened.payload.days.includes(weekday);
       setSelectedId(lesson?.id || '');
       setAnchor(null);
       setFocus(null);
-      setDay(lesson?.day ?? opened.payload.days[0] ?? 0);
+      setDay(lesson?.day ?? (requestedDayExists ? weekday : opened.payload.days[0]) ?? 0);
       setWeekTarget('');
       linkedLesson.current = lesson?.id || null;
+      if (weekday !== undefined) setViewMode(requestedDayExists ? 'day' : 'week');
       if (lesson) {
         setViewMode('day');
         setPanelMode('lesson');
@@ -1123,6 +1129,7 @@ export function ScheduleConstructor({ api, diagnostic = false }: { api: Api; dia
       setStatus([
         recovered ? 'Восстановлены несохранённые изменения. Сохраните черновик, чтобы записать их.' : '',
         lessonId && !lesson ? 'В этой редакции указанное занятие отсутствует. Проверьте дату недели и выберите занятие в проверке расписания.' : '',
+        weekday !== undefined && !requestedDayExists ? 'Для выбранного дня сетка не задана. Открыта полная неделя.' : '',
       ].filter(Boolean).join(' '));
       return true;
     } catch (error) {
@@ -1133,9 +1140,11 @@ export function ScheduleConstructor({ api, diagnostic = false }: { api: Api; dia
   const openedLinkedDraft = useRef(false);
   useEffect(() => {
     if (directoryAccess !== 'school' || workspace !== 'school' || openedLinkedDraft.current) return;
-    const { draftId, lessonId } = scheduleDraftLink();
+    const { draftId, lessonId, publication } = scheduleDraftLink();
     openedLinkedDraft.current = true;
-    if (draftId) void open(draftId, lessonId || undefined);
+    if (draftId) void open(draftId, lessonId || undefined).then(opened => {
+      if (opened && publication) { setPublicationFirst(true); setReviewMode('review'); }
+    });
   }, [directoryAccess, workspace]);
   const create = async (source: 'empty' | 'canonical') => {
     try {
@@ -2381,13 +2390,14 @@ export function ScheduleConstructor({ api, diagnostic = false }: { api: Api; dia
     setConflictsOpen(false);
     setReviewMode(null);
   };
-  const openReviewCenter = (filter: 'all' | 'conflict') => {
+  const openReviewCenter = (filter: 'all' | 'conflict', publication = false) => {
     setReviewRosterLessonId('');
     setIssueRoute(null);
     setComparisonOpen(false);
     setConflictsOpen(false);
     setPanelOpen(false);
     setReviewFilter(filter);
+    setPublicationFirst(publication);
     setReviewMode('review');
   };
   const openTermComparison = () => {
@@ -3085,7 +3095,7 @@ export function ScheduleConstructor({ api, diagnostic = false }: { api: Api; dia
                 revision={draft.revision} dirty={dirty} refresh={exportOpen} />
               <button type="button" disabled={dirty || saving} onClick={() => setExportOpen(true)}>Экспортировать</button>
               {schoolReview
-                ? <button className="constructor-review-trigger" disabled={saving} onClick={() => openReviewCenter('all')}><BookOpenCheck size={16} />Проверить расписание</button>
+                ? <button className="constructor-review-trigger" disabled={saving} onClick={() => openReviewCenter('all', consolidatedSchedule && !readOnlySchoolWorkspace)}><BookOpenCheck size={16} />{consolidatedSchedule && !readOnlySchoolWorkspace ? 'Проверить и опубликовать' : 'Проверить расписание'}</button>
                 : <button onClick={() => setRecalculationOpen(true)} disabled={saving}>Пересчитать аудитории</button>}
             </>
           ) : null}
@@ -3157,6 +3167,7 @@ export function ScheduleConstructor({ api, diagnostic = false }: { api: Api; dia
       {(reviewMode || route?.origin === 'review') && draft && schoolReview ? <ConstructorPublicationPanel
         key={`${draft.id}:${reviewMode || 'review'}:${reviewRosterLessonId}`} api={api} mode={reviewMode || 'review'} suspended={!reviewMode} draftId={draft.id} draftName={draft.name}
         revision={draft.revision} weekStart={draft.payload.week_start} dirty={dirty} readOnly={readOnlySchoolWorkspace} publicationEnabled={consolidatedSchedule}
+        publicationFirst={publicationFirst}
         day={day} classId={rosterClassId} classLabel={rosterClassLabel}
         rosterLessonId={reviewRosterLessonId || undefined} rosterLessonLabel={reviewRosterLessonId ? draft.payload.lessons.find(lesson => lesson.id === reviewRosterLessonId)?.subject : undefined}
         teacherNames={Object.fromEntries(teachers.map(item => [item.id, item.name]))}
@@ -3198,7 +3209,7 @@ export function ScheduleConstructor({ api, diagnostic = false }: { api: Api; dia
           void refreshDrafts().catch(() => {});
           setStatus(`Создана копия «${copy.name}». Исправлений: ${copy.changed_count}. Сохранено занятий: ${copy.lesson_count}.`);
         }}
-        onPublished={async () => { await open(draft.id); void refreshDrafts().catch(() => {}); }} /> : null}
+        onPublished={async () => { await open(draft.id); void load().catch(() => {}); }} /> : null}
       {!draft ? workspaceTabs : null}
       {status ? (
         <output className="constructor-status">
@@ -3266,6 +3277,7 @@ export function ScheduleConstructor({ api, diagnostic = false }: { api: Api; dia
       ) : null}
       {directoryAccess === 'checking' ? <section className="constructor-school-gate">Проверяем подключение к справочнику…</section> : workspace === 'school' && !draft ? (
         <ConstructorSchoolStart api={api} drafts={schoolDrafts} index={schoolWeekIndex} hiddenIds={hiddenSchoolDrafts} readOnly={readOnlySchoolWorkspace} initialSection={schoolStartSection}
+          editDate={typeof window !== 'undefined' ? scheduleDraftLink().editDate : undefined}
           onOpen={async id => { await open(id); }} onCopy={(item) => void duplicate(item as DraftSummary)} onRename={item => void rename(item as DraftSummary)} onRestore={restoreSchoolDraft}
           onManage={async (item, action) => {
             try {
@@ -3278,8 +3290,8 @@ export function ScheduleConstructor({ api, diagnostic = false }: { api: Api; dia
             if (opened) setComparisonOpen(true);
             return opened;
           }}
-          onCreateEmpty={() => void create('empty')} onCreated={async (id) => { setSchoolStartSection('weeks'); await refreshDrafts(); await open(id); }}
-          onReview={async id => { if (await open(id)) {setReviewFilter('all');setReviewMode('review');} }} />
+          onCreateEmpty={() => void create('empty')} onCreated={async (id, weekday) => { setSchoolStartSection('weeks'); await refreshDrafts(); await open(id, undefined, false, weekday); }}
+          onReview={async id => { if (await open(id)) openReviewCenter('all'); }} />
       ) : !draft ? (
         <section className="constructor-start">
           <h2>С чего начнём?</h2>

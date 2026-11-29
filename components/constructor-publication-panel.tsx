@@ -1,6 +1,6 @@
 'use client';
 
-import { SHORT_WEEKDAYS as dayNames } from './schedule-weekdays.ts';
+import { SHORT_WEEKDAYS as dayNames, weekPeriod } from './schedule-weekdays.ts';
 import {useEffect, useEffectEvent, useLayoutEffect, useRef, useState} from 'react';
 import { ArrowRight, ChevronDown, X } from 'lucide-react';
 import Link from 'next/link';
@@ -298,7 +298,7 @@ export function ConstructorPublicationPanel({
   rosterLessonId, rosterLessonLabel,
   onClose, onSave, onRostersUpdated, onNormalizedCopy, onPublished, onOpenLesson,
   teacherNames, groupNames, studentNames = {}, lessonLabels, lessonDetails = {}, localIssues = [],
-  onOpenComparison, onOpenGridDecisions, onResolveIssue, initialFilter,
+  onOpenComparison, onOpenGridDecisions, onResolveIssue, initialFilter, publicationFirst = false,
 }: {
   api: Api;
   draftId: string;
@@ -325,6 +325,7 @@ export function ConstructorPublicationPanel({
   onOpenGridDecisions?: () => void;
   onResolveIssue?: (ids: string[], code: string) => boolean;
   initialFilter?: ConstructorReviewFilter;
+  publicationFirst?: boolean;
   teacherNames: Record<string, string>;
   studentNames?: Record<string, string>;
   groupNames: Record<string, string>;
@@ -334,7 +335,7 @@ export function ConstructorPublicationPanel({
 }) {
   const historyOnly = mode === 'history';
   const [initialView] = useState(() => !historyOnly ? savedReviewViews.get(draftId) : undefined);
-  const [section, setSection] = useState<ReviewSection>(initialFilter ? 'issues' : initialView?.section || 'issues');
+  const [section, setSection] = useState<ReviewSection>(publicationFirst && publicationEnabled ? 'publication' : initialFilter ? 'issues' : initialView?.section || 'issues');
   const [scope,setScope] = useState(weekStart ? 'week' : !initialFilter && initialView?.scope || 'template');
   const [week,setWeek] = useState(weekStart || (!initialFilter && initialView?.week) || '');
   const [preview,setPreview] = useState<Preview|null>(null);
@@ -368,6 +369,7 @@ export function ConstructorPublicationPanel({
   const [deliveryStudentId, setDeliveryStudentId] = useState('');
   const [sessionExpired,setSessionExpired] = useState(false);
   const [published,setPublished] = useState(false);
+  const [publishedWeek, setPublishedWeek] = useState('');
   const [filter,setFilter] = useState<ConstructorReviewFilter>(initialFilter || initialView?.filter || 'all');
   const [query, setQuery] = useState(initialFilter ? '' : initialView?.query || '');
   const [dayFilter, setDayFilter] = useState(initialFilter ? '' : initialView?.dayFilter || '');
@@ -430,7 +432,7 @@ export function ConstructorPublicationPanel({
     reviewing?.abort();
     checkingScope?.abort();
   }, []);
-  const publishedQuery = new URLSearchParams(scope==='week'&&week ? {week_start:week} : {});
+  const publishedQuery = new URLSearchParams(publishedWeek ? {week_start:publishedWeek} : {});
   if (typeof window!=='undefined' && new URLSearchParams(window.location.search).get('role')==='admin') publishedQuery.set('role','admin');
   const publishedHref = `/admin/schedule/published${publishedQuery.size ? `?${publishedQuery}` : ''}`;
   const body = {scope_kind:scope, expected_revision:revision, ...(scope==='week' ? {week_start:week} : {})};
@@ -858,6 +860,7 @@ export function ConstructorPublicationPanel({
       resolvePending(command);
       setRecoveryNotice(`Найдена квитанция. Версия расписания: ${result.published_id}.`);
       if (command.draftId === draftId) {
+        setPublishedWeek(result.week_start || (typeof command.payload.week_start === 'string' ? command.payload.week_start : ''));
         setPublished(true);
         setPreview(null);
         setConfirmed(false);
@@ -889,11 +892,12 @@ export function ConstructorPublicationPanel({
     try {
       const result = await submitCommand('publish',{...body,preview_token:activePreview.preview_token,confirmed:true});
       const publishedWhen=result.created_at?new Date(result.created_at).toLocaleString('ru-RU'):'сейчас';
-      const where=result.week_start?` · неделя с ${result.week_start}`:scope==='week'?` · неделя с ${week}`:' · школьный шаблон';
+      const resultWeek = result.week_start || (scope === 'week' ? week : '');
+      const where = resultWeek ? ` · ${weekPeriod(resultWeek)}` : ' · школьный шаблон';
       const resultSummary={...emptySummary,...(result.summary||activePreview.summary)};
       const totals=`В Campus доступны ${resultSummary.campus_lessons??resultSummary.ready_lessons} занятий. Требуют уточнения ${resultSummary.admin_only_lessons??resultSummary.deferred_lessons} записей.`;
       setMessage(`Опубликовано${where} (${publishedWhen}). ${totals} ${result.runtime_readback.verified ? 'Проверка после публикации пройдена.' : 'Проверка после публикации ещё не пройдена.'}${'sheet_delivery_queued' in result && result.sheet_delivery_queued ? ' Задание на выгрузку в Google Sheets создано. Статус доступен в истории публикаций.' : ''}`);
-      setPublished(true);setPreview(null);setConfirmed(false);await onPublished();
+      setPublishedWeek(resultWeek);setPublished(true);setPreview(null);setConfirmed(false);await onPublished();
     } catch(error){showError(error);if ((error as ApiError)?.status === 409) {setPreview(null);setConfirmed(false);}}finally{setBusy(false);}
   };
   const reviewRestore = async(publication:Publication)=>{
@@ -1114,8 +1118,6 @@ export function ConstructorPublicationPanel({
                     }}>{primaryCode === 'joint_activity_unconfirmed' ? 'Подтвердить решение' :
                       primaryDiagnostic && diagnosticText(primaryDiagnostic).type === 'audience' && primaryCode !== 'student_overlap' ? 'Проверить состав' :
                       related ? 'Разобрать конфликт' : 'Исправить'}</button> : null}
-                  {!issue.targets.length && issue.descriptions.some(item => item.type === 'publication') && publicationEnabled ?
-                    <button type="button" onClick={() => changeSection('publication')}>Перейти к публикации</button> : null}
                   {issue.diagnostics.length || issue.deferred.some(item => item.reason) ? <ReviewDisclosure title="Сведения для поддержки" secondary>
                     {issue.diagnostics.map(item => <p key={item.code}><code>{item.code}</code> {item.message}</p>)}
                     {issue.deferred.map(item => item.reason ? <p key={item.lesson_id}>{item.reason}</p> : null)}
@@ -1174,7 +1176,7 @@ export function ConstructorPublicationPanel({
         </div> : null}
         {!historyOnly && section === 'publication' && !dirty && !published ? <section aria-label="Проверка публикации" className="constructor-review-results">
           <h3>Проверка перед публикацией</h3>
-          {weekStart ? <p>Неделя с <strong>{new Date(`${weekStart}T12:00:00`).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' })}</strong></p> :
+          {weekStart ? null :
             <div className="constructor-publication-fields">
               <label>Вид публикации<select aria-label="Вид публикации" value={scope} disabled={controlsBusy} onChange={event => { setScope(event.target.value); resetPublicationPreview(); }}>
                 <option value="template">Школьный шаблон</option><option value="week">Неделя из шаблона</option>
@@ -1182,6 +1184,7 @@ export function ConstructorPublicationPanel({
               {scope === 'week' ? <label>Неделя публикации<input type="date" value={week} disabled={controlsBusy}
                 onChange={event => { setWeek(event.target.value); resetPublicationPreview(); }} /></label> : null}
             </div>}
+          {scope === 'week' && weekValid ? <p>Будет опубликована вся неделя <strong>{weekPeriod(week)}</strong>.</p> : null}
           {!weekValid ? <output>Выберите понедельник нужной недели.</output> : null}
           {!activePreview && !checking ? <button type="button" disabled={controlsBusy || !weekValid} onClick={() => void review()}>Проверить изменения</button> : null}
           {activePreview ? <>
@@ -1191,14 +1194,22 @@ export function ConstructorPublicationPanel({
               <span><b>{summary.main_campus_cards ?? summary.campus_lessons ?? summary.ready_lessons}</b> в Campus</span>
               <span><b>{conflictLessons.size}</b> с пересечениями</span>
               <span><b>{summary.deferred_lessons}</b> ждут уточнения</span>
-              <span><b>{counts.critical}</b> блокирующих ошибок</span>
+              <span><b>{activePreview.blockers.length}</b> блокирующих проблем</span>
+              <span><b>{counts.info + counts.warning + counts.conflict}</b> допускаемых замечаний</span>
             </div>
+            <div className="constructor-publication-diff" aria-label="Изменения к опубликованному расписанию"><span>Добавится {activePreview.diff.added}</span><span>Изменится {activePreview.diff.changed}</span><span>Будет отменено {activePreview.diff.removed}</span></div>
             <ReviewDisclosure title="Что изменится для школы">
               <p>{summary.source_lessons ?? summary.ready_lessons + summary.deferred_lessons} занятий в расписании. Затронуто учеников — {summary.affected_students ?? 0}.</p>
-              <div className="constructor-publication-diff"><span>Добавится {activePreview.diff.added}</span><span>Изменится {activePreview.diff.changed}</span><span>Будет убрано {activePreview.diff.removed}</span></div>
               {activePreview.change_items?.length ? <ReviewDisclosure title="Сравнить с опубликованной версией" count={activePreview.change_items.length} secondary><div className="constructor-publication-changes">{activePreview.change_items.map(item =>
                 <article key={item.block_key}><div><small>Опубликовано</small>{describe(item.before)}</div><div><small>После публикации</small>{describe(item.after)}</div></article>)}</div></ReviewDisclosure> : null}
             </ReviewDisclosure>
+            {activePreview.deferred.length ? <ReviewDisclosure title="Какие записи останутся до уточнения" count={activePreview.deferred.length} initiallyOpen>
+              <ul className="constructor-review-list">{activePreview.deferred.map(row => <li key={row.lesson_id}>
+                <div><strong>{lessonLabels[row.lesson_id] || row.context?.subject || 'Занятие'}</strong>
+                  <p>{deferredOutcome(row.action, row.exclusion_scope)}</p><small>{readableReviewNote(row.reason)}</small></div>
+                {lessonLabels[row.lesson_id] ? <button type="button" disabled={controlsBusy} onClick={() => openLesson(row.lesson_id)}>Проверить занятие</button> : null}
+              </li>)}</ul>
+            </ReviewDisclosure> : null}
             {activePreview.publication_available === false || readOnly ? <p role="note">Публикация для этой версии недоступна.</p> :
               activePreview.can_publish ? <label className="constructor-publication-confirm">
                 <input type="checkbox" checked={confirmed && previewMatches} disabled={controlsBusy} onChange={event => setConfirmed(event.target.checked)} />
@@ -1227,6 +1238,7 @@ export function ConstructorPublicationPanel({
     <footer>
       <button type="button" disabled={busy} onClick={close}>К конструктору</button>
       {!historyOnly && dirty ? <button type="button" className="is-primary" disabled={busy} onClick={() => void saveForReview()}>{busy ? 'Сохраняем…' : 'Сохранить все правки и проверить'}</button> : null}
+      {!historyOnly && section === 'issues' && publicationEnabled && !published ? <button type="button" className={dirty ? '' : 'is-primary'} disabled={busy} onClick={() => changeSection('publication')}>Перейти к публикации</button> : null}
       {!historyOnly && section === 'publication' && activePreview && !published && activePreview.publication_available !== false && !readOnly ?
         <button type="button" className="is-primary" disabled={controlsBusy || !storageKey || Boolean(pendingCommand) || !activePreview.can_publish || !confirmed} onClick={() => void publish()}>{activePreview.can_publish
           ? `${counts.info || counts.warning || counts.conflict || counts.deferred ? 'Опубликовать с замечаниями' : 'Опубликовать'} ${scope === 'week' ? 'неделю' : 'шаблон'}`

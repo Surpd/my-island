@@ -10,6 +10,8 @@ export type ScheduleWeek = {
   published: boolean;
   coverage: string;
   revision?: string | number | null;
+  unresolved_items?: number;
+  unresolved_days?: string[];
   effective_week_id?: string | null;
   base_version_id?: string | null;
 };
@@ -46,7 +48,19 @@ type DaySummary = {
   conflict_minutes?: number | null;
   conflicts?: Array<{start_time: string; end_time: string}>;
 };
+type WorkloadDailyCount = {lessons: number; activities: number; responsibilities?: number};
 export type Workload = {
+  unresolved_items?: number;
+  activity_counts?: Record<string, number> | null;
+  observed_activity_counts?: Record<string, number> | null;
+  format_counts?: Record<string, number> | null;
+  observed_format_counts?: Record<string, number> | null;
+  responsible_count?: number | null;
+  observed_responsible_count?: number | null;
+  conflict_count?: number | null;
+  observed_conflict_count?: number | null;
+  daily_counts?: Record<string, WorkloadDailyCount> | null;
+  observed_daily_counts?: Record<string, WorkloadDailyCount> | null;
   coverage_status: Coverage;
   duration_coverage: Coverage;
   lesson_count?: number | null;
@@ -83,13 +97,17 @@ export type TeacherWorkload = Workload & {
   comparison?: {
     weeks: Array<{week_start: string; base_version_id: string | null; baseline_known: boolean}>;
     baseline_coverage: Coverage;
+    change_counts?: {added: number; cancelled: number; changed: number};
     baseline_scheduled_minutes: number | null;
     observed_baseline_scheduled_minutes: number | null;
     scheduled_minutes_delta: number | null;
     changes?: Array<{kinds: string[]; before: ScheduledItem | null; after: ScheduledItem | null}>;
   };
 };
-export type ClassWorkload = Workload & { group_id: string; group_name: string; group_type: string; trajectory?: string };
+export type ClassWorkload = Workload & {
+  group_id: string; group_name: string; group_type: string; trajectory?: string;
+  change_counts?: {added: number; cancelled: number; changed: number} | null;
+};
 export type TeacherReport = {
   teachers: TeacherWorkload[];
   coverage_status: Coverage;

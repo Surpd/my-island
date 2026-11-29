@@ -1164,42 +1164,60 @@ def open_school_canonical_template(database: Database, *, actor_user_id: Any = N
             actor_user_id=actor_user_id)
 
 
-def create_effective_week_experiment(database: Database, effective_week_id: str, *, actor_user_id: Any = None) -> dict[str, Any]:
+def create_effective_week_experiment(database: Database, effective_week_id: str, *, actor_user_id: Any = None,
+                                     current_only: bool = False) -> dict[str, Any]:
     """Make an editable draft of an exact immutable week; leave runtime untouched."""
-    from backend.services.canonical_schedule import _block_rows, _assignments
+    from backend.services.canonical_schedule import _block_rows, _assignments, _published_source_for_effective, publication_head
     with database.connection() as connection:
         row = database.execute(connection, "SELECT * FROM canonical_effective_weeks WHERE effective_week_id=?", (effective_week_id,)).fetchone()
     if not row:
         raise ValueError("Effective week version not found")
-    for summary in list_experiments(database):
-        if summary.get("week_start") == str(row["week_start"]):
-            existing = get_experiment(database, summary["id"])
-            if (existing["payload"].get("school_source") or {}).get("effective_week_id") == effective_week_id:
-                return existing
-    blocks = {}
-    for block in _block_rows(database, effective_week_id):
-        if block.get("change_kind") == "cancelled":
-            continue
-        patch = block.get("patch") or {}
-        assignments = _assignments(database, block.get("canonical_block_id"), patch)
-        assignments = [{**item, "canonical_group_ids": item.get("canonical_group_ids") or
-                        (item.get("audience") or {}).get("canonical_group_ids") or []} for item in assignments]
-        slot = patch.get("slot") or {}
-        blocks[str(block["block_key"])] = {**block, **patch,
-            "start_time": slot.get("start") or patch.get("start_time") or block.get("start_time"),
-            "end_time": slot.get("end") or patch.get("end_time") or block.get("end_time"), "assignments": assignments}
-    version_id = str(row["version_id"])
-    from backend.services.canonical_schedule import _published_source_for_effective
+    if current_only:
+        head = publication_head(database, f"week:{row['week_start']}")
+        if not head or str(head["published_id"]) != effective_week_id:
+            raise ValueError("Публикация недели обновилась. Откройте список недель заново.")
+    kind = "current_publication" if current_only else "effective_week"
     source, _ = _published_source_for_effective(database, dict(row))
-    archived = (source or {}).get("payload") or {}
-    has_special_history = archived.get("laboratory_blueprints") or archived.get("laboratory_meetings") or archived.get("laboratory_history")
-    payload = dict(archived) if has_special_history else _canonical_payload(database, version_id, source_blocks=blocks)
+    archived = (source or {}).get("payload")
+    if current_only and archived is None:
+        raise ValueError("Полный архив действующей публикации недоступен. Черновик не создан.")
+    if not current_only:
+        for summary in list_experiments(database):
+            if summary.get("week_start") == str(row["week_start"]) and not summary.get("archived_at"):
+                existing = get_experiment(database, summary["id"])
+                provenance = existing["payload"].get("school_source") or {}
+                if (provenance.get("effective_week_id") == effective_week_id and provenance.get("kind") == kind
+                        and (archived is None or provenance.get("full_published_source"))):
+                    return existing
+    version_id = str(row["version_id"])
+    if archived is not None:
+        payload = dict(archived)
+    else:
+        blocks = {}
+        for block in _block_rows(database, effective_week_id):
+            if block.get("change_kind") == "cancelled":
+                continue
+            patch = block.get("patch") or {}
+            assignments = _assignments(database, block.get("canonical_block_id"), patch)
+            assignments = [{**item, "canonical_group_ids": item.get("canonical_group_ids") or
+                            (item.get("audience") or {}).get("canonical_group_ids") or []} for item in assignments]
+            slot = patch.get("slot") or {}
+            blocks[str(block["block_key"])] = {**block, **patch,
+                "start_time": slot.get("start") or patch.get("start_time") or block.get("start_time"),
+                "end_time": slot.get("end") or patch.get("end_time") or block.get("end_time"), "assignments": assignments}
+        payload = _canonical_payload(database, version_id, source_blocks=blocks)
     payload.update({"draft_kind": "school", "week_start": str(row["week_start"]),
                     "reference_date": str(row["week_start"]), "school_source": {
-                        "kind": "effective_week", "effective_week_id": effective_week_id, "canonical_version_id": version_id}})
-    return create_experiment(database, name=f"Неделя {row['week_start']} · черновик исторической версии", source="import",
+                        "kind": kind, "effective_week_id": effective_week_id, "canonical_version_id": version_id,
+                        "full_published_source": archived is not None}})
+    label = "черновик текущей публикации" if current_only else "черновик исторической версии"
+    created = create_experiment(database, name=f"Неделя {row['week_start']} · {label}", source="import",
                              payload=payload, actor_user_id=actor_user_id, _base_version_id=version_id,
-                             _trusted_resolution_history=bool(has_special_history))
+                             _trusted_resolution_history=archived is not None,
+                             _copy_key=f"current-publication:{effective_week_id}" if current_only else None)
+    if current_only and created["payload"].get("draft_archive"):
+        raise ValueError("Восстановите черновик действующей публикации из архива.")
+    return created
 
 
 def duplicate_experiment(database: Database, experiment_id: str, *, expected_revision: int | None = None, copy_request_id: str | None = None, name: str | None = None, actor_user_id: Any = None) -> dict[str, Any]:

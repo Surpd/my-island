@@ -14,7 +14,7 @@ from backend.services.constructor_publication import (
     initialize_publication_schema, preview_publication, publish_publication,
     PublicationConflict, PublicationBlocked, list_publications, restore_publication, preview_restore,
 )
-from backend.services.schedule_experiments import create_experiment, create_experiment_week, get_experiment, save_experiment
+from backend.services.schedule_experiments import create_effective_week_experiment, create_experiment, create_experiment_week, get_experiment, save_experiment
 from backend.services.canonical_weekly_refresh import refresh_current_week
 from backend.services.school_template_selection import open_active_school_template, preview_school_template_selection, select_school_template
 from fastapi import FastAPI
@@ -312,6 +312,35 @@ class ConstructorPublicationTests(unittest.TestCase):
         self.assertEqual(student["items"][0]["activity"], "Math")
         self.assertEqual(len(list_publications(self.database)["items"]), 2)
         self.assertEqual(get_experiment(self.database, draft["id"])["payload"], draft["payload"])
+
+    def test_editing_published_day_republishes_full_week_and_retains_unresolved_records(self):
+        week = "2026-10-19"
+        draft = self.draft([self.lesson(), self.lesson(id="tue", day=1, subject="Tuesday"),
+                            self.lesson(id="deferred", day=1, period=1, teacherId="unknown")])
+        self.publish(draft)
+        first = self.publish(draft, "week", week_start=week)
+        edit = create_effective_week_experiment(self.database, first["published_id"], current_only=True)
+        self.assertEqual(create_effective_week_experiment(self.database, first["published_id"], current_only=True)["id"], edit["id"])
+        self.assertEqual({item["id"] for item in edit["payload"]["lessons"]}, {"l1", "tue", "deferred"})
+        self.assertEqual(edit["payload"]["week_start"], week)
+        edit["payload"]["lessons"][0]["subject"] = "Monday revision"
+        saved = save_experiment(self.database, edit["id"], expected_revision=edit["revision"], payload=edit["payload"])
+        args = {"scope_kind": "week", "week_start": week, "expected_revision": saved["revision"]}
+        preview = preview_publication(self.database, saved["id"], **args)
+        self.assertTrue(preview["can_publish"], preview["blockers"])
+        self.assertEqual([row["lesson_id"] for row in preview["deferred"]], ["deferred"])
+        self.assertEqual({operation: preview["diff"][operation] for operation in ("added", "changed", "removed")},
+                         {"added": 0, "changed": 1, "removed": 0})
+        command = {**args, "preview_token": preview["preview_token"], "confirmed": True,
+                   "operation_id": "edit-monday", "actor_user_id": "admin-one"}
+        result = publish_publication(self.database, saved["id"], **command)
+        self.assertEqual(publish_publication(self.database, saved["id"], **command), result)
+        schedule = canonical.project_student(self.database, self.student["id"], week)
+        self.assertEqual([item["activity"] for item in schedule["items"] if item["activity"]], ["Monday revision", "Tuesday"])
+        with self.assertRaises(ValueError):
+            create_effective_week_experiment(self.database, first["published_id"], current_only=True)
+        with self.assertRaises(PublicationConflict):
+            preview_publication(self.database, saved["id"], **args)
 
     def test_admin_published_view_returns_effective_override_and_hides_unapproved_week(self):
         draft = self.draft()

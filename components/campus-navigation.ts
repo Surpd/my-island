@@ -4,6 +4,7 @@ export type CampusNavigationState = {
   building: CampusBuilding | null;
   level: CampusLevel;
   detailKey: string | null;
+  inlineDetail?: boolean;
   detailContext: string | null;
   scrollTop: number;
   historyDepth: number;
@@ -29,8 +30,8 @@ export function campusNavigationReducer(state: CampusNavigationState, action: Ca
     case 'open-building': return { building: action.building, level: 'peek', detailKey: null, detailContext: null, scrollTop: 0, historyDepth: state.building ? 0 : state.historyDepth + 1, scopeId: action.scopeId || state.scopeId };
     case 'expand': return state.building && state.level === 'peek' ? { ...state, level: 'expanded', historyDepth: state.historyDepth + 1 } : state;
     case 'collapse': return state.building && state.level === 'expanded' ? { ...state, level: 'peek', detailKey: null } : state;
-    case 'open-detail': return state.building && (state.level === 'expanded' || state.level === 'detail') ? { ...state, level: 'detail', detailKey: action.detailKey, detailContext: action.detailContext ?? null, scrollTop: action.scrollTop ?? state.scrollTop, historyDepth: state.historyDepth + 1 } : state;
-    case 'close-detail': return state.level === 'detail' ? { ...state, level: 'expanded', detailKey: null, detailContext: null } : state;
+    case 'open-detail': return state.building && state.level !== 'closed' ? { ...state, level: 'detail', inlineDetail: state.level === 'peek' || state.inlineDetail, detailKey: action.detailKey, detailContext: action.detailContext ?? null, scrollTop: action.scrollTop ?? state.scrollTop, historyDepth: state.historyDepth + 1 } : state;
+    case 'close-detail': return state.level === 'detail' ? { ...state, level: state.inlineDetail ? 'peek' : 'expanded', inlineDetail: undefined, detailKey: null, detailContext: null } : state;
     case 'close': return { ...initialCampusNavigation, scopeId: state.scopeId };
     case 'reset': return { ...initialCampusNavigation, scopeId: action.scopeId || state.scopeId };
     case 'save-scroll': return { ...state, scrollTop: Math.max(0, action.scrollTop) };
@@ -48,6 +49,7 @@ export function campusNavigationFromHistory(value: unknown): CampusNavigationSta
   if (candidate.level !== 'closed' && !candidate.building) return initialCampusNavigation;
   if (candidate.level === 'detail' && (typeof candidate.detailKey !== 'string' || !candidate.detailKey)) return initialCampusNavigation;
   return {
+    ...(candidate.level === 'detail' && candidate.inlineDetail === true ? { inlineDetail: true } : {}),
     building: candidate.building as CampusBuilding | null,
     level: candidate.level as CampusLevel,
     detailKey: typeof candidate.detailKey === 'string' ? candidate.detailKey : null,
@@ -60,6 +62,6 @@ export function campusNavigationFromHistory(value: unknown): CampusNavigationSta
 
 export function campusNavigationForContext(state: CampusNavigationState, scheduleContext: string): CampusNavigationState {
   return state.building === 'schedule' && state.level === 'detail' && state.detailContext && state.detailContext !== scheduleContext
-    ? { ...state, level: 'expanded', detailKey: null, detailContext: null }
+    ? { ...state, level: state.inlineDetail ? 'peek' : 'expanded', inlineDetail: undefined, detailKey: null, detailContext: null }
     : state;
 }

@@ -196,7 +196,7 @@ test('preview shows isolated journal scores, a published lesson, teacher schedul
     await page.getByLabel('Дата').fill(FIXTURE_MONDAY);
     const teacherFrame = await previewFrame(page);
     await teacherFrame.getByRole('button', { name: 'Расписание', exact: true }).first().click();
-    await expect(teacherFrame.getByRole('dialog').getByRole('heading', { name: 'Математика', exact: true })).toBeVisible();
+    await expect(teacherFrame.getByRole('dialog').getByText('Математика', { exact: true }).first()).toBeVisible();
     await expandSchedule(teacherFrame, true);
     await expect(teacherFrame.locator('strong:visible').filter({ hasText: /^Математика$/ }).first()).toBeVisible();
     await expectSameEdition('teacher', teacherPreview);

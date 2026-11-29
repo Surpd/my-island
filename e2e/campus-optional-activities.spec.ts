@@ -35,7 +35,6 @@ async function installCampusApi(page: Page) {
 async function openCampusSchedule(page: Page) {
   await page.goto(`/?role=student&date=${DAY}`);
   await page.getByRole('button', { name: 'Расписание', exact: true }).click();
-  await page.getByRole('button', { name: 'Развернуть раздел', exact: true }).click();
   await expect(page.locator('.student-schedule-stack')).toBeVisible();
 }
 
@@ -47,7 +46,7 @@ test('Campus shows shared elective block names inline without lane details or cl
   await expect(page.getByRole('button', { name: /^понедельник,? 26 октября/i }).locator('small')).toHaveText('Пн');
 
   const stack = page.locator('.student-schedule-stack');
-  await expect(stack.locator('.student-schedule-lesson')).toHaveCount(3);
+  await expect(stack.locator('.campus-lesson-card')).toHaveCount(3);
   await expect(stack).toContainText('Цифровой трек');
   await expect(stack).toContainText('Курс по выбору');
   await expect(stack).not.toContainText('Театральная студия');

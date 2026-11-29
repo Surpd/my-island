@@ -370,6 +370,7 @@ export function AdminToday({api, navigate, search, identityId, isTeacher}: Today
     && (!loaded || saved.revision >= loaded.revision) ? saved : loaded;
   const [notice, setNotice] = useState('');
 
+  const journalReturnTo = todayPath(layout?.selected_day || pinnedDay);
   const [previewSelection, setPreviewSelection] = useState<Record<string, {id: string; base: string}>>({});
   const [schoolView, setSchoolView] = useState<Record<string, boolean>>({});
   const paths = useMemo(() => {
@@ -413,7 +414,7 @@ export function AdminToday({api, navigate, search, identityId, isTeacher}: Today
       <SourceView source={sourceDay} label="Проверка расписания временно недоступна." retry={retry}>{day =>
         <>{day.day !== layout?.selected_day && <p className="today-note">{dayText(day.day, true)}</p>}<DayProblems data={day} navigate={navigate} returnTo={returnTo} /></>}</SourceView>
       {hrefs.includes(journalsEndpoint) && <SourceView source={sourceJournal} label="Состояние журналов временно недоступно." retry={retry}>{journals =>
-        <JournalBody data={journals} navigate={navigate} issuesOnly />}</SourceView>}
+        <JournalBody data={journals} navigate={navigate} returnTo={journalReturnTo} issuesOnly />}</SourceView>}
     </>;
     if (widget.type === 'next_week_drafts') {
       const href = hrefs[0];
@@ -424,7 +425,7 @@ export function AdminToday({api, navigate, search, identityId, isTeacher}: Today
         }} />}</SourceView>;
     }
     if (widget.type === 'journals') return <SourceView source={sourceJournal} label="Журналы временно недоступны." retry={retry}>{journals =>
-      <JournalBody data={journals} href={hrefs[0]} navigate={navigate} />}</SourceView>;
+      <JournalBody data={journals} href={hrefs[0]} navigate={navigate} returnTo={journalReturnTo} />}</SourceView>;
     if (widget.type === 'occupied_rooms') return <SourceView source={sourceDay} label="Сведения о кабинетах временно недоступны." retry={retry}>{day =>
       <><p className="today-note">{dayText(day.day, true)}</p>
         <p>{!day.publication.published ? 'Неделя не опубликована.' : day.rooms.occupied.length
@@ -487,23 +488,32 @@ export function OperationalRecord({ api, navigate, search }: Pick<TodayProps, 'a
   const day = params.get('day');
   const edition = params.get('edition');
   const record = params.get('record');
+  const remarks = params.get('view') === 'remarks';
   const requestedReturn = params.get('return_to');
   const validDay = day && isDay(day) ? day : undefined;
-  const returnTo = requestedReturn && /^\/admin(?:\?day=\d{4}-\d{2}-\d{2})?$/.test(requestedReturn) ? requestedReturn : todayPath(validDay);
-  const path = validDay && edition && record ? dayEndpoint + '?' + new URLSearchParams({day: validDay, edition, record}) : undefined;
+  const analyticsReturn = requestedReturn && /^\/admin\/analytics(?:\?|$)/.test(requestedReturn) ? requestedReturn : undefined;
+  const returnTo = analyticsReturn || (requestedReturn && /^\/admin(?:\?day=\d{4}-\d{2}-\d{2})?$/.test(requestedReturn) ? requestedReturn : todayPath(validDay));
+  const path = validDay && (remarks || edition && record) ? dayEndpoint + '?' + new URLSearchParams({
+    day: validDay, ...(edition ? {edition} : {}), ...(record ? {record} : {}),
+  }) : undefined;
   const [revision, setRevision] = useState(0);
   const refresh = () => setRevision(current => current + 1);
-  const result = useSources(api, path ? [path] : [], revision)<RecordResponse>(path);
+  const sources = useSources(api, path ? [path] : [], revision);
+  const result = sources<RecordResponse>(path);
+  const remarkSource = sources<DayReport>(path);
   useResume(refresh, 'Europe/Moscow', undefined, Boolean(path));
   const stale = (result.error as WorkspaceError | undefined)?.status === 409;
   return <div className="admin-today">
-    <Link href={returnTo} navigate={navigate}><ArrowLeft size={16}/> К рабочему столу</Link>
+    <Link href={returnTo} navigate={navigate}><ArrowLeft size={16}/> {analyticsReturn ? 'К отчёту' : 'К рабочему столу'}</Link>
     <section className="today-panel">
-      <h2>Запись опубликованного дня</h2>
+      <h2>{remarks ? 'Замечания к опубликованному дню' : 'Запись опубликованного дня'}</h2>
       {stale ? <div className="today-source-error"><output>Опубликована новая редакция недели. Откройте день, чтобы увидеть актуальные записи.</output>
-        <Link href={todayPath(day || undefined)} navigate={navigate}>Открыть текущую редакцию</Link></div>
+        <Link href={remarks && validDay ? '/admin/operations/day?' + new URLSearchParams({day: validDay, view: 'remarks', return_to: returnTo}) : todayPath(validDay)} navigate={navigate}>
+          Открыть текущую редакцию</Link></div>
         : !path ? <p className="today-note">Выберите запись на рабочем столе.</p>
-        : <SourceView source={result} retry={refresh} label="Запись временно недоступна.">{data =>
+        : remarks ? <SourceView source={remarkSource} retry={refresh} label="Замечания временно недоступны.">{data =>
+          <DayProblems data={{...data, alerts: data.alerts.filter(alert => alert.code === 'deferred_lesson')}} navigate={navigate} returnTo={returnTo} />}
+        </SourceView> : <SourceView source={result} retry={refresh} label="Запись временно недоступна.">{data =>
           <RecordBody record={data.record} publication={data.publication} related={data.related || []} day={data.day} returnTo={returnTo} navigate={navigate} />}</SourceView>}
     </section>
   </div>;

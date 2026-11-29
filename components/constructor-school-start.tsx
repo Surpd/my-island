@@ -1,6 +1,6 @@
 'use client';
 
-import { SHORT_WEEKDAYS } from './schedule-weekdays';
+import { SHORT_WEEKDAYS, weekPeriod } from './schedule-weekdays';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowRight, Ellipsis, X } from 'lucide-react';
 import { TemplateSelectionDialog } from './template-selection-dialog';
@@ -35,13 +35,11 @@ export function nearestMonday(today = new Date()) {
   date.setDate(date.getDate() + (8 - date.getDay()) % 7);
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
-export function weekPeriod(value: string) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return '';
-  const start = new Date(`${value}T12:00:00`), end = new Date(start);
-  if (Number.isNaN(start.getTime())) return '';
-  end.setDate(end.getDate() + 6);
-  const options: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'long' };
-  return `${start.toLocaleDateString('ru-RU', options)} — ${end.toLocaleDateString('ru-RU', options)} ${end.getFullYear()}`;
+function weekForDate(date: Date) {
+  const weekday = (date.getUTCDay() + 6) % 7;
+  const monday = new Date(date);
+  monday.setUTCDate(monday.getUTCDate() - weekday);
+  return { weekStart: monday.toISOString().slice(0, 10), weekday };
 }
 const changedAt = (value?: string) => value ? new Date(value).toLocaleString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'дата не указана';
 const isTest = (draft: SchoolDraftSummary) => draft.draft_kind === 'test' || /(?:^|[\s·])тест(?:[\s·]|$)/iu.test(draft.name);
@@ -89,17 +87,18 @@ function TemplateComparison({ preview, onClose, onReview }: { preview: Selection
   </dialog>;
 }
 
-export function ConstructorSchoolStart({ api, drafts, index, hiddenIds, readOnly, initialSection = 'template', onOpen, onCopy, onRename, onManage, onRestore, onCreateEmpty, onCreated, onReview, onCompare }: {
+export function ConstructorSchoolStart({ api, drafts, index, hiddenIds, readOnly, initialSection = 'template', editDate, onOpen, onCopy, onRename, onManage, onRestore, onCreateEmpty, onCreated, onReview, onCompare }: {
   api: Api; drafts: SchoolDraftSummary[]; index: SchoolWeekIndex; hiddenIds: string[]; readOnly: boolean;
   initialSection?: 'template' | 'weeks';
+  editDate?: string;
   onOpen: (id: string) => Promise<void>; onCopy: (draft: SchoolDraftSummary) => void;
   onRename: (item: SchoolDraftSummary) => void;
   onManage: (item: SchoolDraftSummary, action: 'archive' | 'restore' | 'delete') => Promise<void>; onRestore: (id: string) => void; onCreateEmpty: () => void;
-  onCreated: (id: string) => Promise<void>; onReview: (id: string) => Promise<void>;
+  onCreated: (id: string, weekday?: number) => Promise<void>; onReview: (id: string) => Promise<void>;
   onCompare?: (id: string) => Promise<boolean>;
 }) {
-  const [section, setSection] = useState<'template' | 'weeks'>(initialSection);
-  const [weekStart, setWeekStart] = useState(nearestMonday);
+  const [section, setSection] = useState<'template' | 'weeks'>(editDate ? 'weeks' : initialSection);
+  const [weekStart, setWeekStart] = useState(() => editDate ? weekForDate(new Date(`${editDate}T12:00:00Z`)).weekStart : nearestMonday());
   const [managing, setManaging] = useState(false);
   const [creating, setCreating] = useState(false);
   const [message, setMessage] = useState('');
@@ -129,6 +128,18 @@ export function ConstructorSchoolStart({ api, drafts, index, hiddenIds, readOnly
   const primaryRevision = primary?.selection_stale ? primary.selected_revision : primary?.revision;
   const publications = index.week_publications || [];
   const effective = index.effective_weeks || [];
+  const currentWeek = (start: string) => effective.find(item => item.week_start === start && item.is_current_publication);
+  const schoolToday = new Date(`${new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Moscow', dateStyle: 'short' }).format(new Date())}T12:00:00Z`);
+  const schoolTomorrow = new Date(schoolToday);
+  schoolTomorrow.setUTCDate(schoolTomorrow.getUTCDate() + 1);
+  const editDays = [
+    { ...weekForDate(schoolToday), iso: schoolToday.toISOString().slice(0, 10), label: 'Изменить сегодня' },
+    { ...weekForDate(schoolTomorrow), iso: schoolTomorrow.toISOString().slice(0, 10), label: 'Изменить завтра' },
+  ];
+  const requestedDate = editDate ? new Date(`${editDate}T12:00:00Z`) : null;
+  if (requestedDate && editDate && !editDays.some(item => item.iso === editDate)) {
+    editDays.unshift({ ...weekForDate(requestedDate), iso: editDate, label: `Изменить ${requestedDate.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', timeZone: 'UTC' })}` });
+  }
   const publishedDrafts = new Set(publications.map(item => item.draft_id));
   // Test records with no publication or selection stay accessible in the
   // secondary archive. This view does not mutate production archive flags.
@@ -243,12 +254,12 @@ export function ConstructorSchoolStart({ api, drafts, index, hiddenIds, readOnly
       await onCreated(result.id);
     } catch (error) { setMessage((error as Error).message); } finally { setCreating(false); }
   };
-  const editHistoricalWeek = async (item: EffectiveWeekSummary) => {
+  const editHistoricalWeek = async (item: EffectiveWeekSummary, currentOnly = false, weekday?: number) => {
     if (creating || readOnly) return;
     setCreating(true); setMessage('');
     try {
-      const result = await api<{ id: string }>(`/api/admin/schedule/experiments/school/effective-week/${encodeURIComponent(item.effective_week_id)}`, { method: 'POST' });
-      await onCreated(result.id);
+      const result = await api<{ id: string }>(`/api/admin/schedule/experiments/school/effective-week/${encodeURIComponent(item.effective_week_id)}${currentOnly ? '?current_only=true' : ''}`, { method: 'POST' });
+      await onCreated(result.id, weekday);
     } catch (error) { setMessage((error as Error).message); } finally { setCreating(false); }
   };
   const restore = (item: SchoolDraftSummary) => {
@@ -296,6 +307,17 @@ export function ConstructorSchoolStart({ api, drafts, index, hiddenIds, readOnly
       <button aria-current={section === 'weeks' ? 'page' : undefined} onClick={() => { setSection('weeks'); setMessage(''); }}>Недели</button>
     </nav>
     {message ? <p className="schedule-start-notice" role="alert">{message}</p> : null}
+    {!readOnly && (editDate || editDays.some(item => currentWeek(item.weekStart))) ? <section className="schedule-start-create" aria-label="Изменить день опубликованной недели">
+      <h2>Изменить опубликованное расписание</h2>
+      <p>Откроется нужный день в черновике полной опубликованной недели. После проверки публикуется вся неделя.</p>
+      <div className="schedule-start-actions">{editDays.map(item => {
+        const current = currentWeek(item.weekStart);
+        return <button key={item.iso} type="button" className="schedule-start-button" disabled={!current || creating}
+          title={current ? weekPeriod(item.weekStart) : 'На эту дату нет действующей публикации недели'}
+          onClick={() => current && void editHistoricalWeek(current, true, item.weekday)}>{item.label}</button>;
+      })}</div>
+      {requestedDate && !currentWeek(weekForDate(requestedDate).weekStart) ? <p>{index.load_error ? 'Сведения о действующей публикации недоступны.' : 'На выбранную дату нет действующей публикации недели.'}</p> : null}
+    </section> : null}
     {section === 'template' ? <>
       <section className="schedule-start-primary" aria-label="Основной шаблон школы">
         <h2>{primary?.name || 'Основной шаблон не назначен'}</h2>
@@ -362,10 +384,11 @@ export function ConstructorSchoolStart({ api, drafts, index, hiddenIds, readOnly
               <div className="schedule-start-actions">
                 {saved.length > 1 ? <button className="schedule-start-button" onClick={() => showHistory(week)}>Выбрать черновик</button> : saved.length ? <button className="schedule-start-button" onClick={() => void onOpen(saved[0].id)}>Открыть черновик</button> : null}
                 {latest ? <button className="schedule-start-button" onClick={() => void showWeek(latest)}>{current ? 'Просмотреть публикацию' : 'Просмотреть'}</button> : null}
+                {current && !readOnly ? <button className="schedule-start-button" disabled={creating} onClick={() => void editHistoricalWeek(current, true)}>Изменить опубликованную неделю</button> : null}
                 {(latest || publicationCount || saved.length) ? <StartMenu>
                   <StartMenuAction onClick={() => showHistory(week)}>История публикаций и черновики</StartMenuAction>
                   {saved.length === 1 && lifecycleActions(saved[0])}
-                  {!saved.length && latest && !readOnly ? <StartMenuAction disabled={creating} onClick={() => void editHistoricalWeek(latest)}>Создать черновик версии</StartMenuAction> : null}
+                  {!saved.length && latest && !current && !readOnly ? <StartMenuAction disabled={creating} onClick={() => void editHistoricalWeek(latest)}>Создать черновик версии</StartMenuAction> : null}
                 </StartMenu> : null}
               </div>
             </article>;

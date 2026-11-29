@@ -2,6 +2,7 @@
 
 import type { MouseEvent, ReactNode } from 'react';
 import { ChevronRight } from 'lucide-react';
+import { journalPeriodNameWithNumber } from './student-journal-view';
 
 export type TodayApi = <T>(path: string, init?: RequestInit) => Promise<T>;
 export type TodayNavigate = (href: string) => void;
@@ -359,37 +360,53 @@ export function LoadBody({ data, report, href, navigate }: { data: LoadReport; r
   </>;
 }
 
+const journalPeriod = (grade?: number | null, term?: number | null) => term
+  ? grade ? journalPeriodNameWithNumber(grade, term) : `Период ${term}`
+  : '';
 const journalName = (source: Journal) => [source.subject || 'Журнал', source.grade && `${source.grade} класс`,
-  source.academic_year, source.term_number && `период ${source.term_number}`].filter(Boolean).join(' · ');
+  source.academic_year, journalPeriod(source.grade, source.term_number)].filter(Boolean).join(' · ');
 const journalProblem = (source: Journal) => source.last_error_code || source.snapshot_state !== 'current';
-const journalState = (source: Journal) => source.snapshot_state === 'unavailable' ? 'Нет успешной загрузки'
-  : source.snapshot_state === 'last_success' ? 'Последний успешный снимок' : 'Текущий снимок';
 
-export function JournalBody({ data, href = '', navigate, issuesOnly = false }: {
-  data: JournalReport; href?: string; navigate: TodayNavigate; issuesOnly?: boolean;
+export function JournalBody({ data, href = '', navigate, returnTo, issuesOnly = false }: {
+  data: JournalReport; href?: string; navigate: TodayNavigate; returnTo: string; issuesOnly?: boolean;
 }) {
+  const params = new URLSearchParams(href.split('?')[1] || '');
+  const scope = [params.get('subject'), params.get('grade') && `${params.get('grade')} класс`,
+    journalPeriod(Number(params.get('grade')) || null, Number(params.get('term_number')) || null),
+    params.get('academic_year'), params.get('group_marker') && `Группа ${params.get('group_marker')}`].filter(Boolean).join(' · ');
+  const detailPath = (extra: Record<string, string> = {}) => analyticsPath('journals', href, {return_to: returnTo, ...extra});
   const issues = data.items.filter(journalProblem);
-  const freshness = data.items.map(item => item.last_synced_at).filter((value): value is string => !!value).sort().at(-1);
-  const observed = data.items.some(item => item.eligible_cells != null);
+  const failures = issues.filter(item => item.last_error_code);
   const debts = data.items.filter(item => item.confirmed_debt_rows != null);
-  const debtCount = debts.reduce((sum, item) => sum + (item.confirmed_debt_rows || 0), 0);
-  const filled = data.items.reduce((sum, item) => sum + (item.numeric_results || 0) + (item.status_only || 0), 0);
-  const eligible = data.items.reduce((sum, item) => sum + (item.eligible_cells || 0), 0);
+  const debtCount = debts.reduce((sum, item) => sum + (item.confirmed_debt_rows ?? 0), 0);
+  const unmatched = data.items.filter(item => !!item.unlinked_individual_rows);
+  const unmatchedCount = unmatched.reduce((sum, item) => sum + (item.unlinked_individual_rows ?? 0), 0);
   return <>
     {issuesOnly ? <h3>Проблемы источников журналов</h3> : <>
+      <p className="today-note">{scope || 'Все школьные журналы · все учебные периоды'}</p>
       {!data.source_count ? <p className="today-note">Журналы по выбранным фильтрам отсутствуют.</p> : <>
-        <div className="today-metrics"><strong>{observed ? `${filled} из ${eligible}` : 'Нет данных'}</strong><span>Заполнены оценки и статусы{issues.length > 0 && ' · покрытие неполное'}</span></div>
-        {freshness && <p className="today-note">Последнее успешное обновление · {syncedText(freshness)} МСК</p>}
-        {data.items.some(item => item.unlinked_individual_rows) && <p className="today-note">Есть строки, которые требуют сопоставления с учениками.</p>}
-        {!!debts.length && <Link href={analyticsPath('journals', href, {view: 'debts'})} navigate={navigate}>Подтверждённые записи о долге · {debtCount} <ChevronRight size={15}/></Link>}
+        {debts.length > 0 ? <>
+          <div className="today-metrics"><strong>{debtCount}</strong><span>Подтверждённые записи о долге</span></div>
+          {debts.length < data.items.length && <p className="today-note">Сведения о долгах доступны по {debts.length} из {data.items.length} журналов.</p>}
+          {debtCount > 0 && <Link href={detailPath({view: 'debts'})} navigate={navigate}>Открыть записи о долгах <ChevronRight size={15}/></Link>}
+        </> : <p className="today-note">Подтверждённые сведения о долгах пока недоступны.</p>}
+          {(debtCount > 0 || unmatchedCount > 0) && <details className="today-expand"><summary>Долги и сопоставление по журналам</summary>
+            <ul className="today-list">{data.items.filter(item => !!item.confirmed_debt_rows || !!item.unlinked_individual_rows).map(source => <li key={source.id}>
+              <Link href={detailPath({source_id: source.id})} navigate={navigate}>{journalName(source)}</Link>
+              <small>{[source.confirmed_debt_rows ? `Подтверждённые записи о долге · ${source.confirmed_debt_rows}` : '',
+                source.unlinked_individual_rows ? `Строки без сопоставления · ${source.unlinked_individual_rows}` : ''].filter(Boolean).join(' • ')}</small>
+            </li>)}</ul>
+          </details>}
+        {unmatchedCount > 0 && <p className="today-note">Строки, требующие сопоставления с учениками · {unmatchedCount}</p>}
       </>}
     </>}
-    {issues.length ? <details className="today-expand" open={issuesOnly || undefined}><summary>Журналы с проблемами · {issues.length}</summary><ul className="today-list">
+    {issues.length ? <details className="today-expand" open={issuesOnly || undefined}><summary>Журналы с ошибками обновления · {failures.length}{issues.length > failures.length && ` · другие проблемы · ${issues.length - failures.length}`}</summary><ul className="today-list">
       {issues.map(source => <li key={source.id}>
-        <Link href={analyticsPath('journals', href, {source_id: source.id})} navigate={navigate}>{journalName(source)}</Link>
-        <small>{journalState(source)}{source.last_error_code && ' · ошибка обновления'}{source.last_synced_at && ` · ${syncedText(source.last_synced_at)} МСК`}</small></li>)}
-    </ul></details> : issuesOnly && <p className="today-note">{data.source_count
-      ? 'Ошибок обновления в подключённых журналах нет.' : 'Источники журналов ещё не подключены.'}</p>}
-    {!issuesOnly && <Link href={analyticsPath('journals', href)} navigate={navigate}>Аналитика журналов <ChevronRight size={15}/></Link>}
+        <Link href={detailPath({source_id: source.id})} navigate={navigate}>{journalName(source)}</Link>
+        <small>{source.last_error_code ? 'Ошибка обновления · ' : ''}{source.last_synced_at
+          ? `Последнее успешное обновление · ${syncedText(source.last_synced_at)} МСК` : 'Нет успешной загрузки'}</small></li>)}
+    </ul></details> : (data.source_count > 0 || issuesOnly) && <p className="today-note">{data.source_count
+      ? 'Ошибок обновления в выбранных журналах нет.' : 'Источники журналов ещё не подключены.'}</p>}
+    {!issuesOnly && <Link href={detailPath()} navigate={navigate}>Аналитика журналов <ChevronRight size={15}/></Link>}
   </>;
 }

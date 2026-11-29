@@ -80,11 +80,9 @@ test('grades building opens a stable peek and browser back unwinds detail before
   await page.goto('/?role=student&date=2026-10-26');
   await expect(page.locator('.harbor-room[open]')).toHaveCount(0);
   await page.getByRole('button', { name: 'Оценки', exact: true }).click();
-  await expect(page.locator('.student-grades-peek')).toContainText('Математика');
-  await expect(page.getByRole('button', { name: 'Все оценки' })).toBeVisible();
-  await expect(page.locator('.student-journal-sheet')).toHaveClass(/is-partial/);
-  await expect(page.locator('.sheet-full')).toHaveCSS('display', 'none');
-  await page.getByRole('button', { name: 'Все оценки' }).click();
+  await expect(page.locator('.student-subject-row').first()).toBeVisible();
+  await expect(page.locator('.harbor-daybook')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Развернуть раздел' }).click();
   await expect(page.locator('.student-journal-sheet')).toHaveClass(/is-full/);
   const row = page.getByRole('button', { name: `Открыть журнал: ${SUBJECT}`, exact: true }).first();
   await row.click();
@@ -142,7 +140,7 @@ test('the island daybook shows a scheduled lesson and opens its details', async 
   const lead = daybook.getByRole('button', { name: /Ближайшее занятие Синтетическая математика/ });
   await expect(lead).toContainText('09:05–09:45');
   await lead.click();
-  await expect(page.locator('.student-lesson-detail')).toContainText('Педагог E2E');
+  await expect(page.locator('.campus-lesson-detail')).toContainText('Педагог E2E');
   await page.getByRole('button', { name: 'Вернуться на остров' }).click();
   await expect(daybook).toBeVisible();
 });
@@ -153,17 +151,18 @@ test('independent practice is distinct in Student and Teacher Campus', async ({ 
   await page.getByRole('button', { name: 'Расписание', exact: true }).click();
   await page.getByRole('button', { name: 'Развернуть раздел', exact: true }).click();
   const studentSchedule = page.locator('.student-schedule-stack');
-  await expect(studentSchedule).toContainText('Самостоятельная практика');
-  await expect(studentSchedule).toContainText('Ответственный за задание: Педагог E2E');
-  await expect(studentSchedule).not.toContainText('Педагог E2E · каб. 12');
+  await expect(studentSchedule).toContainText('Самостоятельная работа учеников');
+  await studentSchedule.getByRole('button', { name: /Подробности занятия/ }).click();
+  await expect(page.locator('.campus-lesson-detail')).toContainText('Ответственный за задание');
+  await expect(page.locator('.campus-lesson-detail')).toContainText('Педагог E2E');
 
   await page.unroute('**/api/**');
   await installLessonApi(page, 'teacher', true);
   await page.goto('/?role=teacher&date=2026-10-26');
   await page.getByRole('button', { name: 'Расписание', exact: true }).click();
   await page.getByRole('button', { name: 'Развернуть раздел', exact: true }).click();
-  await expect(page.locator('.lesson-stack .lesson-card')).toContainText('Самостоятельная практика');
-  await expect(page.locator('.lesson-stack .lesson-card')).toContainText('Вы не ведёте это занятие');
+  await expect(page.locator('.lesson-stack .campus-lesson-card')).toContainText('Самостоятельная работа учеников');
+  await expect(page.locator('.lesson-stack .campus-lesson-card')).toContainText('Вы отвечаете за задание');
 });
 
 async function installLessonApi(page: Page, role: 'student' | 'teacher', independentPractice = false) {
@@ -179,7 +178,8 @@ async function installLessonApi(page: Page, role: 'student' | 'teacher', indepen
     ...(independentPractice
       ? {
           activity_format: 'independent_practice',
-          physical_presence: false,
+          independent_work: true,
+          ...(role === 'teacher' ? { my_role: { conducts: false, responsible: true } } : {}),
           responsible_teachers: ['Педагог E2E'],
           teacher_names: ['Педагог E2E'],
         }
@@ -431,19 +431,19 @@ test('student displays seconds-bearing synthetic lesson times as HH:MM in Today 
   await expect(page.locator('.harbor-lead time')).toHaveText('09:05–09:45');
   await page.getByRole('button', { name: 'Расписание', exact: true }).click();
   await page.getByRole('button', { name: 'Развернуть раздел', exact: true }).click();
-  const fullScheduleTime = page.locator('.student-schedule-lesson time');
+  const fullScheduleTime = page.locator('.campus-lesson-card time');
   await expect(fullScheduleTime).toHaveText('09:05–09:45');
   await expect(page.getByText('09:05:00', { exact: true })).toHaveCount(0);
-  await page.getByRole('button', { name: 'Подробности урока: Синтетическая математика' }).click();
-  await expect(page.getByRole('heading', { name: 'Синтетическая математика', level: 2 })).toBeVisible();
-  await expect(page.locator('.student-lesson-detail')).toContainText('Педагог E2E');
-  await expect(page.locator('.student-lesson-detail')).toContainText('Кабинет');
-  await page.getByRole('button', { name: 'Назад к расписанию' }).click();
-  await expect(page.locator('.student-schedule-lesson time')).toHaveText('09:05–09:45');
+  await page.getByRole('button', { name: /Подробности занятия: Синтетическая математика/ }).click();
+  await expect(page.getByRole('heading', { name: 'Синтетическая математика', level: 3 })).toBeVisible();
+  await expect(page.locator('.campus-lesson-detail')).toContainText('Педагог E2E');
+  await expect(page.locator('.campus-lesson-detail')).toContainText('каб. 12');
+  await page.getByRole('button', { name: 'Назад', exact: true }).click();
+  await expect(page.locator('.campus-lesson-card time')).toHaveText('09:05–09:45');
   await page.getByLabel('Дата расписания').fill('2026-11-02');
-  await expect(page.locator('.student-lesson-detail')).toHaveCount(0);
+  await expect(page.locator('.campus-lesson-detail')).toHaveCount(0);
   await expect(page.locator('.harbor-room.is-full')).toBeVisible();
-  await expect(page.locator('.student-schedule-lesson')).toHaveCount(0);
+  await expect(page.locator('.campus-lesson-card')).toHaveCount(0);
 });
 
 test('teacher displays seconds-bearing synthetic lesson times as HH:MM in Today and the full schedule', async ({ page }) => {
@@ -458,7 +458,7 @@ test('teacher displays seconds-bearing synthetic lesson times as HH:MM in Today 
 
   await page.getByRole('button', { name: 'Расписание', exact: true }).first().click();
   await page.getByRole('button', { name: 'Развернуть раздел', exact: true }).click();
-  const fullScheduleTime = page.locator('.lesson-card time');
+  const fullScheduleTime = page.locator('.campus-lesson-card time');
   await expect(fullScheduleTime).toHaveText('09:05–09:45');
   await expect(page.getByText('09:05:00', { exact: true })).toHaveCount(0);
 });

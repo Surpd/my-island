@@ -74,8 +74,8 @@ export function HarborSettings({
 }
 
 export function HarborShell({
-  world, identityKey, locations, active, title, level, roomKey, settings, directory, activeDay, lead, following,
-  nextLesson, roleControl, children, peek, onDirectory, onBack, onClose, onToggle, onRetry, bookNotice,
+  world, identityKey, locations, active, title, level, expanded, roomKey, settings, directory, activeDay, lead, following,
+  nextLesson, roleControl, children, onDirectory, onBack, onClose, onToggle, onRetry, bookNotice,
 }: {
   world: HarborWorld | null;
   identityKey: string;
@@ -92,7 +92,7 @@ export function HarborShell({
   nextLesson: (lesson: HarborLesson) => void;
   roleControl?: ReactNode;
   children?: ReactNode;
-  peek?: ReactNode;
+  expanded: boolean;
   onDirectory: () => void;
   onBack: () => void;
   onClose: () => void;
@@ -110,16 +110,16 @@ export function HarborShell({
   const area = useRef<HTMLDivElement>(null);
   const sheet = useRef<HTMLDialogElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const inlineScroll = useRef<{ room: string; top: number } | null>(null);
   const trigger = useRef<HTMLElement | null>(null);
   const scrollByRoute = useRef(new Map<string, number>());
   const dragY = useRef<number | null>(null);
   const suppressClick = useRef(false);
-  const wasPresentedInPreview = useRef(false);
+
   const viewport = useHarborViewport();
   const reduceMotion = systemReduce || preferences.reduceMotion;
   const inTravel = Boolean(world && active && active !== arrived && !reduceMotion);
-  const shown = level !== 'closed' && !inTravel;
-  const expanded = level !== 'peek';
+  const shown = level !== 'closed';
 
   useEffect(() => {
     const media = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -159,25 +159,26 @@ export function HarborShell({
   useLayoutEffect(() => {
     const dialog = sheet.current;
     if (!dialog) return;
+    const wasFull = dialog.matches(':modal');
+    if (dialog.open && shown && expanded && !wasFull && area.current) {
+      inlineScroll.current = { room: roomKey, top: area.current.scrollTop };
+    }
+    if (dialog.open && (!shown || wasFull !== expanded)) dialog.close();
     if (shown && !dialog.open) {
       if (!trigger.current && document.activeElement instanceof HTMLElement) trigger.current = document.activeElement;
-      dialog.showModal();
-    } else if (!shown && dialog.open) {
-      dialog.close();
+      if (expanded) dialog.showModal();
+      else {
+        dialog.show();
+        if (wasFull && inlineScroll.current?.room === roomKey && area.current) {
+          area.current.scrollTop = inlineScroll.current.top;
+        }
+      }
     }
     if (level === 'closed' && trigger.current) {
       trigger.current.focus({ preventScroll: true });
       trigger.current = null;
     }
-  }, [shown, level]);
-
-  useEffect(() => {
-    if (window.parent === window || !new URLSearchParams(window.location.search).has('embeddedPreview')) return;
-    if (!shown && !wasPresentedInPreview.current) return;
-    const panel = shown && !expanded ? 'peek' : shown ? 'expanded' : 'closed';
-    wasPresentedInPreview.current = shown;
-    window.parent.postMessage({ type: 'my-island:preview-panel', panel }, window.location.origin);
-  }, [shown, expanded]);
+  }, [shown, level, expanded, roomKey]);
 
   useLayoutEffect(() => {
     if (!shown) return;
@@ -195,12 +196,12 @@ export function HarborShell({
   const publishedTheme = world ? lighting.theme : clock;
   const detailBody = <span className="harbor-lesson-meta">{lead.time ? <time>{lead.time}</time> : null}{lead.place ? <span>{lead.place}</span> : null}</span>;
   return <div className="harbor" style={areaStyle} data-world={world || 'unmapped'} data-theme={publishedTheme} data-motion={reduceMotion ? 'reduce' : 'full'} data-text={preferences.largeText ? 'large' : undefined}>
-    <main className="harbor-layout">
+    <main className="harbor-layout" data-workspace={shown || undefined}>
       <section className="harbor-map" aria-label="Интерактивный остров">
         {world ? <HarborMap world={world} theme={inTravel ? frozenTheme : clock} motionReduced={reduceMotion} active={directory || settings ? null : active} locked={inTravel} locations={locations.map(location => ({ ...location, open: () => openLocation(location) }))} onLighting={commitLighting} onCancel={onClose} /> :
           <div className="harbor-unmapped"><h1>Школьный класс не указан</h1><p>Карта появится, когда школа подтвердит класс. Ваш профиль и доступные разделы уже можно открыть.</p></div>}
       </section>
-      <aside className="harbor-daybook" aria-label="Учебный день">
+      {!shown && <aside className="harbor-daybook" aria-label="Учебный день">
         <div className="harbor-daybook-head"><h1>{activeDay}</h1><button type="button" onClick={onDirectory}><List size={17} aria-hidden="true" /> Все места</button></div>
         {roleControl ? <div className="harbor-role">{roleControl}</div> : null}
         <button type="button" className="harbor-lead" onClick={() => { setFrozenTheme(lighting.theme); nextLesson(lead); }}>
@@ -215,12 +216,13 @@ export function HarborShell({
         {following.length ? <section className="harbor-following" aria-label="Дальше по расписанию"><h2>Дальше по расписанию</h2><ol>
           {following.map((lesson, index) => <li key={lesson.detailKey || index}><button type="button" onClick={() => { setFrozenTheme(lighting.theme); nextLesson(lesson); }}><time>{lesson.time}</time><strong>{lesson.name}</strong><small>{lesson.place}</small></button></li>)}
         </ol></section> : null}
-      </aside>
-    </main>
+      </aside>}
     <dialog ref={sheet} className={'harbor-room context-sheet' + (expanded ? ' is-full' : ' is-partial') + (active === 'results' ? ' student-journal-sheet' : '')} aria-labelledby="harbor-room-title" data-expanded={expanded || undefined}
       onCancel={event => { event.preventDefault(); onBack(); }}>
       <header className="harbor-room-head">
-        <button type="button" aria-label="Назад" onClick={onBack}><ArrowLeft size={20} /></button>
+        {!expanded && level === 'peek' && !directory
+          ? <button type="button" aria-label="Все места" title="Все места" onClick={onDirectory}><List size={20} /></button>
+          : <button type="button" aria-label="Назад" onClick={onBack}><ArrowLeft size={20} /></button>}
         <h2 ref={heading} tabIndex={-1} id="harbor-room-title">{title}</h2>
         {!settings && !directory && level !== 'detail' ? <button type="button" className="sheet-grabber" aria-controls="harbor-room-content" aria-expanded={expanded} aria-label={expanded ? 'Свернуть раздел' : 'Развернуть раздел'}
           onPointerDown={event => { dragY.current = event.clientY; suppressClick.current = false; event.currentTarget.setPointerCapture(event.pointerId); }}
@@ -246,10 +248,10 @@ export function HarborShell({
         </div> : null}
         {settings ? <HarborSettings preferences={preferences} change={changePreferences} lighting={lighting} systemReduce={systemReduce} /> : null}
         {shown && !directory && !settings ? <section aria-label={title}>
-          {!expanded ? <div className="harbor-peek">{peek}</div> : null}
-          <div className="sheet-full" hidden={!expanded}>{children}</div>
+          <div className="sheet-full">{children}</div>
         </section> : null}
       </div>
     </dialog>
+    </main>
   </div>;
 }

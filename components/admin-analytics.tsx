@@ -123,6 +123,7 @@ export function AdminAnalytics({request, navigate, search, active = true}: Props
       .filter(Boolean).map(value => ({value, label: value.split('/').join(' · ')})),
   };
   const debts = params.get('view') === 'debts';
+  const todayReturn = params.get('return_to');
   const returnField = report === 'journals' ? params.get('source_id') && 'source_id' : report === 'teachers' ? params.get('teacher_id') && 'teacher_id' : params.get('group_id') && 'group_id';
   const returnLabel = {teachers: 'К списку преподавателей', classes: 'К списку классов и групп', journals: 'К общему отчёту журналов'}[report];
   const start = params.get(report === 'journals' ? 'start' : 'start_day');
@@ -145,6 +146,8 @@ export function AdminAnalytics({request, navigate, search, active = true}: Props
     )}</nav>
     {returnField && <button type="button" className="admin-back" onClick={() => navigate(analyticsUrl(params, {[returnField]: null, offset: null}))}>
       <ArrowLeft size={15} /> {returnLabel}</button>}
+    {todayReturn && /^\/admin(?:\?day=\d{4}-\d{2}-\d{2})?$/.test(todayReturn) && <button type="button" className="admin-back" onClick={() => navigate(todayReturn)}>
+      <ArrowLeft size={15} /> К рабочему столу</button>}
     <section className="analytics-section admin-panel">
       <div className="analytics-section-heading analytics-filter-heading"><h2>Фильтры</h2>
         <button type="button" className="admin-button admin-button--quiet analytics-filter-toggle" aria-controls="analytics-filter-fields"
@@ -153,6 +156,17 @@ export function AdminAnalytics({request, navigate, search, active = true}: Props
         </button>
         <small>{debts ? 'Итог за учебный период' : periodText(start, end)}</small></div>
       {activeFilters.some(Boolean) && <p className="analytics-filter-current">{activeFilters.filter(Boolean).join(' · ')}</p>}
+      {report === 'journals' && !params.get('source_id') && <search className="analytics-subject-quick" aria-label="Фильтр по предмету">
+        <label htmlFor="analytics-quick-subject">Предмет</label><select id="analytics-quick-subject" name="subject" value={params.get('subject') || ''} onChange={event => navigate(analyticsUrl(params, {subject: event.target.value, offset: null}))}>
+          <option value="">Все предметы</option>
+          {[...new Set([params.get('subject'), ...(options.journals || [])
+            .filter(row => !params.get('grade') || String(row.grade) === params.get('grade'))
+            .filter(row => !params.get('term_number') || String(row.term_number) === params.get('term_number'))
+            .filter(row => !params.get('academic_year') || row.academic_year === params.get('academic_year'))
+            .map(row => row.subject)].filter((value): value is string => Boolean(value)))]
+            .sort((a, b) => a.localeCompare(b, 'ru')).map(value => <option key={value}>{value}</option>)}
+        </select>
+      </search>}
       <div id="analytics-filter-fields" className={filtersOpen ? 'is-open' : undefined}>
         <ReportFilters key={params.toString()} report={report} params={params} options={options} navigate={href => {setFiltersOpen(false); navigate(href);}} />
         {groupData.error != null && <p className="analytics-validation">Справочник групп временно недоступен. Остальные фильтры работают.</p>}

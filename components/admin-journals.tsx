@@ -199,6 +199,11 @@ export function AdminJournals({ api, apiOrigin, readOnly = false, sourceId, grou
   const [selectedId, setSelectedId] = useState<string | number | null>(null);
   const [selectedGrade, setSelectedGrade] = useState(5);
   const [catalogPeriod, setCatalogPeriod] = useState(2);
+  const [catalogSubject, setCatalogSubject] = useState('');
+  const [catalogSearch, setCatalogSearch] = useState('');
+  const catalogScroll = useRef<{top: number; left: number; bookId: string} | null>(null);
+  const catalogContainer = useRef<HTMLElement | null>(null);
+  const restoreCatalog = useRef(false);
   const [updatesOpen, setUpdatesOpen] = useState(false);
   const [onlyErrors, setOnlyErrors] = useState(false);
   const [batchNotice, setBatchNotice] = useState('');
@@ -276,7 +281,6 @@ export function AdminJournals({ api, apiOrigin, readOnly = false, sourceId, grou
       }
       if (stale()) return;
       setDetail(result);
-      setSelectedGrade(result.source.grade);
       setSelectedTerm(requestedTerm ?? result.source.term_number ?? null);
       const history = await api<{ items: JournalSyncRun[] }>(`/api/admin/journals/${encodeURIComponent(String(id))}/sync-history`, {signal});
       if (!stale()) setSyncHistory(history.items || []);
@@ -409,6 +413,30 @@ export function AdminJournals({ api, apiOrigin, readOnly = false, sourceId, grou
   const gradeJournalSources = sources.filter((source) => source.grade === selectedGrade);
   const activeGradeSources = gradeJournalSources.filter((source) => sourceMode(source, sourceModes) !== 'excluded');
   const visibleSources = gradeBooks.flatMap(book => book.subjects).filter(source => source.term_number === catalogPeriod);
+  const catalogSubjects = [...new Map(journalSubjectGroups(visibleSources)
+    .map(group => [subjectKey(group.periods[0]), group.subject])).entries()].sort((a, b) => a[1].localeCompare(b[1], 'ru'));
+  const catalogSearchKey = catalogSearch.trim().toLocaleLowerCase('ru').replaceAll('ё', 'е');
+  const displayedBooks = gradeBooks.map(book => ({
+    ...book,
+    groups: journalSubjectGroups(book.subjects).filter(({periods}) => {
+      const key = subjectKey(periods[0]);
+      const active = periods.find(item => item.term_number === catalogPeriod);
+      return (!catalogSubject || (catalogSubject === key && active)) && key.includes(catalogSearchKey)
+        && (!onlyErrors || (active && sourceHasError(active)));
+    }),
+  })).filter(book => book.groups.length > 0);
+  useEffect(() => {
+    if (detail || !restoreCatalog.current || !catalogScroll.current) return;
+    restoreCatalog.current = false;
+    const {top, left, bookId} = catalogScroll.current;
+    const catalog = catalogContainer.current;
+    const area = catalog?.closest('#harbor-room-content');
+    const table = Array.from(catalog?.querySelectorAll<HTMLElement>('[data-journal-book]') || [])
+      .find(item => item.dataset.journalBook === bookId);
+    if (table) table.scrollLeft = left;
+    if (area) area.scrollTop = top;
+    else window.scrollTo({top, behavior: 'instant'});
+  }, [detail]);
   const visibleErrors = visibleSources.filter(sourceHasError);
   const latestSync = visibleSources.reduce<string | undefined>((latest, source) =>
     source.last_synced_at && (!latest || source.last_synced_at > latest) ? source.last_synced_at : latest, undefined);
@@ -592,7 +620,8 @@ export function AdminJournals({ api, apiOrigin, readOnly = false, sourceId, grou
   }
 
   function leaveJournal() {
-    if (detail && selectedTerm !== null && journalPeriodNumbers(detail.source.grade).includes(selectedTerm)) setCatalogPeriod(selectedTerm);
+    detailRequest.current += 1;
+    restoreCatalog.current = true;
     setDetail(null);
     setSelectedId(null);
   }
@@ -797,7 +826,9 @@ export function AdminJournals({ api, apiOrigin, readOnly = false, sourceId, grou
           const count = journalSubjectGroups(gradeSources).length;
           return <button key={grade} role="tab" aria-selected={selectedGrade === grade} className={selectedGrade === grade ? 'is-active' : ''} onClick={() => {
             setSelectedGrade(grade);
-            setCatalogPeriod(activeJournalPeriod(gradeSources, grade));
+            const period = activeJournalPeriod(gradeSources, grade);
+            setCatalogPeriod(period);
+            if (!gradeSources.some(source => source.term_number === period && subjectKey(source) === catalogSubject)) setCatalogSubject('');
             setOnlyErrors(false);
             setActionError('');
           }}>{grade} класс<span>{count ? subjectCountLabel(count) : connected ? 'Нет активных вкладок' : 'Не подключён'}</span></button>;
@@ -805,7 +836,11 @@ export function AdminJournals({ api, apiOrigin, readOnly = false, sourceId, grou
       </div>
       <div className="journal-group-tabs" role="tablist" aria-label="Период класса">
         {journalPeriodNumbers(selectedGrade).map(term => <button key={term} role="tab" aria-selected={catalogPeriod === term}
-          className={catalogPeriod === term ? 'is-active' : ''} onClick={() => { setCatalogPeriod(term); setOnlyErrors(false); }}>
+          className={catalogPeriod === term ? 'is-active' : ''} onClick={() => {
+            setCatalogPeriod(term);
+            if (!gradeBooks.some(book => book.subjects.some(source => source.term_number === term && subjectKey(source) === catalogSubject))) setCatalogSubject('');
+            setOnlyErrors(false);
+          }}>
           {journalPeriodNameWithNumber(selectedGrade, term)}
         </button>)}
       </div>
@@ -912,7 +947,7 @@ export function AdminJournals({ api, apiOrigin, readOnly = false, sourceId, grou
           <h3>Команды</h3>{!matching.teams.length ? <p className="admin-help-text">Командных записей нет.</p> : matching.teams.map((team) => { const selected = teamChoices[String(team.id)] || team.members.map((member) => String(member.identity_id)); return <div className="journal-mapping-row" key={`${matchingBook}:${team.id}`}><div><strong>{team.display_name}</strong><small>{team.subject} · группа {team.group_marker} · {team.result_count} результатов</small><small>Участники: {team.members.map((member) => member.display_name).join(', ') || 'не указаны'}</small></div><div className="journal-map-controls"><label>Найти участников<input value={matchSearch[`team:${team.id}`] || ''} onChange={(event) => void searchMatchPeople(`team:${team.id}`, event.target.value)} placeholder="Введите имя" /></label><label>Участники<select multiple aria-label={`Участники команды ${team.display_name}`} value={selected} onChange={(event) => setTeamChoices((current) => ({ ...current, [String(team.id)]: Array.from(event.target.selectedOptions, (option) => option.value) }))}>{[...team.members.map((member) => ({ id: member.identity_id, display_name: member.display_name, class_name: member.class_name })), ...(matchOptions[`team:${team.id}`] || [])].filter((person, index, all) => all.findIndex((candidate) => String(candidate.id) === String(person.id)) === index).map((person) => <option key={person.id} value={String(person.id)}>{person.display_name} · {person.class_name || 'класс не указан'}</option>)}</select></label><button className="admin-button admin-button--quiet" onClick={() => void saveTeamMembers(team.id)} disabled={Boolean(busy)}>Сохранить состав</button></div></div>; })}
         </div> : null}
       </section> : null}
-      <section className="journal-catalog" aria-label="Предметы выбранного периода">
+      <section ref={catalogContainer} className="journal-catalog" aria-label="Предметы выбранного периода">
         <div className="journal-updates-heading">
           <h2>Предметы</h2>
           <div className="admin-button-row" aria-label="Фильтр по обновлению">
@@ -920,6 +955,14 @@ export function AdminJournals({ api, apiOrigin, readOnly = false, sourceId, grou
             <button type="button" className="admin-button admin-button--quiet" aria-pressed={onlyErrors} onClick={() => setOnlyErrors(true)}>С ошибкой</button>
           </div>
         </div>
+        <search className="journal-catalog-filters" aria-label="Фильтры каталога">
+          <div><label htmlFor="journal-catalog-subject">Предмет</label><select id="journal-catalog-subject" name="subject" value={catalogSubject} onChange={event => setCatalogSubject(event.target.value)}>
+            <option value="">Все предметы</option>
+            {catalogSubject && !catalogSubjects.some(([key]) => key === catalogSubject) && <option value={catalogSubject}>{catalogSubject}</option>}
+            {catalogSubjects.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          </select></div>
+          <div><label htmlFor="journal-catalog-query">Поиск по предметам</label><input id="journal-catalog-query" name="q" type="search" value={catalogSearch} onChange={event => setCatalogSearch(event.target.value)} placeholder="Название предмета" /></div>
+        </search>
         {!gradeBooks.length ? <section className="admin-panel journal-empty">
           <h3>{selectedGrade} класс</h3>
           <p>{gradeJournalSources.length && !activeGradeSources.length ? 'Все вкладки класса отключены.' :
@@ -929,20 +972,23 @@ export function AdminJournals({ api, apiOrigin, readOnly = false, sourceId, grou
             if (known) connectKnownSource(known); else openConnectionForm();
           }}>Подключить Google Таблицу</button> : null}
         </section> : onlyErrors && !visibleErrors.length ? <p className="admin-panel journal-no-errors">За этот период ошибок обновления нет.</p> :
-          gradeBooks.map(book => <div key={book.id}>
+          !displayedBooks.length ? <p className="admin-panel journal-no-errors">Журналы по выбранным фильтрам не найдены.</p> :
+          displayedBooks.map(book => <div key={book.id}>
             {gradeBooks.length > 1 ? <h3>{book.title}</h3> : null}
             {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Scrollable catalog must be keyboard-scrollable. */}
-            <section className="journal-catalog-table-wrap" aria-label="Каталог журналов" tabIndex={0}>
+            <section className="journal-catalog-table-wrap" aria-label="Каталог журналов" data-journal-book={book.id} tabIndex={0}>
               <table className="journal-catalog-table">
                 <caption className="sr-only">Предметные журналы выбранного класса и периода</caption>
                 <thead><tr><th scope="col">Предмет</th><th scope="col">Ученики</th><th scope="col">Работы</th><th scope="col">Обновление</th>{!readOnly ? <th scope="col" aria-label="Настройки" /> : null}</tr></thead>
-                <tbody>{journalSubjectGroups(book.subjects).map(({ subject, periods }) => {
+                <tbody>{book.groups.map(({ subject, periods }) => {
                   const active = periods.find(item => item.term_number === catalogPeriod);
                   const source = active || periods[0];
                   const failed = active && sourceHasError(active);
-                  if (onlyErrors && !failed) return null;
                   return <tr key={subject} className={failed ? 'journal-catalog-row-error' : undefined}>
-                    <th scope="row">{readOnly ? subject : <button type="button" className="journal-open-subject" onClick={() => {
+                    <th scope="row">{readOnly ? subject : <button type="button" className="journal-open-subject" onClick={event => {
+                      const area = event.currentTarget.closest('#harbor-room-content');
+                      const table = event.currentTarget.closest<HTMLElement>('[data-journal-book]');
+                      catalogScroll.current = {top: area?.scrollTop ?? window.scrollY, left: table?.scrollLeft ?? 0, bookId: book.id};
                       setActionError(''); void loadDetail(source.id, '', catalogPeriod);
                     }}>{subject}</button>}</th>
                     <td>{active ? active.roster_student_count ?? '—' : '—'}</td>
@@ -961,7 +1007,7 @@ export function AdminJournals({ api, apiOrigin, readOnly = false, sourceId, grou
     </> : <>
       <div className="journal-heading-layout">
         <button className="admin-back" onClick={() => { leaveJournal(); setActionError(''); }}><ArrowLeft size={15} /> Все журналы</button>
-        <nav className="journal-detail-nav" aria-label="Навигация по журналам"><label>Класс<select value={detail.source.grade} onChange={(event) => { const grade = Number(event.target.value); const nextBook = books.find((book) => book.grade === grade); const nextSubjects = journalSubjectGroups(nextBook?.subjects || []); const sameSubject = nextSubjects.find(item => subjectKey(item.periods[0]) === subjectKey(detail.source)); const group = sameSubject || nextSubjects[0]; const preferred = activeJournalPeriod(nextBook?.subjects || [], grade); const source = group?.periods.find(item => item.term_number === preferred) || group?.periods[0]; if (source) void loadDetail(source.id, '', grade < 10 ? preferred : undefined); else { setDetail(null); setSelectedId(null); setSelectedGrade(grade); } }}>{gradeList.map((grade) => <option key={grade} value={grade}>{grade} класс</option>)}</select></label><label>Предмет<select value={detailSubjects.find(group => subjectKey(group.periods[0]) === subjectKey(detail.source))?.subject || detail.source.subject} onChange={(event) => { const group = detailSubjects.find(item => item.subject === event.target.value); const preferred = activeJournalPeriod(detailSubjects.flatMap(item => item.periods), detail.source.grade); const source = group?.periods.find(item => item.term_number === preferred) || group?.periods[0]; if (source) void loadDetail(source.id, '', detail.source.grade < 10 ? preferred : undefined); }} >{detailSubjects.map((group) => <option key={group.subject} value={group.subject}>{group.subject}</option>)}</select></label></nav>
+        <nav className="journal-detail-nav" aria-label="Навигация по журналам"><label>Класс<select value={detail.source.grade} onChange={(event) => { const grade = Number(event.target.value); const nextBook = books.find((book) => book.grade === grade); const nextSubjects = journalSubjectGroups(nextBook?.subjects || []); const sameSubject = nextSubjects.find(item => subjectKey(item.periods[0]) === subjectKey(detail.source)); const group = sameSubject || nextSubjects[0]; const preferred = activeJournalPeriod(nextBook?.subjects || [], grade); const source = group?.periods.find(item => item.term_number === preferred) || group?.periods[0]; if (source) void loadDetail(source.id, '', grade < 10 ? preferred : undefined); else { leaveJournal(); } }}>{gradeList.map((grade) => <option key={grade} value={grade}>{grade} класс</option>)}</select></label><label>Предмет<select value={detailSubjects.find(group => subjectKey(group.periods[0]) === subjectKey(detail.source))?.subject || detail.source.subject} onChange={(event) => { const group = detailSubjects.find(item => item.subject === event.target.value); const preferred = activeJournalPeriod(detailSubjects.flatMap(item => item.periods), detail.source.grade); const source = group?.periods.find(item => item.term_number === preferred) || group?.periods[0]; if (source) void loadDetail(source.id, '', detail.source.grade < 10 ? preferred : undefined); }} >{detailSubjects.map((group) => <option key={group.subject} value={group.subject}>{group.subject}</option>)}</select></label></nav>
         <section className="journal-subject-header">
           <div className="journal-detail-title">
             <div><p className="admin-eyebrow">{detail.source.grade} КЛАСС · {detail.source.academic_year}</p>

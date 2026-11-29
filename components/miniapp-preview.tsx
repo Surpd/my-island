@@ -101,10 +101,6 @@ export function MiniappPreview({ api, sourceLabel, initialIdentity = '', initial
       if (event.data?.type === 'my-island:preview-error') setFrameError(String(event.data.message || 'Не удалось загрузить интерфейс'));
       if (event.data?.type === 'my-island:preview-loaded') setFrameError('');
       if (event.data?.type === 'my-island:preview-date' && /^\d{4}-\d{2}-\d{2}$/.test(event.data.day)) setDay(event.data.day);
-      if (event.data?.type === 'my-island:preview-panel' && ['peek', 'expanded', 'closed'].includes(event.data.panel)) {
-        // A fixed panel cannot scroll the outer desktop viewport across the iframe boundary.
-        frame.current?.scrollIntoView({ block: event.data.panel === 'peek' ? 'end' : 'start', inline: 'nearest' });
-      }
       if (event.data?.type === 'my-island:preview-close') void finish().catch(() => undefined);
     };
     window.addEventListener('message', receive); sendConfig();

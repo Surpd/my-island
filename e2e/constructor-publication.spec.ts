@@ -73,6 +73,7 @@ function preview(token: string, options: { readOnly?: boolean; critical?: boolea
 
 async function openPublicationPanel(page: import('@playwright/test').Page, options: {
   readOnly?: boolean; critical?: boolean; studentOverlap?: boolean; legacyReview?: boolean; applyNotes?: boolean;
+  editDate?: string;
   rosterPreview?: (request: {expected_revision: number; scope: string}) => unknown;
 } = {}) {
   let previewCount = 0;
@@ -96,7 +97,16 @@ async function openPublicationPanel(page: import('@playwright/test').Page, optio
     if (path.endsWith('/export/link')) return route.fulfill({ json: { url: 'https://docs.google.com/spreadsheets/d/synthetic/edit#gid=1088', current: true, revision: 1, previous_revision: null } });
     if (path === '/api/admin/schedule/experiments/school/audience-preview') return route.fulfill({json:{lessons:{}}});
     if (path === '/api/admin/school/teacher-ui-colors') return route.fulfill({json:{items:[]}});
-    if (path === '/api/admin/schedule/observability') return route.fulfill({ json: { blocks: [], weeks: [], effective_weeks: [], week_publications: [], canonical: { version_id: 'base-version-hidden-in-ui', status: 'authoritative' } } });
+    if (path === '/api/admin/schedule/observability') return route.fulfill({ json: { blocks: [], weeks: [],
+      effective_weeks: options.editDate ? [
+        { effective_week_id: 'old-week', week_start: '2026-10-26', is_current_publication: false },
+        { effective_week_id: PUBLISHED_ID, week_start: '2026-10-26', is_current_publication: true },
+      ] : [], week_publications: [], canonical: { version_id: 'base-version-hidden-in-ui', status: 'authoritative' } } });
+    if (path === `/api/admin/schedule/experiments/school/effective-week/${PUBLISHED_ID}`) {
+      expect(url.searchParams.get('current_only')).toBe('true');
+      expect(route.request().method()).toBe('POST');
+      return route.fulfill({ json: { id: DRAFT_ID } });
+    }
     if (path === '/api/admin/schedule/constructor/publication/publication-fixture/sheet-retry' && route.request().method() === 'POST') {
       historyItems = historyItems.map(item => ({...item, sheet_delivery: {state: 'pending'}}));
       return route.fulfill({json: {state: 'pending'}});
@@ -106,7 +116,8 @@ async function openPublicationPanel(page: import('@playwright/test').Page, optio
       const lessons = ['lesson-info', 'lesson-conflict', 'lesson-related', 'lesson-critical', 'lesson-preserved', 'lesson-excluded'].map(id => ({
         id, day: 0, period: 0, subject: id === 'lesson-related' ? 'Физика' : 'Математика', room: '309', classId: 'group-fixture', ...(options.legacyReview && id === 'lesson-info' ? { classIds: ['group-fixture', 'group-secondary'] } : {}), teacherId: 'teacher-fixture',
       }));
-      return route.fulfill({ json: { id: DRAFT_ID, name: 'Шаблон для публикации', revision: 1, base_version_id: 'base-version-hidden-in-ui', payload: { days: [0], slots: [{ start: '09:00', end: '09:45' }], classes: ['group-fixture', ...(options.legacyReview ? ['group-secondary'] : [])], lessons } } });
+      if (options.editDate) lessons.push({ id: 'tuesday-lesson', day: 1, period: 0, subject: 'Урок во вторник', room: '309', classId: 'group-fixture', teacherId: 'teacher-fixture' });
+      return route.fulfill({ json: { id: DRAFT_ID, name: 'Шаблон для публикации', revision: 1, base_version_id: 'base-version-hidden-in-ui', payload: { days: options.editDate ? [0, 1] : [0], week_start: options.editDate ? '2026-10-26' : undefined, slots: [{ start: '09:00', end: '09:45' }], classes: ['group-fixture', ...(options.legacyReview ? ['group-secondary'] : [])], lessons } } });
     }
     if (path === `/api/admin/schedule/experiments/school/${DRAFT_ID}/normalization-apply`) {
       appliedNoteBody = route.request().postDataJSON();
@@ -174,12 +185,30 @@ async function openPublicationPanel(page: import('@playwright/test').Page, optio
     return route.continue();
   });
 
-  await page.goto('/admin/schedule/constructor?role=admin');
-  await page.getByRole('button', { name: 'Проверить расписание', exact: true }).click();
+  await page.goto(`/admin/schedule/constructor?role=admin${options.editDate ? `&edit_date=${options.editDate}` : `&draft=${DRAFT_ID}`}`);
+  if (options.editDate) {
+    await expect(page.getByText(/черновике полной опубликованной недели/)).toBeVisible();
+    await page.getByRole('button', { name: 'Изменить завтра', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Вторник', exact: true })).toHaveClass('active');
+    await expect(page.locator('.constructor-grid').getByText('Урок во вторник', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Понедельник', exact: true }).click();
+    await expect(page.locator('.constructor-grid').getByText('Математика', { exact: true }).first()).toBeVisible();
+  }
+  await page.getByRole('button', { name: 'Проверить и опубликовать', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Проверка расписания' });
   await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Публикация', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await dialog.getByRole('button', { name: 'Проблемы', exact: true }).click();
   return { dialog, getPublishPayload: () => publishPayload, getReviewRequests: () => ({ previewCount, normalizationCount }), getAppliedNoteBody: () => appliedNoteBody };
 }
+
+test('opens tomorrow in a draft of the full current publication', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-10-26T09:00:00+03:00'));
+  const { dialog } = await openPublicationPanel(page, { editDate: '2026-10-27' });
+  await dialog.getByRole('button', { name: 'Перейти к публикации', exact: true }).click();
+  await expect(dialog.getByText('26 октября — 1 ноября 2026')).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Опубликовать с замечаниями неделю' })).toBeDisabled();
+});
 
 test('publication preview groups pairs, separates severity and keeps the affected lesson details', async ({ page }) => {
   const { dialog } = await openPublicationPanel(page, { critical: true });
@@ -219,7 +248,9 @@ test('publication preview groups pairs, separates severity and keeps the affecte
   await excluded.locator('.constructor-review-card-toggle').click();
   await expect(excluded.getByText('Занятие не войдёт в эту публикацию.')).toBeVisible();
 
-  await dialog.getByRole('button', { name: 'Публикация', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Перейти к публикации', exact: true }).click();
+  await expect(dialog.getByText(/блокирующих проблем/)).toBeVisible();
+  await expect(dialog.getByText(/допускаемых замечаний/)).toBeVisible();
   await expect(dialog.locator('.constructor-publication-summary').getByText(/с пересечениями/)).toContainText('2');
   await expect(dialog.getByRole('button', { name: /Опубликовать/ })).toBeDisabled();
   await dialog.getByRole('button', { name: 'Показать блокирующие проблемы' }).click();
@@ -297,7 +328,7 @@ test('reopening after reload checks the saved receipt without issuing a new comm
   await expect(dialog.getByRole('button', {name: 'Проверить квитанцию'})).toBeEnabled();
   reloaded = true;
   await page.reload();
-  await page.getByRole('button', { name: 'Проверить расписание', exact: true }).click();
+  await page.getByRole('button', { name: 'Проверить и опубликовать', exact: true }).click();
   await expect(dialog.getByText(/Найдена квитанция/)).toBeVisible();
   expect(writes).toBe(1);
 });
@@ -318,7 +349,7 @@ test('a missing receipt only allows retrying the original confirmed request', as
   await dialog.getByRole('button', { name: /Опубликовать с замечаниями шаблон/ }).click();
   await expect(dialog.getByRole('button', {name: 'Проверить квитанцию'})).toBeEnabled();
   await page.reload();
-  await page.getByRole('button', { name: 'Проверить расписание', exact: true }).click();
+  await page.getByRole('button', { name: 'Проверить и опубликовать', exact: true }).click();
   expect(commands).toHaveLength(1);
   await dialog.getByRole('button', {name: 'Повторить исходную команду'}).click();
   await expect(dialog.getByText(/Найдена квитанция/)).toBeVisible();
@@ -337,6 +368,9 @@ test('changing publication scope clears confirmation and publish uses the latest
   await expect(dialog.getByRole('button', { name: /Опубликовать.*неделю/ })).toHaveCount(0);
   await dialog.getByLabel('Неделя публикации').fill('2026-10-26');
   await dialog.getByRole('button', { name: 'Проверить изменения' }).click();
+  await expect(dialog.getByText('26 октября — 1 ноября 2026')).toBeVisible();
+  await expect(dialog.getByLabel('Изменения к опубликованному расписанию')).toContainText(/Добавится \d+Изменится \d+Будет отменено \d+/);
+  await expect(dialog.getByText('Какие записи останутся до уточнения')).toBeVisible();
   await expect(dialog.getByRole('checkbox', { name: /Подтверждаю публикацию/ })).not.toBeChecked();
   await dialog.getByRole('checkbox', { name: /Подтверждаю публикацию/ }).check();
   const publishResponse = page.waitForResponse((response) => response.url().endsWith(`/api/admin/schedule/constructor/${DRAFT_ID}/publication/publish`));

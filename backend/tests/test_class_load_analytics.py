@@ -101,6 +101,8 @@ class ClassLoadTests(TestCase):
         by_id = {g["group_id"]:g for g in result["groups"]}
         summary = by_id[klass]
         self.assertEqual(summary["lesson_count"],5)
+        self.assertEqual(summary["activity_counts"], {"lesson": 5, "club": 1})
+        self.assertEqual(summary["daily_counts"], {"2026-12-28": {"lessons": 5, "activities": 1}})
         self.assertEqual(summary["scheduled_minutes"],105)
         self.assertEqual(summary["assignment_minutes"],195)
         self.assertEqual(summary["mean_lesson_minutes"],39)

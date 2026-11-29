@@ -12,6 +12,7 @@ from backend.services.canonical_schedule import (
     project_teacher_range,
     read_canonical_template,
     schedule_admin_observability,
+    student_campus_projection,
 )
 from backend.services.teacher_load_analytics import teacher_load_analytics
 from backend.services.constructor_publication import initialize_publication_schema
@@ -292,7 +293,47 @@ class CanonicalScheduleRuntimeTests(unittest.TestCase):
         summary = teacher_load_analytics(self.database, "2026-09-07")["teachers"][0]
         self.assertEqual(summary["observed_lead_minutes"], 0)
         self.assertEqual(summary["observed_responsible_minutes"], 45)
+        self.assertEqual(summary["observed_responsible_count"], 1)
+        self.assertEqual(summary["observed_activity_counts"], {})
+        self.assertEqual(summary["observed_daily_counts"], {"2026-09-07": {
+            "lessons": 0, "activities": 0, "responsibilities": 1,
+        }})
         self.assertEqual(summary["items"][0]["role"], "responsible")
+
+    def test_personal_roles_and_online_format_are_preserved_without_matching_names(self):
+        colleague = self.database.create_identity("teacher", "Teacher Two")
+        with self.database.connection() as connection:
+            self.database.execute(connection, "UPDATE identities SET display_name=? WHERE id=?", ("Teacher One", colleague["id"]))
+        artifact = self.artifact()
+        assignment = artifact["blocks"][self.block_key]["assignments"][0]
+        assignment["teacher_ids"] = [str(colleague["id"])]
+        assignment["metadata"] = {
+            "activity_format": "independent_practice",
+            "responsible_teacher_ids": [str(self.teacher["id"])],
+            "constructor_lesson_id": "practice-online",
+            "constructor_details": {"format": "online", "connectionInfo": "https://example.test/online"},
+        }
+        import_canonical_artifact(self.database, artifact)
+        materialize_effective_week(self.database, self.version_id, "2026-09-07")
+
+        responsible = project_teacher_range(self.database, self.teacher["id"], "2026-09-07")["items"][0]
+        self.assertEqual(responsible["my_role"], {"conducts": False, "responsible": True})
+        self.assertEqual(responsible["other_teacher_names"], ["Teacher One"])
+        self.assertEqual(responsible["other_responsible_teachers"], [])
+        self.assertEqual(responsible["delivery_mode"], "online")
+        self.assertEqual(responsible["room"], "")
+        self.assertEqual(responsible["lesson_id"], "practice-online")
+
+        conducts = project_teacher_range(self.database, colleague["id"], "2026-09-07")["items"][0]
+        self.assertEqual(conducts["my_role"], {"conducts": True, "responsible": False})
+        self.assertEqual(conducts["other_teacher_names"], [])
+        self.assertEqual(conducts["other_responsible_teachers"], ["Teacher One"])
+
+        student = student_campus_projection(self.database, self.student["id"], "2026-09-07")["items"][0]
+        self.assertEqual(student["delivery_mode"], "online")
+        self.assertEqual(student["connection_info"], "https://example.test/online")
+        self.assertNotIn("my_role", student)
+        self.assertNotIn("responsible_teacher_ids", student)
 
     def test_teacher_load_missing_period_uses_null_totals(self):
         summary = teacher_load_analytics(self.database, "2026-09-07")["teachers"][0]
