@@ -1109,6 +1109,10 @@ def _build_publication_preview(database: Any, draft_id: str, scope_kind: str, ex
     base_id = str(draft.get("base_version_id") or (version or {}).get("version_id") or "")
     base = canonical.read_canonical_template(database, base_id) if base_id else None
     head = canonical.publication_head(database, scope_key)
+    provenance = draft["payload"].get("school_source") or {}
+    if provenance.get("kind") == "current_publication" and (
+            not head or str(head["published_id"]) != provenance.get("effective_week_id")):
+        raise PublicationConflict("Опубликованная неделя обновилась. Откройте черновик действующей публикации.")
     effective = canonical._effective_week(database, None, week_start) if scope_kind == "week" else None
     directory = _PublicationDirectory.load(database)
     loaded_at = perf_counter()

@@ -2293,14 +2293,14 @@ def create_router(database: Database) -> APIRouter:
         return school_directory(source)
 
     @router.post("/admin/schedule/experiments/school/effective-week/{effective_week_id}")
-    def admin_school_edit_effective_week(effective_week_id: str, init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data"), x_school_admin_session: str | None = Header(default=None)):
+    def admin_school_edit_effective_week(effective_week_id: str, current_only: bool = False, init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data"), x_school_admin_session: str | None = Header(default=None)):
         actor = require_role(authenticate(init_data, x_dev_auth, x_telegram_init_data), "admin")
         require_real_school_admin(x_school_admin_session, actor)
         source, store = school_stores()
         if source is not store:
             raise HTTPException(status_code=422, detail="Historical editing requires the school workspace database")
         try:
-            return create_effective_week_experiment(store, effective_week_id, actor_user_id=actor["id"])
+            return create_effective_week_experiment(store, effective_week_id, actor_user_id=actor["id"], current_only=current_only)
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 

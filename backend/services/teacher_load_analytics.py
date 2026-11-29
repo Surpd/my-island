@@ -201,10 +201,19 @@ def _day_summaries(day_items):
 def _summarize(items, coverage, *, compact=False):
     minutes = Counter()
     activity = Counter()
+    counts = Counter()
+    responsible_count = 0
+    formats = Counter()
     by_day = defaultdict(list)
     unknown = 0
     for item in items:
         by_day[item["date"]].append(item)
+        if item["role"] == "responsible":
+            responsible_count += 1
+        else:
+            counts[item["activity_type"]] += 1
+            if item["activity_format"] == "independent_practice":
+                formats["independent_practice"] += 1
         duration = item["duration_minutes"]
         if duration is None:
             unknown += 1
@@ -226,14 +235,21 @@ def _summarize(items, coverage, *, compact=False):
         summary["items"] = [_visible(i) for i in items]
     fields = {
         "lesson_count": len(items), "days": sorted(by_day), "activity_minutes": dict(activity),
+        "activity_counts": dict(counts), "responsible_count": responsible_count, "format_counts": dict(formats),
+        "daily_counts": {day: {"lessons": sum(x["role"] == "lead" and x["activity_type"] == "lesson" for x in entries),
+                               "activities": sum(x["role"] == "lead" and x["activity_type"] != "lesson" for x in entries),
+                               "responsibilities": sum(x["role"] == "responsible" for x in entries)}
+                         for day, entries in sorted(by_day.items())},
+        "conflict_count": sum(len(day["conflicts"]) for day in day_summaries),
         "day_summaries": day_summaries, **{key: minutes[key] for key in (
             "scheduled_minutes", "lead_minutes", "responsible_minutes", "joint_minutes", "optional_minutes",
             "occupied_minutes", "gap_minutes", "conflict_minutes")},
     }
     if compact:
         fields.pop("day_summaries")
+        fields.pop("daily_counts")
     for name, value in fields.items():
-        duration_field = name not in {"lesson_count", "days"}
+        duration_field = name not in {"lesson_count", "days", "activity_counts", "responsible_count", "daily_counts", "format_counts", "conflict_count"}
         if coverage != "complete" or (duration_field and duration != "complete"):
             summary["observed_" + name] = value if coverage != "unavailable" and not (duration_field and duration == "unavailable") else None
             summary[name] = None
@@ -287,7 +303,12 @@ def teacher_load_analytics(database: Database, start_day: str, end_day: str | No
                     change.update(before=_change_view(before, tid), after=_change_view(after, tid))
                 changes_by_teacher[tid].append(change)
 
-    metadata = [edition.metadata for edition, *_ in weeks]
+    metadata = [canonical.workload_week_metadata(edition, first, last) for edition, *_ in weeks]
+    unresolved_by_teacher = Counter()
+    for edition, *_ in weeks:
+        for record in canonical.workload_unresolved_records(edition, first, last):
+            known_teachers = set(record.get("known_teacher_ids") or ()) | set(record.get("responsible_teacher_ids") or ())
+            unresolved_by_teacher.update(teacher_ids.intersection(str(tid) for tid in known_teachers))
     available = sum(week["published"] for week in metadata)
     coverage = ("unavailable" if not available else "complete"
                 if all(w["published"] and w["coverage"] == "complete" for w in metadata) and not unassigned else "partial")
@@ -301,6 +322,7 @@ def teacher_load_analytics(database: Database, start_day: str, end_day: str | No
         tid = str(row["id"])
         summary = _summarize(sorted(published_by_teacher[tid], key=lambda item: (item["date"], item["interval"] or (1440, 1440), item["id"])),
                              coverage, compact=compact)
+        summary["unresolved_items"] = unresolved_by_teacher[tid]
         baseline = _summarize(base_by_teacher[tid], base_coverage, compact=True)
         published_minutes = summary["scheduled_minutes"]
         base_minutes = baseline["scheduled_minutes"]
@@ -311,7 +333,13 @@ def teacher_load_analytics(database: Database, start_day: str, end_day: str | No
                                    "observed_baseline_scheduled_minutes": baseline.get("observed_scheduled_minutes", base_minutes),
                                    "scheduled_minutes_delta": published_minutes - base_minutes
                                    if published_minutes is not None and base_minutes is not None else None,
-                                   "change_count": len(changes_by_teacher[tid])})
+                                   "change_count": len(changes_by_teacher[tid]),
+                                   "change_counts": {
+                                       "added": sum("added" in change["kinds"] for change in changes_by_teacher[tid]),
+                                       "cancelled": sum("cancelled" in change["kinds"] for change in changes_by_teacher[tid]),
+                                       "changed": sum(bool({"moved", "duration_changed", "teacher_replaced", "teachers_changed"}.intersection(change["kinds"]))
+                                                      for change in changes_by_teacher[tid]),
+                                   }})
         if not compact:
             summary["coverage"] = metadata
             summary["comparison"].update(weeks=comparison_weeks, changes=changes_by_teacher[tid])

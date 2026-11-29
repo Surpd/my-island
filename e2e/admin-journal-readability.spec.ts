@@ -438,3 +438,22 @@ test('an administrator can archive a source, view its saved marks and enable it 
   await expect(mode).toHaveValue('manual');
   expect(modes).toEqual(['auto', 'excluded', 'manual']);
 });
+
+test('catalog preserves class, period, subject and search after visiting a journal', async ({page}) => {
+  await page.setViewportSize({width: 390, height: 640});
+  await page.getByRole('button', {name: 'Все журналы'}).click();
+  await page.getByRole('tab', {name: /7 класс/}).click();
+  await page.getByRole('tablist', {name: 'Период класса'}).getByRole('tab', {name: 'II триместр', exact: true}).click();
+  await page.getByLabel('Предмет', {exact: true}).selectOption({label: 'Физика'});
+  await page.getByLabel('Поиск по предметам').fill('физ');
+  await expect(page.getByRole('button', {name: 'Математика', exact: true})).toHaveCount(0);
+  await page.getByRole('button', {name: 'Физика', exact: true}).click();
+  const journal = page.getByRole('tablist', {name: 'Учебный период'});
+  await journal.getByRole('tab', {name: /^I триместр(?: ·|$)/}).click();
+  await expect(journal.getByRole('tab', {name: /^I триместр(?: ·|$)/})).toHaveAttribute('aria-selected', 'true');
+  await page.getByRole('button', {name: 'Все журналы'}).click();
+  await expect(page.getByRole('tab', {name: /7 класс/})).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByRole('tablist', {name: 'Период класса'}).getByRole('tab', {name: 'II триместр'})).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByLabel('Предмет', {exact: true})).toHaveValue('физика');
+  await expect(page.getByLabel('Поиск по предметам')).toHaveValue('физ');
+});

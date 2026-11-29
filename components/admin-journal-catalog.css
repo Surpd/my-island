@@ -46,6 +46,26 @@
 .journal-catalog,
 .journal-updates-panel { display: grid; gap: 14px; }
 .journal-catalog-actions .admin-button-row { margin-left: auto; }
+.journal-catalog-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin-block: 12px;
+}
+.journal-catalog-filters label {
+  flex: 1 1 12rem;
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.journal-catalog-filters :is(select, input) {
+  min-height: 44px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--journal-line);
+  border-radius: 8px;
+  background: white;
+}
 
 .journal-error-count {
   border-radius: 7px;

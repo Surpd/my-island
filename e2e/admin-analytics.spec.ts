@@ -52,6 +52,10 @@ test('journal snapshots, work and debt links keep report filters', async ({page}
       await expect(analytics.getByLabel('Группа журнала')).toBeVisible();
       await analytics.getByRole('button', {name: 'Свернуть фильтры'}).click();
       await expect(analytics.getByText('7 класс · Группа A')).toBeVisible();
+      const subject = analytics.getByLabel('Предмет', {exact: true}).filter({visible: true});
+      await expect(subject).toBeVisible();
+      await subject.selectOption(source.subject);
+      await expect(analytics.getByText(`7 класс · ${source.subject} · Группа A`)).toBeVisible();
     }
   }
 
@@ -91,11 +95,13 @@ test('teacher detail distinguishes measured totals from incomplete coverage', as
     const compact = params.get('compact') === 'true';
     await route.fulfill({json: {
       coverage_status: 'partial', coverage: {weeks: [
-        {week_start: monday, origin: 'manual_week', published: true, coverage: 'complete'},
+        {week_start: monday, origin: 'manual_week', published: true, coverage: 'partial', unresolved_items: 2, unresolved_days: [day]},
         {week_start: '2026-11-30', origin: 'missing', published: false, coverage: 'unknown'},
       ]}, teachers: [{
         teacher_id: '77', teacher_name: 'Синтетический Преподаватель', coverage_status: 'partial', duration_coverage: 'complete',
-        lesson_count: null, observed_lesson_count: 1, scheduled_minutes: null, observed_scheduled_minutes: 40,
+        lesson_count: null, observed_lesson_count: 2, scheduled_minutes: null, observed_scheduled_minutes: 40,
+        unresolved_items: 1, observed_activity_counts: {lesson: 1, consultation: 1}, observed_responsible_count: 0,
+        observed_daily_counts: {[day]: {lessons: 1, activities: 1}}, observed_conflict_count: 0,
         occupied_minutes: null, observed_occupied_minutes: 40, gap_minutes: null, observed_gap_minutes: 0,
         conflict_minutes: null, observed_conflict_minutes: 0, ...(compact ? {} : {items: [item], comparison: {
           weeks: [{week_start: monday, base_version_id: 'plan-A', baseline_known: true}],
@@ -111,10 +117,17 @@ test('teacher detail distinguishes measured totals from incomplete coverage', as
   await page.goto('/admin/analytics?role=admin&report=teachers&start_day=2026-11-23&end_day=2026-12-03');
   const analytics = page.locator('.admin-analytics');
   await expect(analytics.getByText('Неполное покрытие').first()).toBeVisible();
+  await expect(analytics.getByText('Часть выбранного периода ещё не опубликована.')).toBeVisible();
+  await expect(analytics.getByText('Записи, отложенные до уточнения в выбранном периоде · 2.')).toBeVisible();
+  const workload = analytics.getByRole('table', {name: 'Преподаватель'});
+  await expect(workload.getByRole('columnheader', {name: 'Уроки', exact: true})).toBeVisible();
+  await expect(workload.getByText('Консультация · 1')).toBeVisible();
+  await expect(workload.getByText(/частично/i)).toHaveCount(0);
   await analytics.getByRole('button', {name: 'Синтетический Преподаватель'}).click();
   await expect(analytics.getByRole('heading', {name: 'Сравнение с базовым планом'})).toBeVisible();
   await expect(analytics.getByText('Изменена длительность')).toBeVisible();
-  await expect(analytics.getByText('40 мин (частично)').first()).toBeVisible();
+  await analytics.getByText('Длительность и интервалы', {exact: true}).click();
+  await expect(analytics.getByText('40 мин', {exact: true}).first()).toBeVisible();
   await expect(analytics.getByText('Идентификаторы источника')).toBeVisible();
   await analytics.getByRole('button', {name: 'Открыть в расписании'}).click();
   await expect(page.locator('.mobile-published-schedule__block.is-report-source')).toContainText(item.activity);
