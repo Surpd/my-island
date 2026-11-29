@@ -296,7 +296,7 @@ for (const role of ['student', 'teacher'] as const) {
       role === 'student' ? 'по желанию' : 'Консультация',
     );
     if (role === 'student')
-      await expect(list.locator('.student-schedule-conflict')).toHaveCount(2);
+      await expect(list.getByText('Пересечение обязательных занятий', { exact: true })).toHaveCount(2);
     await mkdir('artifacts/special-sessions', { recursive: true });
     await page.screenshot({
       path: `artifacts/special-sessions/campus-${role}.png`,
