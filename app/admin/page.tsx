@@ -7,6 +7,7 @@ import { useEffect, useRef, useState, type ReactNode, type SyntheticEvent } from
 import dynamic from 'next/dynamic';
 import {
   AlertTriangle,
+  BarChart3,
   BookOpen,
   CalendarDays,
   ChevronRight,
@@ -27,17 +28,20 @@ import { AccessAdmin } from '@/components/access-admin';
 import { SchoolDirectoryAdmin } from '@/components/school-directory-admin';
 import { TeacherDirectoryAdmin } from '@/components/teacher-directory-admin';
 import { AdminJournals } from '@/components/admin-journals';
+import { AdminToday, OperationalRecord } from '@/components/admin-today';
 import { GoogleConnectionCard } from '@/components/google-connection-card';
 import { MiniappPreview } from '@/components/miniapp-preview';
 import { MobilePublishedSchedule } from '@/components/mobile-published-schedule';
 import { CampusRoleSwitch, useTelegramBack, type CampusRole } from '@/components/campus-controls';
 import { useTelegramLayout } from '../telegram-layout';
 import '../admin-integration.css';
+import '../admin-today.css';
 
 const ScheduleConstructor = dynamic(
   () => import('@/components/schedule-constructor').then((module) => module.ScheduleConstructor),
   { ssr: false },
 );
+const AdminAnalytics = dynamic(() => import('@/components/admin-analytics').then(module => module.AdminAnalytics));
 
 type RecordValue = Record<string, any>;
 type Session = { id: string | number; role: string; roles?: string[]; identity_id?: string | number | null };
@@ -58,6 +62,7 @@ const nav = [
   { href: '/admin/schedule/constructor', label: 'Расписание', icon: CalendarDays },
   { href: '/admin/people', label: 'Ученики и группы', icon: GraduationCap },
   { href: '/admin/journals', label: 'Журналы и оценки', icon: BookOpen },
+  { href: '/admin/analytics', label: 'Аналитика', icon: BarChart3 },
   { href: '/admin/teachers', label: 'Преподаватели', icon: UserRoundCog },
   { href: '/admin/preview', label: 'Предпросмотр', icon: Search },
   { href: '/admin/settings/access', label: 'Пользователи и доступ', icon: ShieldCheck },
@@ -65,6 +70,7 @@ const nav = [
 ];
 function navigationSection(path: string) {
   if (path.startsWith('/admin/schedule/')) return '/admin/schedule/constructor';
+  if (path.startsWith('/admin/operations/')) return '/admin';
   if (path === '/admin/system') return '/admin/settings';
   return nav.find(item => path === item.href || (item.href !== '/admin' && path.startsWith(item.href + '/')))?.href;
 }
@@ -96,7 +102,9 @@ function routeFromLocation() {
 function routeQuery() {
   if (typeof window === 'undefined') return new URLSearchParams();
   const hashRoute = window.location.hash.replace(/^#/, '');
-  const query = hashRoute.includes('?') ? hashRoute.slice(hashRoute.indexOf('?') + 1) : window.location.search.slice(1);
+  const query = hashRoute.startsWith('/admin')
+    ? (hashRoute.includes('?') ? hashRoute.slice(hashRoute.indexOf('?') + 1) : '')
+    : window.location.search.slice(1);
   return new URLSearchParams(query);
 }
 
@@ -129,8 +137,10 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   try {
     response = await fetch(`${API_BASE}${path}`, { ...init, headers, credentials: 'include' });
   } catch (cause) {
+    if (init?.signal?.aborted) throw cause;
     if (attempt === 0 && method === 'GET' && (typeof navigator === 'undefined' || navigator.onLine)) {
       await new Promise((resolve) => setTimeout(resolve, 350));
+      if (init?.signal?.aborted) throw cause;
       continue;
     }
     const networkState = typeof navigator !== 'undefined' && !navigator.onLine
@@ -313,9 +323,13 @@ function Loading() {
 }
 
 function useRoute() {
-  const [path, setPath] = useState('/admin');
+  const [route, setRoute] = useState({ path: '/admin', search: '' });
   useEffect(() => {
-    const update = () => setPath(routeFromLocation());
+    const update = () => {
+      const path = routeFromLocation();
+      const search = routeQuery().toString();
+      setRoute(previous => previous.path === path && previous.search === search ? previous : { path, search });
+    };
     update();
     window.addEventListener('popstate', update);
     window.addEventListener('hashchange', update);
@@ -331,7 +345,7 @@ function useRoute() {
     window.dispatchEvent(new PopStateEvent('popstate'));
     window.scrollTo({ top: 0, behavior: 'instant' });
   };
-  return { path, navigate };
+  return { ...route, navigate };
 }
 
 function Login({ onLoggedIn, notice }: { onLoggedIn: (session: Session) => void; notice?: string }) {
@@ -362,7 +376,7 @@ function Sidebar({ path, navigate, onLogout, diagnostic = false }: { path: strin
   const compactRoute = path === '/admin/schedule/constructor' || path === '/admin/journals';
   const collapsed = compactRoute && !pinned && !hovered;
   const selected = navigationSection(path);
-  const sections = diagnostic ? nav.filter(item => item.href !== '/admin/settings/access') : nav;
+  const sections = diagnostic ? nav.filter(item => item.href !== '/admin/settings/access' && item.href !== '/admin/analytics') : nav;
   const mobileNavigate = (href: string) => {
     const previousURL = window.location.href;
     navigate(href);
@@ -377,9 +391,9 @@ function Sidebar({ path, navigate, onLogout, diagnostic = false }: { path: strin
   </aside>;
 }
 
-function Header({ path, children }: { path: string; children?: ReactNode }) {
+function Header({ path, children, diagnostic }: { path: string; children?: ReactNode; diagnostic?: boolean }) {
   const section = navigationSection(path);
-  const title = path === '/admin' ? 'Рабочий стол завуча' : nav.find(item => item.href === section)?.label || 'Панель администратора';
+  const title = diagnostic && path === '/admin' ? 'Рабочий стол завуча' : nav.find(item => item.href === section)?.label || 'Панель администратора';
   return <header className="admin-console-header">
     <div><h1>{title}</h1></div>
     {children}
@@ -482,8 +496,11 @@ function ResponsiveSchedule({ request = api, diagnostic = false }: { request?: A
   );
 }
 
-function AppContent({ path, navigate, diagnostic = false }: { path: string; navigate: (href: string) => void; diagnostic?: boolean }) {
+function AppContent({ path, search, navigate, session, diagnostic = false }: {
+  path: string; search: string; navigate: (href: string) => void; session: Session | null; diagnostic?: boolean;
+}) {
   const request = diagnostic ? diagnosticApi : api;
+  const query = new URLSearchParams(search);
   if (isLocalBuild && !diagnostic && localDevAuth() && path === '/admin/architecture-check'
       && runtimeEnv.VITE_ARCHITECTURE_CHECK === 'true') {
     return <ArchitectureCheck request={api} />;
@@ -493,22 +510,32 @@ function AppContent({ path, navigate, diagnostic = false }: { path: string; navi
   if (diagnostic && path === '/admin/schedule/published') return <ResponsiveSchedule request={request} diagnostic />;
 
   if (path === '/admin/preview') return <MiniappPreview key={`${routeQuery().get('identity_id') || ''}:${routeQuery().get('kind') || ''}`} api={request} sourceLabel={dataSourceLabel} initialIdentity={diagnostic ? '' : routeQuery().get('identity_id') || ''} initialKind={routeQuery().get('kind') || 'student'} initialDay={routeQuery().get('day') || ''} localAdmin={!diagnostic && Boolean(localDevAuth())} />;
-  if (path === '/admin/teachers') return <TeacherDirectoryAdmin live={!diagnostic} connectionLabel={dataSourceLabel} api={directoryRequest} schoolMode={directorySchoolMode} navigate={navigate} />;
+  if (path === '/admin/teachers') return <TeacherDirectoryAdmin live={!diagnostic} connectionLabel={dataSourceLabel} api={directoryRequest} analyticsApi={request} schoolMode={directorySchoolMode} navigate={navigate} />;
   if (path === '/admin/people' || path === '/admin/people/groups') return <SchoolDirectoryAdmin live={!diagnostic} connectionLabel={dataSourceLabel} api={directoryRequest} section="groups" initialView={routeQuery().get('kind') === 'student' ? 'students' : 'board'} navigate={navigate} schoolMode={directorySchoolMode} initialGroupId={routeQuery().get('group_id') || undefined} />;
-  if (path === '/admin/schedule/published') return <MobilePublishedSchedule api={request} initialWeekStart={routeQuery().get('week_start') || undefined} />;
+  if (path === '/admin/schedule/published') return <MobilePublishedSchedule key={search} api={request}
+    initialWeekStart={query.get('week_start') || undefined} initialDay={query.get('day') || undefined}
+    initialBlock={query.get('block') || undefined} initialEdition={query.get('edition') || undefined}
+    returnTo={query.get('return_to') || undefined} navigate={navigate} />;
   if (path === '/admin/schedule/constructor') return <ResponsiveSchedule request={request} diagnostic={diagnostic} />;
   if (path === '/admin/schedule') return <ResponsiveSchedule request={request} diagnostic={diagnostic} />;
-  if (path === '/admin/journals') return <AdminJournals api={request} apiOrigin={API_BASE} readOnly={diagnostic} />;
+  if (path === '/admin/journals') return <AdminJournals api={request} apiOrigin={API_BASE} readOnly={diagnostic}
+    sourceId={diagnostic ? undefined : query.get('source_id') || undefined} group={query.get('group_marker') || undefined}
+    assessmentId={query.get('assessment_id') || undefined} rowId={query.get('row_id') || undefined}
+    returnTo={query.get('return_to') || undefined} navigate={navigate} />;
+  if (!diagnostic && path === '/admin/analytics') return <AdminAnalytics request={request} navigate={navigate} search={search} />;
+  if (!diagnostic && path === '/admin/operations/day') return <OperationalRecord api={request} navigate={navigate} search={search} />;
   if (path === '/admin/settings/access' && !diagnostic) return <AccessAdmin api={request} initialIdentityId={routeQuery().get('identity_id') || undefined} />;
   if (path === '/admin/settings') return <System request={request} navigate={navigate} diagnostic={diagnostic} />;
   if (path === '/admin/system') return <System request={request} navigate={navigate} diagnostic={diagnostic} />;
-  return <Overview navigate={navigate} request={request} />;
+  if (diagnostic) return <Overview navigate={navigate} request={request} />;
+  return <AdminToday api={request} navigate={navigate} search={search}
+    isTeacher={Boolean(session?.roles?.includes('teacher'))} identityId={session?.identity_id != null ? String(session.identity_id) : null} />;
 }
 
 export default function AdminPage({ embeddedSession, onRoleChange }: { embeddedSession?: Session; onRoleChange?: (role: CampusRole) => void } = {}) {
   useTelegramLayout();
   const [loginNotice,setLoginNotice] = useState('');
-  const { path, navigate } = useRoute();
+  const { path, search, navigate } = useRoute();
   const [session, setSession] = useState<Session | null>(embeddedSession || null);
   const [checking, setChecking] = useState(true);
   const [diagnostic, setDiagnostic] = useState(false);
@@ -547,7 +574,9 @@ export default function AdminPage({ embeddedSession, onRoleChange }: { embeddedS
     };
     void check(); return () => { active = false; };
   }, [embeddedSession]);
-  useTelegramBack(path !== '/admin', () => navigate('/admin'));
+  const appReturn = new URLSearchParams(search).get('return_to');
+  const onAdminReturn = appReturn && /^\/admin(?:\/(?:analytics|journals))?(?:\?|$)/.test(appReturn) ? appReturn : '/admin';
+  useTelegramBack(path !== '/admin' || new URLSearchParams(search).get('workspace') === 'edit', () => navigate(onAdminReturn));
   const switchRole = (role: CampusRole) => {
     if (!session?.roles?.includes(role)) return;
     if (onRoleChange) { onRoleChange(role); return; }
@@ -575,10 +604,11 @@ export default function AdminPage({ embeddedSession, onRoleChange }: { embeddedS
     <a className="admin-skip-link" href="#admin-content" onClick={event => { event.preventDefault(); document.getElementById('admin-content')?.focus(); }}>Перейти к содержимому</a>
     <Sidebar path={path} navigate={navigate} diagnostic={diagnostic} onLogout={() => void logout()} />
     <main id="admin-content" tabIndex={-1} className="admin-console-main">
-      {schedule ? <div className="admin-role-toolbar">{roleSwitch}</div> : <Header path={path}>{roleSwitch}</Header>}
+      {schedule ? <div className="admin-role-toolbar">{roleSwitch}</div> : <Header path={path} diagnostic={diagnostic}>{roleSwitch}</Header>}
       {diagnostic && <p role="status" className="admin-panel">Диагностика Codex · только чтение. Личные данные и внешние ссылки скрыты. Пустой список может означать ограничение доступа.</p>}
       {diagnosticLogoutError && <p role="alert">Сервер не подтвердил выход. Повторите выход; сессия также истечёт автоматически.</p>}
-      <AppContent path={path} navigate={navigate} diagnostic={diagnostic} />
+      <AppContent key={diagnostic ? 'diagnostic' : `${embeddedSession?.id ?? session?.id}:${embeddedSession?.identity_id ?? session?.identity_id}`}
+        path={path} search={search} navigate={navigate} session={embeddedSession || session} diagnostic={diagnostic} />
     </main>
   </div>;
 }

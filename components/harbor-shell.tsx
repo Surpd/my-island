@@ -1,0 +1,255 @@
+'use client';
+
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { ArrowLeft, ArrowUpRight, ChevronRight, List, Maximize2, Minimize2, X } from 'lucide-react';
+import { HarborMap, type HarborBuilding, type HarborLocation, type HarborTheme, type HarborWorld } from './harbor-map';
+import { worlds } from './harbor-worlds';
+import './harbor-fonts.css';
+import './harbor.css';
+
+type Lighting = 'auto' | HarborTheme;
+type Preferences = { lighting: Lighting; reduceMotion: boolean; largeText: boolean };
+type LightingState = { theme: HarborTheme; pending: boolean; failed: boolean };
+const defaultPreferences: Preferences = { lighting: 'auto', reduceMotion: false, largeText: false };
+
+function readPreferences(key: string): Preferences {
+  try {
+    const saved: Partial<Preferences> = JSON.parse(window.localStorage.getItem(key) || '{}');
+    return {
+      lighting: saved.lighting === 'day' || saved.lighting === 'night' ? saved.lighting : 'auto',
+      reduceMotion: saved.reduceMotion === true,
+      largeText: saved.largeText === true,
+    };
+  } catch {
+    return defaultPreferences;
+  }
+}
+
+function requestedLight(lighting: Lighting) {
+  if (lighting !== 'auto') return lighting;
+  const hour = new Date().getHours();
+  return hour >= 20 || hour < 7 ? 'night' : 'day';
+}
+
+function useHarborViewport() {
+  const [viewport, setViewport] = useState<number | null>(null);
+  useEffect(() => {
+    const update = () => setViewport(window.visualViewport?.height || window.innerHeight);
+    update();
+    window.addEventListener('resize', update);
+    window.visualViewport?.addEventListener('resize', update);
+    return () => {
+      window.removeEventListener('resize', update);
+      window.visualViewport?.removeEventListener('resize', update);
+    };
+  }, []);
+  return viewport;
+}
+
+export type HarborLesson = { label: string; name: string; time?: string; place?: string; context?: string; detailKey?: string; date?: string };
+export function HarborSettings({
+  preferences, change, lighting, systemReduce,
+}: {
+  preferences: Preferences;
+  change: (next: Preferences) => void;
+  lighting: LightingState;
+  systemReduce: boolean;
+}) {
+  return <div className="harbor-settings">
+    <fieldset>
+      <legend>Освещение</legend>
+      {([{ value: 'day', title: 'День' }, { value: 'night', title: 'Ночь' }, { value: 'auto', title: 'Автоматически' }] as const).map(({ value, title }) => <label key={value}>
+        <input type="radio" name="harbor-lighting" value={value} checked={preferences.lighting === value} onChange={() => change({ ...preferences, lighting: value })} />
+        <span>{title}{value === 'auto' ? <small>Ночь с 20:00 до 07:00 по времени телефона</small> : null}</span>
+      </label>)}
+      {lighting.pending && lighting.theme !== requestedLight(preferences.lighting) ? <output>Загружаем освещение…</output> : null}
+      {lighting.failed ? <output>Карта для выбранного освещения временно недоступна.</output> : null}
+    </fieldset>
+    <fieldset>
+      <legend>Читаемость</legend>
+      <label><input type="checkbox" checked={preferences.reduceMotion || systemReduce} disabled={systemReduce} onChange={event => change({ ...preferences, reduceMotion: event.target.checked })} /><span>Уменьшить движение{systemReduce ? <small>Включено в настройках устройства</small> : null}</span></label>
+      <label><input type="checkbox" checked={preferences.largeText} onChange={event => change({ ...preferences, largeText: event.target.checked })} /><span>Крупный текст</span></label>
+    </fieldset>
+  </div>;
+}
+
+export function HarborShell({
+  world, identityKey, locations, active, title, level, roomKey, settings, directory, activeDay, lead, following,
+  nextLesson, roleControl, children, peek, onDirectory, onBack, onClose, onToggle, onRetry, bookNotice,
+}: {
+  world: HarborWorld | null;
+  identityKey: string;
+  locations: HarborLocation[];
+  active: HarborBuilding | null;
+  title: string;
+  level: 'closed' | 'peek' | 'expanded' | 'detail';
+  roomKey: string;
+  settings: boolean;
+  directory: boolean;
+  activeDay: string;
+  lead: HarborLesson;
+  following: HarborLesson[];
+  nextLesson: (lesson: HarborLesson) => void;
+  roleControl?: ReactNode;
+  children?: ReactNode;
+  peek?: ReactNode;
+  onDirectory: () => void;
+  onBack: () => void;
+  onClose: () => void;
+  onToggle: () => void;
+  onRetry?: () => void;
+  bookNotice?: ReactNode;
+}) {
+  const key = 'my-island:harbor:preferences:' + identityKey;
+  const [preferences, setPreferences] = useState(() => readPreferences(key));
+  const [systemReduce, setSystemReduce] = useState(false);
+  const [clock, setClock] = useState(() => requestedLight(preferences.lighting));
+  const [lighting, setLighting] = useState<LightingState>({ theme: 'day', pending: true, failed: false });
+  const [arrived, setArrived] = useState<HarborBuilding | null>(null);
+  const [frozenTheme, setFrozenTheme] = useState<HarborTheme>('day');
+  const area = useRef<HTMLDivElement>(null);
+  const sheet = useRef<HTMLDialogElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const trigger = useRef<HTMLElement | null>(null);
+  const scrollByRoute = useRef(new Map<string, number>());
+  const dragY = useRef<number | null>(null);
+  const suppressClick = useRef(false);
+  const wasPresentedInPreview = useRef(false);
+  const viewport = useHarborViewport();
+  const reduceMotion = systemReduce || preferences.reduceMotion;
+  const inTravel = Boolean(world && active && active !== arrived && !reduceMotion);
+  const shown = level !== 'closed' && !inTravel;
+  const expanded = level !== 'peek';
+
+  useEffect(() => {
+    const media = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const sync = () => setSystemReduce(media.matches);
+    sync();
+    media.addEventListener('change', sync);
+    return () => media.removeEventListener('change', sync);
+  }, []);
+
+  useEffect(() => {
+    const sync = () => setClock(requestedLight(preferences.lighting));
+    sync();
+    const timer = window.setInterval(sync, 15000);
+    document.addEventListener('visibilitychange', sync);
+    window.addEventListener('focus', sync);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', sync);
+      window.removeEventListener('focus', sync);
+    };
+  }, [preferences.lighting]);
+
+  const changePreferences = (next: Preferences) => {
+    setPreferences(next);
+    try { window.localStorage.setItem(key, JSON.stringify(next)); } catch { /* Settings still work for this visit. */ }
+  };
+
+  const commitLighting = useCallback((next: LightingState) => {
+    setLighting(previous => previous.theme === next.theme && previous.pending === next.pending && previous.failed === next.failed ? previous : next);
+  }, []);
+
+  useLayoutEffect(() => {
+    const timer = window.setTimeout(() => setArrived(active), active && !reduceMotion ? 320 : 0);
+    return () => window.clearTimeout(timer);
+  }, [active, reduceMotion]);
+
+  useLayoutEffect(() => {
+    const dialog = sheet.current;
+    if (!dialog) return;
+    if (shown && !dialog.open) {
+      if (!trigger.current && document.activeElement instanceof HTMLElement) trigger.current = document.activeElement;
+      dialog.showModal();
+    } else if (!shown && dialog.open) {
+      dialog.close();
+    }
+    if (level === 'closed' && trigger.current) {
+      trigger.current.focus({ preventScroll: true });
+      trigger.current = null;
+    }
+  }, [shown, level]);
+
+  useEffect(() => {
+    if (window.parent === window || !new URLSearchParams(window.location.search).has('embeddedPreview')) return;
+    if (!shown && !wasPresentedInPreview.current) return;
+    const panel = shown && !expanded ? 'peek' : shown ? 'expanded' : 'closed';
+    wasPresentedInPreview.current = shown;
+    window.parent.postMessage({ type: 'my-island:preview-panel', panel }, window.location.origin);
+  }, [shown, expanded]);
+
+  useLayoutEffect(() => {
+    if (!shown) return;
+    if (area.current) area.current.scrollTop = scrollByRoute.current.get(roomKey) || 0;
+    heading.current?.focus({ preventScroll: true });
+  }, [shown, roomKey]);
+
+  function openLocation(location: HarborLocation) {
+    if (!trigger.current && document.activeElement instanceof HTMLElement) trigger.current = document.activeElement;
+    setFrozenTheme(lighting.theme);
+    location.open();
+  }
+
+  const areaStyle = { '--harbor-browser-height': viewport ? viewport + 'px' : undefined } as CSSProperties;
+  const publishedTheme = world ? lighting.theme : clock;
+  const detailBody = <span className="harbor-lesson-meta">{lead.time ? <time>{lead.time}</time> : null}{lead.place ? <span>{lead.place}</span> : null}</span>;
+  return <div className="harbor" style={areaStyle} data-world={world || 'unmapped'} data-theme={publishedTheme} data-motion={reduceMotion ? 'reduce' : 'full'} data-text={preferences.largeText ? 'large' : undefined}>
+    <main className="harbor-layout">
+      <section className="harbor-map" aria-label="Интерактивный остров">
+        {world ? <HarborMap world={world} theme={inTravel ? frozenTheme : clock} motionReduced={reduceMotion} active={directory || settings ? null : active} locked={inTravel} locations={locations.map(location => ({ ...location, open: () => openLocation(location) }))} onLighting={commitLighting} onCancel={onClose} /> :
+          <div className="harbor-unmapped"><h1>Школьный класс не указан</h1><p>Карта появится, когда школа подтвердит класс. Ваш профиль и доступные разделы уже можно открыть.</p></div>}
+      </section>
+      <aside className="harbor-daybook" aria-label="Учебный день">
+        <div className="harbor-daybook-head"><h1>{activeDay}</h1><button type="button" onClick={onDirectory}><List size={17} aria-hidden="true" /> Все места</button></div>
+        {roleControl ? <div className="harbor-role">{roleControl}</div> : null}
+        <button type="button" className="harbor-lead" onClick={() => { setFrozenTheme(lighting.theme); nextLesson(lead); }}>
+          <span className="harbor-lesson-label">{lead.label}</span>
+          <strong>{lead.name}</strong>
+          {detailBody}
+          {lead.context ? <small className="harbor-lesson-context">{lead.context}</small> : null}
+          <ArrowUpRight className="harbor-lesson-arrow" size={24} aria-hidden="true" />
+        </button>
+        {bookNotice}
+        {onRetry ? <button type="button" className="harbor-retry" onClick={onRetry}>Повторить загрузку</button> : null}
+        {following.length ? <section className="harbor-following" aria-label="Дальше по расписанию"><h2>Дальше по расписанию</h2><ol>
+          {following.map((lesson, index) => <li key={lesson.detailKey || index}><button type="button" onClick={() => { setFrozenTheme(lighting.theme); nextLesson(lesson); }}><time>{lesson.time}</time><strong>{lesson.name}</strong><small>{lesson.place}</small></button></li>)}
+        </ol></section> : null}
+      </aside>
+    </main>
+    <dialog ref={sheet} className={'harbor-room context-sheet' + (expanded ? ' is-full' : ' is-partial') + (active === 'results' ? ' student-journal-sheet' : '')} aria-labelledby="harbor-room-title" data-expanded={expanded || undefined}
+      onCancel={event => { event.preventDefault(); onBack(); }}>
+      <header className="harbor-room-head">
+        <button type="button" aria-label="Назад" onClick={onBack}><ArrowLeft size={20} /></button>
+        <h2 ref={heading} tabIndex={-1} id="harbor-room-title">{title}</h2>
+        {!settings && !directory && level !== 'detail' ? <button type="button" className="sheet-grabber" aria-controls="harbor-room-content" aria-expanded={expanded} aria-label={expanded ? 'Свернуть раздел' : 'Развернуть раздел'}
+          onPointerDown={event => { dragY.current = event.clientY; suppressClick.current = false; event.currentTarget.setPointerCapture(event.pointerId); }}
+          onPointerUp={event => {
+            const dy = dragY.current === null ? 0 : event.clientY - dragY.current;
+            if (Math.abs(dy) > 28) {
+              suppressClick.current = true;
+              if (expanded ? dy > 0 : dy < 0) onToggle();
+            }
+          }}
+          onClick={event => { if (!suppressClick.current || event.detail === 0) onToggle(); suppressClick.current = false; }}>
+          {expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+          <span aria-hidden="true">{expanded ? 'Свернуть' : 'Развернуть'}</span>
+        </button> : null}
+        <button type="button" aria-label="Вернуться на остров" onClick={onClose}><X size={20} /></button>
+      </header>
+      <div ref={area} className="harbor-room-content" id="harbor-room-content" onScroll={event => scrollByRoute.current.set(roomKey, event.currentTarget.scrollTop)}>
+        {directory ? <div className="harbor-directory">
+          {locations.map(location => {
+            const sites = world ? worlds[world].sites as Partial<Record<HarborBuilding, string>> : {};
+            return <button key={location.id} type="button" onClick={() => openLocation(location)}><location.icon size={19} aria-hidden="true" /><span><strong>{location.title}</strong>{sites[location.id] ? <small>{sites[location.id]}</small> : null}</span><ChevronRight size={16} aria-hidden="true" /></button>;
+          })}
+        </div> : null}
+        {settings ? <HarborSettings preferences={preferences} change={changePreferences} lighting={lighting} systemReduce={systemReduce} /> : null}
+        {shown && !directory && !settings ? <section aria-label={title}>
+          {!expanded ? <div className="harbor-peek">{peek}</div> : null}
+          <div className="sheet-full" hidden={!expanded}>{children}</div>
+        </section> : null}
+      </div>
+    </dialog>
+  </div>;
+}

@@ -62,6 +62,29 @@ function scoreText(value: GradeResult): string {
   return status || '—';
 }
 
+function JournalSourceRecord({detail, assessmentId, rowId}: {detail: JournalDetail; assessmentId?: string; rowId?: string}) {
+  const work = detail.assessments.find(item => String(item.id) === assessmentId);
+  const row = detail.students.find(item => String(item.id) === rowId);
+  if (!assessmentId && !rowId) return null;
+  if (!work && !row) return <p className="admin-help-text">Исходная запись из отчёта не найдена в текущем снимке.</p>;
+  return <section className="admin-panel journal-work-list journal-source-record" aria-label="Исходная запись из отчёта">
+    {work && <><h3>{work.title}</h3>
+      <p>{[assessmentDateText(work.assessed_on), journalCategoryLabel(work.category), work.max_score != null ? `Максимум ${work.max_score}` : null].filter(Boolean).join(' · ')}</p>
+      <ul>{detail.students.filter(student => work.group_marker === 'all' || student.group_marker === work.group_marker).map(student => {
+        const value = student.results[String(work.id)];
+        const status = value?.numeric_score != null && value.status != null && String(value.status).toLowerCase() !== 'graded'
+          ? scoreText({numeric_score: null, status: value.status}) : null;
+        return <li key={student.id}><span>{student.display_name}{student.entry_kind === 'team' ? ' · команда' : ''}</span>
+          <strong>{value ? scoreText(value) : 'Пусто'}{status ? ` · ${status}` : ''}</strong></li>;
+      })}</ul></>}
+    {row && <><h3>{row.display_name}{row.entry_kind === 'team' ? ' · команда' : ''}</h3>
+      <p>{row.group_marker === 'all' ? `${detail.source.grade} класс` : detail.group_labels?.[row.group_marker] || `Группа ${row.group_marker}`}</p>
+      <ul>{row.summaries.filter(item => item.summary_type === 'assessment_debt' && item.label.trim().toLocaleLowerCase('ru') === 'долги по работам')
+        .map(item => <li key={item.label}><span>{item.label}</span><strong>{item.text_value ?? (item.numeric_value != null ? String(item.numeric_value) : 'Пусто')}</strong></li>)}</ul>
+    </>}
+  </section>;
+}
+
 function JournalWorkList({ detail }: { detail: JournalDetail }) {
   const [limit, setLimit] = useState(8);
   const works = [...detail.assessments].sort((a, b) => (b.assessed_on || '').localeCompare(a.assessed_on || ''));
@@ -157,7 +180,10 @@ function candidateGrade(candidate?: Candidate | null): number | null {
   return match ? Number(match[0]) : null;
 }
 
-export function AdminJournals({ api, apiOrigin, readOnly = false }: { api: ApiRequest; apiOrigin: string; readOnly?: boolean }) {
+export function AdminJournals({ api, apiOrigin, readOnly = false, sourceId, group, assessmentId, rowId, returnTo, navigate }: {
+  api: ApiRequest; apiOrigin: string; readOnly?: boolean; sourceId?: string; group?: string; assessmentId?: string;
+  rowId?: string; returnTo?: string; navigate?: (href: string) => void;
+}) {
   const technicalPanelRef = useRef<HTMLElement | null>(null);
   const technicalTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [technicalStudent, setTechnicalStudent] = useState<JournalStudent | null>(null);
@@ -214,6 +240,7 @@ export function AdminJournals({ api, apiOrigin, readOnly = false }: { api: ApiRe
   const [createStudent, setCreateStudent] = useState({ surname: '', given_name: '', comment: '' });
   const [createPreview, setCreatePreview] = useState<MatchingBatchPreview | null>(null);
   const [sourceModes, setSourceModes] = useState<Record<string, 'auto' | 'manual' | 'excluded'>>({});
+  const detailRequest = useRef(0);
 
   const loadSources = useCallback(async () => {
     try {
@@ -230,7 +257,9 @@ export function AdminJournals({ api, apiOrigin, readOnly = false }: { api: ApiRe
     }
   }, [api]);
 
-  const loadDetail = useCallback(async (id: string | number, marker = '', requestedTerm?: number) => {
+  const loadDetail = useCallback(async (id: string | number, marker = '', requestedTerm?: number, signal?: AbortSignal, exact = false) => {
+    const sequence = ++detailRequest.current;
+    const stale = () => signal?.aborted || sequence !== detailRequest.current;
     setDetail(null);
     setTechnicalStudent(null);
     setSyncHistory([]);
@@ -238,21 +267,32 @@ export function AdminJournals({ api, apiOrigin, readOnly = false }: { api: ApiRe
     setGroupMarker(marker);
     try {
       const query = marker ? `?group_marker=${encodeURIComponent(marker)}` : '';
-      let result = await api<JournalDetail>(`/api/admin/journals/${id}/detail${query}`);
-      if (!marker && !isModernJournalDetail(result) && result.groups.some((item) => ['A', 'B', 'C'].includes(item))) {
+      let result = await api<JournalDetail>(`/api/admin/journals/${encodeURIComponent(String(id))}/detail${query}`, {signal});
+      if (stale()) return;
+      if (!exact && !marker && !isModernJournalDetail(result) && result.groups.some((item) => ['A', 'B', 'C'].includes(item))) {
         marker = result.groups.find(item => ['A', 'B', 'C'].includes(item))!;
         setGroupMarker(marker);
-        result = await api<JournalDetail>(`/api/admin/journals/${id}/detail?group_marker=${encodeURIComponent(marker)}`);
+        result = await api<JournalDetail>(`/api/admin/journals/${encodeURIComponent(String(id))}/detail?group_marker=${encodeURIComponent(marker)}`, {signal});
       }
+      if (stale()) return;
       setDetail(result);
       setSelectedGrade(result.source.grade);
       setSelectedTerm(requestedTerm ?? result.source.term_number ?? null);
-      const history = await api<{ items: JournalSyncRun[] }>(`/api/admin/journals/${id}/sync-history`);
-      setSyncHistory(history.items || []);
+      const history = await api<{ items: JournalSyncRun[] }>(`/api/admin/journals/${encodeURIComponent(String(id))}/sync-history`, {signal});
+      if (!stale()) setSyncHistory(history.items || []);
     } catch (error) {
-      setActionError(errorText(error));
+      if (!stale()) setActionError(errorText(error));
     }
   }, [api]);
+
+  useEffect(() => {
+    if (!sourceId) return;
+    const controller = new AbortController();
+    void Promise.resolve().then(() => {
+      if (!controller.signal.aborted) return loadDetail(sourceId, group || '', undefined, controller.signal, Boolean(assessmentId || rowId));
+    });
+    return () => controller.abort();
+  }, [sourceId, group, assessmentId, rowId, loadDetail]);
 
   useEffect(() => {
     if (batchRuns) return;
@@ -317,7 +357,7 @@ export function AdminJournals({ api, apiOrigin, readOnly = false }: { api: ApiRe
         setSources(result.items || []);
         setKnownSources(result.known_sources || []);
         const firstConnectedGrade = result.known_sources?.find((source) => source.connected)?.grade ?? result.items?.[0]?.grade;
-        if (firstConnectedGrade) {
+        if (firstConnectedGrade && !sourceId) {
           setSelectedGrade(firstConnectedGrade);
           setCatalogPeriod(activeJournalPeriod((result.items || []).filter(item => item.grade === firstConnectedGrade), firstConnectedGrade));
         }
@@ -326,7 +366,7 @@ export function AdminJournals({ api, apiOrigin, readOnly = false }: { api: ApiRe
       .catch((error: unknown) => { if (active) setLoadError(errorText(error)); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [api]);
+  }, [api, sourceId]);
 
   useEffect(() => {
     let active = true;
@@ -725,6 +765,8 @@ export function AdminJournals({ api, apiOrigin, readOnly = false }: { api: ApiRe
   if (loading) return <div className="admin-loading"><LoaderCircle size={17} className="admin-spin" /> Загружаем журналы…</div>;
 
   return <div className="admin-stack journal-workspace">
+    {navigate && returnTo && /^\/admin\/analytics(?:\?|$)/.test(returnTo) &&
+      <button type="button" className="admin-back" onClick={() => navigate(returnTo)}><ArrowLeft size={15} /> К аналитике</button>}
 
     {actionError ? <div className="admin-error" role="alert"><AlertTriangle size={17} /><div><strong>Синхронизация журнала</strong><p>{actionError}</p></div><button className="admin-link" onClick={() => setActionError('')}>Закрыть</button></div> : null}
     {loadError ? <div className="admin-error" role="alert"><AlertTriangle size={17} /><div><strong>Не удалось загрузить список</strong><p>{loadError}</p></div><button className="admin-button admin-button--quiet" onClick={() => { setLoading(true); setLoadError(''); void loadSources(); }}>Повторить</button></div> : null}
@@ -940,6 +982,7 @@ export function AdminJournals({ api, apiOrigin, readOnly = false }: { api: ApiRe
       {!readOnly && periodSources.filter((source) => source.period_status === 'unassigned' || source.term_number === null).map((source) => <div className="journal-source-error" key={source.id}><AlertTriangle size={14} /><span>Вкладка «{source.sheet_title}» ожидает привязки к учебному периоду.</span>{detailPeriods.map((term) => <button className="admin-link" key={term} disabled={Boolean(busy)} onClick={async () => { setBusy('period'); try { await api(`/api/admin/journals/${source.id}/period`, { method: 'PUT', body: JSON.stringify({ term_number: term, make_current: false }) }); await loadSources(); await loadDetail(source.id); } catch (error) { setActionError(errorText(error)); } finally { setBusy(''); } }}>Привязать · {journalPeriodNameWithNumber(detail.source.grade, term)}</button>)}</div>)}
       {!readOnly && selectedPeriodSource && selectedTerm !== null && detailPeriods.includes(selectedTerm) && periodSources.find((source) => source.period_status === 'current')?.term_number !== selectedTerm ? <button className="admin-button admin-button--quiet" disabled={Boolean(busy)} onClick={async () => { setBusy('period'); try { await api('/api/admin/journals/current-term', { method: 'PUT', body: JSON.stringify({ spreadsheet_id: detail.source.spreadsheet_id, grade: detail.source.grade, academic_year: detail.source.academic_year || '2026/27', term_number: selectedTerm }) }); await loadSources(); } catch (error) { setActionError(errorText(error)); } finally { setBusy(''); } }}>Сделать выбранный период текущим</button> : null}
       {viewingEmptyTerm ? <section className="admin-panel"><div className="admin-empty">Журнал за {detail.source.grade >= 10 ? 'выбранное полугодие' : 'выбранный триместр'} ещё не создан.</div></section> : <>
+      {String(detail.source.id) === sourceId && <JournalSourceRecord detail={detail} assessmentId={assessmentId} rowId={rowId} />}
       {sourceMode(detail.source, sourceModes) !== 'excluded' && detail.source.last_error ? <div className="journal-source-error"><AlertTriangle size={14} /><span>{detail.source.last_error}{detail.source.last_error_details ? <details><summary>Технические подробности</summary><code>{detail.source.last_error_details}</code></details> : null}</span></div> : null}
       {detail.source.status === 'skipped' && detail.source.classification_reason ? <div className="admin-panel"><strong>Вспомогательная вкладка пропущена</strong><p>{detail.source.classification_reason}</p></div> : null}
       {detail.groups.some(marker => marker !== 'all') ? modernDetail

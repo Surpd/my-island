@@ -3,7 +3,7 @@ export type StudentJournalItem = {
   source: {
     source_id: string | number; spreadsheet_title: string; grade: number;
     subject: string; sheet_title: string; academic_year: string;
-    term_number?: number | null; period_status: string; last_synced_at?: string | null;
+    term_number?: number | null; period_status: string; last_synced_at?: string | null; status?: string | null; last_error_code?: string | null;
   };
   student: { journal_student_id: string | number; display_name: string; group_marker: string };
   assessments: Array<{
@@ -114,8 +114,9 @@ export function journalPeriodNameWithNumber(grade: number, number: number): stri
 }
 
 export function isDefaultJournalPeriod(item: StudentJournalItem): boolean {
-  if (item.source.grade >= 10) return item.source.academic_year === '2026/27' && item.source.period_status === 'current';
-  return item.source.academic_year === '2026/27' && item.source.term_number === 2 && item.source.period_status !== 'unassigned';
+  if (item.source.academic_year < '2026/27') return false;
+  if (item.source.academic_year !== '2026/27' || item.source.grade >= 10) return item.source.period_status === 'current';
+  return item.source.term_number === 2 && item.source.period_status !== 'unassigned';
 }
 
 export function studentPeriodStatus(item: StudentJournalItem): string {

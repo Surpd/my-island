@@ -1,0 +1,160 @@
+'use client';
+
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import type { LucideIcon } from 'lucide-react';
+import { buildingGeometry, worlds } from './harbor-worlds';
+import { placeHarborLabels } from './harbor-labels';
+
+export type HarborWorld = keyof typeof worlds;
+export type HarborBuilding = 'schedule' | 'work' | 'results' | 'news' | 'profile' | 'homeroom';
+export type HarborTheme = 'day' | 'night';
+export type HarborLocation = { id: HarborBuilding; title: string; icon: LucideIcon; open: () => void };
+type Layout = NonNullable<ReturnType<typeof placeHarborLabels>>;
+type Scene = { world: HarborWorld; theme: HarborTheme; requestSrc: string; src: string; width: number };
+const travelScale = 1.46;
+const standardWidth = 1254;
+const sharpWidth = 1800;
+
+export function harborWorldForClass(className: string | null | undefined): HarborWorld | null {
+  const grade = Number(className?.trim().match(/^(?:класс\s+)?(5|6|7|8|9|10|11)(?!\d)(?:$|[\s.-]|[a-zа-яё])/i)?.[1]);
+  if (grade >= 5 && grade <= 6) return 'junior';
+  if (grade >= 7 && grade <= 9) return 'middle';
+  if (grade === 10) return 'senior';
+  if (grade === 11) return 'graduate';
+  return null;
+}
+
+function imagePath(name: string, sharp: boolean) {
+  return '/harbor/' + (sharp ? 'hd-' : '') + name + '.webp';
+}
+
+async function decodeImage(src: string) {
+  const image = new Image();
+  image.src = src;
+  await image.decode();
+  return image.naturalWidth;
+}
+
+export function HarborMap({
+  world, theme, motionReduced, active, locked, onLighting, locations, onCancel,
+}: {
+  world: HarborWorld;
+  theme: HarborTheme;
+  motionReduced: boolean;
+  active: HarborBuilding | null;
+  locked: boolean;
+  onLighting: (lighting: { theme: HarborTheme; pending: boolean; failed: boolean }) => void;
+  locations: HarborLocation[];
+  onCancel: () => void;
+}) {
+  const stage = useRef<HTMLDivElement>(null);
+  const camera = useRef<HTMLDivElement>(null);
+  const labels = useRef<Partial<Record<HarborBuilding, HTMLButtonElement | null>>>({});
+  const [size, setSize] = useState(0);
+  const [layout, setLayout] = useState<Layout | null>(null);
+  const [scene, setScene] = useState<Scene | null>(null);
+  const [failure, setFailure] = useState('');
+  const criteria = worlds[world];
+  const geometry: Partial<Record<HarborBuilding, readonly [string, string]>> = buildingGeometry[world];
+  const points: Partial<Record<HarborBuilding, readonly [number, number]>> = criteria.points;
+  const sites: Partial<Record<HarborBuilding, string>> = criteria.sites;
+  const pixelRatio = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1;
+  const sourceName = criteria[theme];
+  const sharp = size * pixelRatio * (motionReduced ? 1 : travelScale) > standardWidth;
+  const requestSrc = size ? imagePath(sourceName, sharp) : '';
+  const current = scene?.world === world ? scene : null;
+  const pending = !requestSrc || (current?.requestSrc !== requestSrc && failure !== requestSrc);
+  const failed = Boolean(requestSrc && failure === requestSrc);
+  useLayoutEffect(() => {
+    onLighting({ theme: current?.theme || 'day', pending, failed });
+  }, [current?.theme, pending, failed, onLighting]);
+
+  useEffect(() => {
+    if (!requestSrc || current?.requestSrc === requestSrc) return;
+    let canceled = false;
+    const prepare = async () => {
+      const standard = imagePath(sourceName, false);
+      for (const src of new Set([requestSrc, standard])) {
+        const width = await decodeImage(src).catch(() => 0);
+        if (canceled) return;
+        if (!width) continue;
+        setFailure('');
+        setScene({ world, theme, src, requestSrc, width });
+        return;
+      }
+      setFailure(requestSrc);
+      if (current || theme === 'day') return;
+      const src = imagePath(criteria.day, false);
+      const width = await decodeImage(src).catch(() => 0);
+      if (!canceled && width) setScene({ world, theme: 'day', src, requestSrc: src, width });
+    };
+    void prepare();
+    return () => { canceled = true; };
+  }, [world, theme, current, criteria.day, requestSrc, sourceName]);
+
+  const locationIds = locations.map(item => item.id).join(' ');
+  useLayoutEffect(() => {
+    const map = camera.current;
+    const parent = stage.current;
+    if (!map || !parent) return;
+    const ids = locationIds.split(' ') as HarborBuilding[];
+    const measure = () => {
+      const side = map.offsetWidth;
+      setSize(side);
+      const placements = ids.flatMap(id => {
+        const chip = labels.current[id]?.firstElementChild as HTMLElement | undefined;
+        const point = points[id];
+        return chip && point ? [{ id, point, label: { width: chip.offsetWidth, height: chip.offsetHeight } }] : [];
+      });
+      setLayout(placeHarborLabels({ geometry, locations: placements, side, width: parent.clientWidth, height: parent.clientHeight }));
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(map);
+    observer.observe(parent);
+    for (const id of ids) {
+      const chip = labels.current[id]?.firstElementChild;
+      if (chip) observer.observe(chip);
+    }
+    measure();
+    return () => observer.disconnect();
+  }, [locationIds, geometry, points]);
+
+  const point = active ? points[active] : null;
+  const scale = point && !motionReduced ? Math.max(1, Math.min(travelScale, (current?.width || sharpWidth) / Math.max(1, size * pixelRatio))) : 1;
+  const offset = (source: number, target: number) => Math.max(100 - 100 * scale, Math.min(0, target - source * scale));
+  const cameraStyle = {
+    '--harbor-x': point ? offset(point[0], 50) + '%' : '0%',
+    '--harbor-y': point ? offset(point[1], 37) + '%' : '0%',
+    '--harbor-scale': scale,
+  } as CSSProperties;
+  return <div className="harbor-stage" ref={stage} data-lighting-pending={pending || undefined} data-lighting-error={failed || undefined}>
+    {!current ? <output className="harbor-map-status">{failed ? 'Карта недоступна. Разделы можно открыть через «Все места».' : 'Загружаем остров…'}</output> : null}
+    <div className="harbor-camera" ref={camera} style={cameraStyle}>
+      {/* The approved WebPs already have DPR-specific variants and are decoded before the theme changes. */}
+      {/* oxlint-disable-next-line next/no-img-element */}
+      {current ? <img className="harbor-image" src={current.src} width={current.width} height={current.width} alt="" decoding="async" draggable={false} data-scene-world={world} data-image-theme={current.theme} /> : null}
+      <div className="harbor-shimmer" aria-hidden="true" />
+      <div className="harbor-buildings" inert={locked || undefined}>
+        <svg className="harbor-hit-map" viewBox="0 0 100 100" aria-hidden="true">
+          {locations.map(({ id, open }) => <polygon key={id} points={geometry[id]?.[0]} className="harbor-hit" data-location={id}
+            onClick={() => { labels.current[id]?.focus({ preventScroll: true }); open(); }} />)}
+        </svg>
+        <svg className="harbor-leaders" viewBox="0 0 100 100" aria-hidden="true">
+          {locations.map(({ id }) => {
+            const point = points[id], leader = layout?.[id]?.leader;
+            return point && leader ? <g key={id}><path d={'M' + point.join(' ') + 'L' + leader.join(' ')} /><circle cx={point[0]} cy={point[1]} r="1" /></g> : null;
+          })}
+        </svg>
+        {locations.map(({ id, icon: Icon, title, open }) => {
+          const point = points[id];
+          if (!point) return null;
+          return <button type="button" key={id} ref={node => { labels.current[id] = node; }} className="harbor-marker"  data-location={id} aria-label={title} title={sites[id]}
+            style={{ left: (layout?.[id]?.x ?? point[0]) + '%', top: (layout?.[id]?.y ?? point[1] + 7) + '%' }} onClick={open}>
+            <span><Icon size={14} aria-hidden="true" />{title}</span>
+          </button>;
+        })}
+      </div>
+    </div>
+    {locked && active ? <button type="button" className="harbor-travel-back" onClick={onCancel}>← К острову</button> : null}
+  </div>;
+}

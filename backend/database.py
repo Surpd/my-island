@@ -2630,46 +2630,45 @@ class Database:
     def list_classroom_coursework_for_user(self, user_id: Any) -> list[Any]:
         with self.connection() as connection:
             if isinstance(user_id, str) and user_id.startswith("identity:"):
-                return self.execute(connection, """SELECT cw.external_coursework_id, cw.title, cw.description, cw.due_at, cw.alternate_link, cw.state,
+                return self.execute(connection, """SELECT DISTINCT cw.external_coursework_id, cw.title, cw.description, cw.due_at, cw.alternate_link, cw.state,
                           cw.work_type, cw.max_points, cw.update_time, c.external_course_id, c.title AS course_title
                      FROM classroom_coursework cw JOIN classroom_courses c ON c.id = cw.course_id
-                     JOIN memberships m ON m.group_id = c.group_id AND m.active IS TRUE
-                     WHERE m.identity_id = ? AND (m.valid_from IS NULL OR m.valid_from <= CURRENT_DATE)
+                     JOIN memberships m ON m.group_id = c.group_id AND m.active IS TRUE AND m.member_role = 'student'
+                     WHERE m.identity_id = ? AND cw.state = 'PUBLISHED' AND (m.valid_from IS NULL OR m.valid_from <= CURRENT_DATE)
                        AND (m.valid_until IS NULL OR m.valid_until >= CURRENT_DATE)
-                    ORDER BY cw.due_at NULLS LAST, cw.id DESC""", (user_id.removeprefix("identity:"),)).fetchall()
+                    ORDER BY cw.due_at NULLS LAST, cw.external_coursework_id DESC, c.external_course_id""", (user_id.removeprefix("identity:"),)).fetchall()
             return self.execute(
                 connection,
-                """SELECT cw.external_coursework_id, cw.title, cw.description, cw.due_at, cw.alternate_link, cw.state,
+                """SELECT DISTINCT cw.external_coursework_id, cw.title, cw.description, cw.due_at, cw.alternate_link, cw.state,
                           cw.work_type, cw.max_points, cw.update_time, c.external_course_id, c.title AS course_title
                      FROM classroom_coursework cw
                      JOIN classroom_courses c ON c.id = cw.course_id
-                     JOIN memberships m ON m.group_id = c.group_id AND m.active IS TRUE
+                     JOIN memberships m ON m.group_id = c.group_id AND m.active IS TRUE AND m.member_role = 'student'
                      JOIN users u ON u.identity_id = m.identity_id
-                     WHERE u.id = ?
+                     WHERE u.id = ? AND cw.state = 'PUBLISHED'
                        AND (m.valid_from IS NULL OR m.valid_from <= CURRENT_DATE)
                        AND (m.valid_until IS NULL OR m.valid_until >= CURRENT_DATE)
-                    ORDER BY cw.due_at NULLS LAST, cw.id DESC""",
+                    ORDER BY cw.due_at NULLS LAST, cw.external_coursework_id DESC, c.external_course_id""",
                 (user_id,),
             ).fetchall()
 
     def list_classroom_submissions_for_user(self, user_id: Any) -> list[Any]:
+        identity = isinstance(user_id, str) and user_id.startswith("identity:")
+        account = user_id.removeprefix("identity:") if identity else user_id
+        account_filter = "s.identity_id = ?" if identity else "s.identity_id = (SELECT identity_id FROM users WHERE id = ?)"
         with self.connection() as connection:
-            if isinstance(user_id, str) and user_id.startswith("identity:"):
-                return self.execute(connection, """SELECT s.external_submission_id, s.external_student_id, s.state, s.assigned_grade, s.draft_grade, s.late,
-                          cw.external_coursework_id, cw.title
-                     FROM classroom_student_submissions s JOIN classroom_coursework cw ON cw.id = s.coursework_id
-                    WHERE s.identity_id = ? ORDER BY s.updated_at DESC""", (user_id.removeprefix("identity:"),)).fetchall()
-            return self.execute(
-                connection,
-                """SELECT s.external_submission_id, s.external_student_id, s.state, s.assigned_grade, s.draft_grade, s.late,
-                          cw.external_coursework_id, cw.title
-                     FROM classroom_student_submissions s
-                     JOIN classroom_coursework cw ON cw.id = s.coursework_id
-                     JOIN users u ON u.identity_id = s.identity_id
-                    WHERE u.id = ?
-                    ORDER BY s.updated_at DESC""",
-                (user_id,),
-            ).fetchall()
+            return self.execute(connection, f"""SELECT s.state, s.assigned_grade, s.late,
+                           cw.external_coursework_id, c.external_course_id
+                FROM classroom_student_submissions s
+                JOIN classroom_coursework cw ON cw.id = s.coursework_id AND cw.state = 'PUBLISHED'
+                JOIN classroom_courses c ON c.id = cw.course_id
+                WHERE {account_filter} AND EXISTS (
+                    SELECT 1 FROM memberships m
+                    WHERE m.identity_id = s.identity_id AND m.group_id = c.group_id AND m.active IS TRUE AND m.member_role = 'student'
+                      AND (m.valid_from IS NULL OR m.valid_from <= CURRENT_DATE)
+                      AND (m.valid_until IS NULL OR m.valid_until >= CURRENT_DATE)
+                )
+                ORDER BY s.updated_at DESC""", (account,)).fetchall()
 
     @staticmethod
     def _class_label_key(value: Any) -> str:
@@ -4773,7 +4772,7 @@ class Database:
             if not self._teacher_can_access_journal_marker(connection, user_id, source_id, group_marker):
                 return None
             source = self.execute(connection, """SELECT id, spreadsheet_title, grade, subject, sheet_title,
-                    academic_year, term_number, period_status, last_synced_at
+                    academic_year, term_number, period_status, last_synced_at, status, last_error_code
                 FROM journal_sources WHERE id = ?
                   AND excluded_from_journals IS FALSE AND classification IS NULL""", (source_id,)).fetchone()
             mapping = self.execute(connection, """SELECT group_id, base_class_name, subject_subgroup,
@@ -5506,7 +5505,7 @@ class Database:
             students = self.execute(connection, """SELECT student.id AS journal_student_id, student.display_name,
                     student.group_marker, source.id AS source_id, source.spreadsheet_title,
                     source.grade, source.subject, source.sheet_title, source.academic_year,
-                    source.term_number, source.period_status, source.last_synced_at
+                    source.term_number, source.period_status, source.last_synced_at, source.status, source.last_error_code
                 FROM journal_students student
                 JOIN identities canonical_identity ON canonical_identity.id = student.identity_id
                     AND canonical_identity.kind = 'student' AND canonical_identity.status = 'active'
@@ -5543,7 +5542,7 @@ class Database:
                 items.append({
                     "source": {key: student[key] for key in (
                         "source_id", "spreadsheet_title", "grade", "subject", "sheet_title",
-                        "academic_year", "term_number", "period_status", "last_synced_at",
+                        "academic_year", "term_number", "period_status", "last_synced_at", "status", "last_error_code",
                     )},
                     "student": {
                         "journal_student_id": student_id,

@@ -16,9 +16,9 @@ export function periodFor(day: string) {
   const end = new Date(start); end.setDate(end.getDate() + 6);
   return { start: dateISO(start), end: dateISO(end) };
 }
-export function CampusPeriod({ day, onChange }: { day: string; onChange: (day: string) => void }) {
+export function CampusPeriod({ day, onChange, today = dateISO() }: { day: string; onChange: (day: string) => void; today?: string }) {
   const shift = (amount: number) => { const next = new Date(`${day}T12:00:00`); next.setDate(next.getDate() + amount); onChange(dateISO(next)); };
-  return <div className="campus-period"><button aria-label="Предыдущая неделя" onClick={() => shift(-7)}><ChevronLeft size={20} /></button><label>Дата расписания<input aria-label="Дата расписания" type="date" value={day} onChange={(event) => { if (/^\d{4}-\d{2}-\d{2}$/.test(event.target.value)) onChange(event.target.value); }} /></label><button aria-label="Следующая неделя" onClick={() => shift(7)}><ChevronRight size={20} /></button><button onClick={() => onChange(dateISO())}>Сегодня</button></div>;
+  return <div className="campus-period"><button aria-label="Предыдущая неделя" onClick={() => shift(-7)}><ChevronLeft size={20} /></button><label>Дата расписания<input aria-label="Дата расписания" type="date" value={day} onChange={(event) => { if (/^\d{4}-\d{2}-\d{2}$/.test(event.target.value)) onChange(event.target.value); }} /></label><button aria-label="Следующая неделя" onClick={() => shift(7)}><ChevronRight size={20} /></button><button onClick={() => onChange(today)}>Сегодня</button></div>;
 }
 export function useCampusScreen<T extends string>(allowed: readonly string[]) {
   const read = useCallback(() => {
@@ -36,10 +36,19 @@ export function useCampusScreen<T extends string>(allowed: readonly string[]) {
 }
 export function useTelegramBack(visible: boolean, back: () => void) {
   useEffect(() => {
-    const app = window.Telegram?.WebApp;
-    const button = app?.BackButton;
-    if (!button || window.parent !== window || (app?.isVersionAtLeast && !app.isVersionAtLeast('6.1'))) return;
-    if (visible) { button.show(); button.onClick(back); } else button.hide();
-    return () => { button.offClick(back); button.hide(); };
+    if (window.parent !== window) return;
+    let detach = () => {};
+    const connect = () => {
+      const app = window.Telegram?.WebApp;
+      const button = app?.BackButton;
+      if (!button || (app?.isVersionAtLeast && !app.isVersionAtLeast('6.1'))) return false;
+      if (visible) { button.show(); button.onClick(back); } else button.hide();
+      detach = () => { button.offClick(back); button.hide(); };
+      return true;
+    };
+    const timer = connect() ? undefined : window.setInterval(() => {
+      if (connect()) window.clearInterval(timer);
+    }, 100);
+    return () => { window.clearInterval(timer); detach(); };
   }, [visible, back]);
 }

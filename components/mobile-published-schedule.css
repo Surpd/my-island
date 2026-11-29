@@ -80,3 +80,7 @@
   .mobile-published-schedule__week-controls { gap: 5px; }
   .mobile-published-schedule__week-controls label { gap: 5px; font-size: 11px; }
 }
+.mobile-published-schedule__block.is-report-source {
+  outline: 2px solid var(--admin-ink, #202331);
+  outline-offset: 2px;
+}

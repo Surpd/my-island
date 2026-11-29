@@ -194,10 +194,14 @@ def operational_day(database: Database, selected: date, zone: str) -> dict:
                 else:
                     items[item["id"]] = item
         _decorate_directory(database, items.values())
-        for record in (edition.source or {}).get("records", []):
+        source = edition.source or {}
+        source_lessons = {str(lesson.get("id")): lesson for lesson in (source.get("payload") or {}).get("lessons", [])}
+        for record in source.get("records", []):
             if record.get("status") == "unresolved" and record.get("day") == selected.weekday():
+                lesson = source_lessons.get(str(record["lesson_id"]), {})
                 alerts.append({"code": "deferred_lesson", "id": _record_id("deferred", record["lesson_id"]),
                                "lesson_id": record["lesson_id"], "start": record.get("start"), "end": record.get("end"),
+                               "activity": lesson.get("subject") or lesson.get("activity"),
                                "reasons": record.get("diagnostic_codes") or []})
         alerts.extend(_overlaps(items.values()))
     else:
@@ -237,6 +241,7 @@ def next_week_drafts(source: Database, store: Database, selected: date, draft_id
                                       expected_revision=target["revision"], draft_database=store)
         target["can_publish"] = preview["can_publish"]
         target["readiness"] = "ready" if preview["can_publish"] else "blocked"
-        target["blockers"] = [{"code": x.get("code"), "lesson_id": x.get("lesson_id")} for x in preview["blockers"]]
+        target["blockers"] = [{"code": x.get("code"), "lesson_id": x.get("lesson_id"), "message": x.get("message")}
+                              for x in preview["blockers"]]
         target["deferred_count"] = len(preview["deferred"])
     return {"week_start": week.isoformat(), "kind": "draft", "items": drafts}

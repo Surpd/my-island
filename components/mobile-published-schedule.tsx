@@ -1,7 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertCircle, ChevronLeft, ChevronRight, Clock3, MapPin, RefreshCw, Users } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, ArrowLeft, ChevronLeft, ChevronRight, Clock3, MapPin, RefreshCw, Users } from 'lucide-react';
 import { formatLessonTimeRange } from './lesson-time';
 import './mobile-published-schedule.css';
 
@@ -110,13 +110,17 @@ function stateMessage(status: string | undefined, overview: Overview | null): st
   return '';
 }
 
-export function MobilePublishedSchedule({ api, initialWeekStart }: { api: MobileScheduleApi; initialWeekStart?: string }) {
+export function MobilePublishedSchedule({ api, initialWeekStart, initialDay, initialBlock, initialEdition, returnTo, navigate }: {
+  api: MobileScheduleApi; initialWeekStart?: string; initialDay?: string; initialBlock?: string; initialEdition?: string;
+  returnTo?: string; navigate?: (href: string) => void;
+}) {
   const [weekStart, setWeekStart] = useState(() => mondayOf(initialWeekStart && /^\d{4}-\d{2}-\d{2}$/.test(initialWeekStart) ? initialWeekStart : isoDate(new Date())));
   const [overview, setOverview] = useState<Overview | null>(null);
   const [response, setResponse] = useState<LessonResponse | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [refresh, setRefresh] = useState(0);
+  const sourceBlock = useRef<HTMLElement | null>(null);
 
   const load = useCallback(async (signal: AbortSignal) => {
     const query = `?week_start=${encodeURIComponent(weekStart)}`;
@@ -152,6 +156,17 @@ export function MobilePublishedSchedule({ api, initialWeekStart }: { api: Mobile
     const dayDate = dateForWeekday(weekStart, weekday);
     return { date: dayDate, blocks: blocks.filter((item) => item.date === dayDate) };
   }), [blocks, weekStart]);
+  const sourceWeek = Boolean(initialWeekStart && weekStart === initialWeekStart && initialBlock);
+  const sourceEditionChanged = Boolean(sourceWeek && initialEdition && response?.effective_week_id !== initialEdition);
+  const sourceFound = sourceWeek && blocks.some(item => item.date === initialDay && item.block.block_key === initialBlock);
+  useEffect(() => {
+    if (loading || error || !sourceFound || sourceEditionChanged) return;
+    const frame = window.requestAnimationFrame(() => {
+      sourceBlock.current?.focus({ preventScroll: true });
+      sourceBlock.current?.scrollIntoView({ block: 'center' });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [error, loading, sourceEditionChanged, sourceFound]);
 
   const moveWeek = (amount: number) => {
     const date = new Date(`${weekStart}T12:00:00`);
@@ -162,6 +177,7 @@ export function MobilePublishedSchedule({ api, initialWeekStart }: { api: Mobile
   const refreshNow = () => { setLoading(true); setError(''); setOverview(null); setResponse(null); setRefresh((value) => value + 1); };
 
   return <section className="mobile-published-schedule campus-panel" aria-labelledby="mobile-published-schedule-title">
+    {navigate && returnTo && /^\/admin\/analytics(?:\?|$)/.test(returnTo) && <button className="admin-back" type="button" onClick={() => navigate(returnTo)}><ArrowLeft size={15} /> К отчёту</button>}
     <header className="mobile-published-schedule__header">
       <div><p className="campus-eyebrow">ШКОЛЬНОЕ РАСПИСАНИЕ</p><h2 id="mobile-published-schedule-title">Опубликованная неделя</h2></div>
       <button className="mobile-published-schedule__refresh" type="button" aria-label="Обновить расписание" onClick={refreshNow} disabled={loading}><RefreshCw size={16} className={loading ? 'is-spinning' : ''} /></button>
@@ -177,6 +193,8 @@ export function MobilePublishedSchedule({ api, initialWeekStart }: { api: Mobile
     {loading ? <p className="mobile-published-schedule__state" aria-live="polite">Загружаем опубликованное расписание…</p> : null}
     {!loading && error ? <div className="mobile-published-schedule__state mobile-published-schedule__state--error" role="alert"><AlertCircle size={17} /><span>{error}</span><button type="button" onClick={refreshNow}>Повторить</button></div> : null}
     {!loading && !error && statusText ? <p className="mobile-published-schedule__state">{statusText}</p> : null}
+    {!loading && !error && sourceWeek && sourceEditionChanged && <p className="mobile-published-schedule__state">Редакция изменилась после загрузки отчёта. Ниже показана действующая публикация.</p>}
+    {!loading && !error && sourceWeek && !sourceEditionChanged && !sourceFound && <p className="mobile-published-schedule__state">Исходный блок из отчёта не найден в этой редакции.</p>}
     {!loading && !error && !statusText && !blocks.length ? <p className="mobile-published-schedule__state">На эту неделю опубликованных занятий и событий нет.</p> : null}
     {!loading && !error && !statusText && blocks.length ? <div className="mobile-published-schedule__days">
       {days.filter((day) => day.blocks.length).map((day) => <section className="mobile-published-schedule__day" key={day.date}>
@@ -184,7 +202,9 @@ export function MobilePublishedSchedule({ api, initialWeekStart }: { api: Mobile
         {day.blocks.map(({ block }, index) => {
           const assignments = blockAssignments(block);
           const cancelled = block.change_kind === 'cancelled' || block.status === 'cancelled';
-          return <article className={`mobile-published-schedule__block${cancelled ? ' is-cancelled' : ''}`} key={`${block.block_key || 'block'}:${index}`}>
+          const focused = sourceFound && !sourceEditionChanged && day.date === initialDay && block.block_key === initialBlock;
+          return <article ref={focused ? sourceBlock : undefined} tabIndex={focused ? -1 : undefined}
+            className={`mobile-published-schedule__block${cancelled ? ' is-cancelled' : ''}${focused ? ' is-report-source' : ''}`} key={`${block.block_key || 'block'}:${index}`}>
             <div className="mobile-published-schedule__time"><Clock3 size={14} /><span>{formatLessonTimeRange(block.start_time, block.end_time)}</span></div>
             <div className="mobile-published-schedule__lessons">
               {assignments.length ? assignments.map((assignment, assignmentIndex) => {

@@ -34,7 +34,7 @@ async function installCampusApi(page: Page) {
 
 async function openCampusSchedule(page: Page) {
   await page.goto(`/?role=student&date=${DAY}`);
-  await page.locator('.scene-hotspot.hotspot--schedule').click();
+  await page.getByRole('button', { name: 'Расписание', exact: true }).click();
   await page.getByRole('button', { name: 'Развернуть раздел', exact: true }).click();
   await expect(page.locator('.student-schedule-stack')).toBeVisible();
 }

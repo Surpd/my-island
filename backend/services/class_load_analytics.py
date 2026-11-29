@@ -18,7 +18,7 @@ def _day_summary(day, items, pauses):
     return {"date": day, **interval_summary(intervals, pauses)}
 
 
-def _group_summary(group, trajectory, occurrences, pauses):
+def _group_summary(group, trajectory, occurrences, pauses, *, compact=False):
     # Optional clubs have a separate denominator and cannot stretch a compulsory day.
     lessons = sorted(occurrences, key=lambda x: (x["date"], x["start_minute"] is None, x["start_minute"] or 0, x["occurrence_id"]))
     required = [x for x in lessons if x["activity_type"] != "club"]
@@ -34,8 +34,8 @@ def _group_summary(group, trajectory, occurrences, pauses):
         formats[item["activity_format"] or item["delivery_mode"]] += item["duration_minutes"]
         activities[item["activity_type"]] += item["duration_minutes"]
     minutes = sum(x["duration_minutes"] for x in valid)
-    return {"group_id": str(group["id"]), "group_name": group["display_name"] or group["name"],
-            "group_type": group["group_type"], "trajectory": trajectory, "days": list(sorted(by_day)), "day_summaries": days,
+    result = {"group_id": str(group["id"]), "group_name": group["display_name"] or group["name"],
+            "group_type": group["group_type"], "trajectory": trajectory, "days": list(sorted(by_day)),
             "lesson_count": len(required), "scheduled_minutes": (sum(x["occupied_minutes"] or 0 for x in days)
                                                                   if valid or not required else None),
             "assignment_minutes": minutes if valid or not required else None, "known_duration_count": len(valid),
@@ -44,8 +44,13 @@ def _group_summary(group, trajectory, occurrences, pauses):
             "optional_minutes": (sum(x["duration_minutes"] or 0 for x in clubs)
                                  if not clubs or any(x["duration_minutes"] is not None for x in clubs) else None),
             "optional_unknown_duration_items": sum(x["duration_minutes"] is None for x in clubs),
-            "activity_minutes": dict(activities), "subject_minutes": dict(subject), "format_minutes": dict(formats),
-            "items": [{k:v for k,v in item.items() if k not in {"start_minute","end_minute"}} for item in lessons]}
+            "activity_minutes": dict(activities), "subject_minutes": dict(subject), "format_minutes": dict(formats)}
+    for field in ("window_minutes", "gap_minutes"):
+        result[field] = sum(day[field] or 0 for day in days) if valid or not required else None
+    if not compact:
+        result["day_summaries"] = days
+        result["items"] = [{k: v for k, v in item.items() if k not in {"start_minute", "end_minute"}} for item in lessons]
+    return result
 
 
 def _directory(database):
@@ -108,7 +113,7 @@ def _published_assignments(database, blocks, monday):
 
 def class_load_analytics(database: Database, start_day: str, end_day: str | None = None, *,
                          group_id: str | None = None, group_type: str | None = None,
-                         trajectory: str | None = None) -> dict[str, Any]:
+                         trajectory: str | None = None, compact: bool = False) -> dict[str, Any]:
     first, last = date.fromisoformat(start_day), date.fromisoformat(end_day or start_day)
     if last < first or (last-first).days >= 366:
         raise ValueError("Select between 1 and 366 calendar days")
@@ -208,7 +213,7 @@ def class_load_analytics(database: Database, start_day: str, end_day: str | None
         path = "/".join(str(group[k]) for k in ("base_class_name","subject","subject_subgroup","exam_track") if group[k])
         if (group_id and gid != group_id) or (group_type and group["group_type"] != group_type) or (trajectory and trajectory != path):
             continue
-        summary = _group_summary(group, path, items[gid].values(), pauses[gid])
+        summary = _group_summary(group, path, items[gid].values(), pauses[gid], compact=compact)
         coverage_status = ("unavailable" if not published else "partial"
                            if published < len(weeks) or partial_weeks or unknown_audience
                            or (group["group_type"] == "class" and unknown_parent) else "complete")
@@ -217,9 +222,12 @@ def class_load_analytics(database: Database, start_day: str, end_day: str | None
         for field in ("lesson_count", "scheduled_minutes", "assignment_minutes", "mean_lesson_minutes",
                       "unknown_duration_items", "known_duration_count", "optional_lesson_count", "optional_minutes",
                       "optional_unknown_duration_items", "activity_minutes", "format_minutes", "subject_minutes",
-                      "day_summaries", "days"):
+                      "window_minutes", "gap_minutes", "day_summaries", "days"):
+            if field not in summary:
+                continue
             incomplete_duration = (summary["duration_coverage"] == "partial" and field in
-                                   {"scheduled_minutes","assignment_minutes","mean_lesson_minutes","activity_minutes",
+                                   {"window_minutes", "gap_minutes",
+                                    "scheduled_minutes","assignment_minutes","mean_lesson_minutes","activity_minutes",
                                     "format_minutes","subject_minutes","day_summaries"})
             if coverage_status != "complete" or incomplete_duration or (field == "optional_minutes" and summary["optional_unknown_duration_items"]):
                 summary["observed_" + field] = summary[field] if published else None

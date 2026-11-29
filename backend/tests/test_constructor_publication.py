@@ -575,6 +575,29 @@ class ConstructorPublicationTests(unittest.TestCase):
             self.assertNotIn("missing_teacher", [item["code"] for item in preview["diagnostics"]])
 
     def test_online_and_sdep_day_modes_publish_to_student_and_teacher_campus(self):
+        admin = self.database.get_or_create_user(990002, "admin")
+        with self.database.connection() as connection:
+            self.database.execute(connection, "INSERT INTO user_roles(user_id,role,source) VALUES (?,'admin','test') ON CONFLICT(user_id,role) DO NOTHING", (admin["id"],))
+        challenge, _ = self.database.create_admin_login_challenge(admin["id"])
+        token, _ = self.database.consume_admin_login_challenge(challenge)
+        app = FastAPI()
+        app.include_router(create_router(self.database))
+        client = TestClient(app)
+        headers = {"X-Dev-Auth": f"browser:{token}"}
+        preview = client.post("/api/admin/previews", headers=headers,
+            json={"target_identity_id": str(self.teacher["id"]), "role": "teacher"})
+        self.assertEqual(preview.status_code, 200, preview.text)
+        teacher_headers = {**headers, "X-Preview-Id": preview.json()["id"]}
+
+        def assert_teacher_day_mode(expected):
+            with patch.dict(os.environ, {"SCHEDULE_BACKEND": "canonical"}):
+                for path in ("/api/teacher/home?day=2026-10-19",
+                             "/api/teacher/schedule?start_day=2026-10-19&end_day=2026-10-25"):
+                    response = client.get(path, headers=teacher_headers)
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertIn({"date": "2026-10-19", "mode": expected, "class_id": "9", "class_name": "9 класс"},
+                                  response.json()["day_modes"])
+
         online = self.draft([self.lesson(teacherId=str(self.teacher["id"]), room="")])
         online_payload = copy.deepcopy(online["payload"])
         online_payload["grade_modes"] = {"9": {"0": "online"}}
@@ -588,9 +611,10 @@ class ConstructorPublicationTests(unittest.TestCase):
         self.assertEqual(student_online["day_modes"], [{"date": "2026-10-19", "mode": "online"}])
         teacher_online = canonical.project_teacher(self.database, self.teacher["id"], "2026-10-19")
         self.assertEqual(teacher_online["day_modes"][0]["mode"], "online")
+        assert_teacher_day_mode("online")
 
         sdep = self.draft([
-            self.lesson(id="sdep-a", teacherId="", room=""),
+            self.lesson(id="sdep-a", teacherId="", room="", responsible_teacher_ids=[str(self.teacher["id"])]),
             self.lesson(id="sdep-b", teacherId="", room="", subject="Science"),
         ])
         sdep_payload = copy.deepcopy(sdep["payload"])
@@ -606,6 +630,7 @@ class ConstructorPublicationTests(unittest.TestCase):
         self.publish(sdep, "week", week_start="2026-10-19")
         student_sdep = canonical.project_student(self.database, self.student["id"], "2026-10-19")
         self.assertEqual(student_sdep["day_modes"], [{"date": "2026-10-19", "mode": "sdep"}])
+        assert_teacher_day_mode("sdep")
 
         conducted = self.draft([
             self.lesson(id="conducted-a", room="101"),

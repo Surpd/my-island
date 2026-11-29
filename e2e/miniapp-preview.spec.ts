@@ -100,7 +100,7 @@ test('preview shows isolated journal scores, a published lesson, teacher schedul
     await expect(frame.getByRole('button', { name: 'Оценки', exact: true }).first()).toBeVisible();
     await frame.getByRole('button', { name: 'Оценки', exact: true }).first().click();
     await frame.getByRole('button', { name: 'Развернуть раздел', exact: true }).click();
-    const grades = frame.getByRole('region', { name: 'Оценки' });
+    const grades = frame.locator('.student-journals');
     await expect(grades).toBeVisible();
     const period = grades.getByRole('combobox', { name: 'Период' });
     const subjectRows = grades.getByRole('button', { name: `Открыть журнал: ${FIXTURE_JOURNAL_SUBJECT}`, exact: true });
@@ -196,7 +196,7 @@ test('preview shows isolated journal scores, a published lesson, teacher schedul
     await page.getByLabel('Дата').fill(FIXTURE_MONDAY);
     const teacherFrame = await previewFrame(page);
     await teacherFrame.getByRole('button', { name: 'Расписание', exact: true }).first().click();
-    await expect(teacherFrame.getByText('09:00 · Математика', { exact: true })).toBeVisible();
+    await expect(teacherFrame.getByRole('dialog').getByRole('heading', { name: 'Математика', exact: true })).toBeVisible();
     await expandSchedule(teacherFrame, true);
     await expect(teacherFrame.locator('strong:visible').filter({ hasText: /^Математика$/ }).first()).toBeVisible();
     await expectSameEdition('teacher', teacherPreview);

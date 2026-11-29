@@ -265,7 +265,7 @@ for (const role of ['student', 'teacher'] as const) {
         : path.endsWith('/profile')
           ? {
               state: 'approved',
-              user: { display_name: 'Демонстрационный профиль' },
+              user: { display_name: 'Тестовый профиль', class_name: role === 'student' ? '9 класс' : null },
               groups: [],
             }
           : path.endsWith('/home') || path.endsWith('/today')
@@ -284,7 +284,7 @@ for (const role of ['student', 'teacher'] as const) {
     });
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/?role=' + role + '&date=' + day);
-    await page.locator('.scene-hotspot.hotspot--schedule').click();
+    await page.getByRole('button', { name: 'Расписание', exact: true }).click();
     await page
       .getByRole('button', { name: 'Развернуть раздел', exact: true })
       .click();

@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 
 // Run against the dedicated Stage 1 React checkout and its marked SQLite API.
 let API = '';
-const sections = ['Сегодня', 'Расписание', 'Ученики и группы', 'Журналы и оценки', 'Преподаватели', 'Предпросмотр', 'Пользователи и доступ', 'Настройки'];
+const sections = ['Сегодня', 'Расписание', 'Ученики и группы', 'Журналы и оценки', 'Аналитика', 'Преподаватели', 'Предпросмотр', 'Пользователи и доступ', 'Настройки'];
 test.beforeEach(async ({ page, baseURL }) => {
   expect(['http://localhost:3011', 'http://127.0.0.1:3027']).toContain(baseURL);
   const frontendPort = new URL(baseURL!).port;
@@ -14,22 +14,23 @@ test.beforeEach(async ({ page, baseURL }) => {
   });
 });
 
-for (const width of [1920, 1366, 390]) {
+for (const width of [1440, 1366, 430, 390, 360]) {
   test(`Dashboard uses the local API and fits ${width}px`, async ({ page, request }) => {
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
-    const response = await request.get(`${API}/api/admin/overview`, { headers: { 'X-Dev-Auth': 'admin:1' } });
+    const response = await request.get(`${API}/api/admin/workspace/layout`, { headers: { 'X-Dev-Auth': 'admin:1' } });
     expect(response.ok()).toBeTruthy();
     const data = await response.json();
     await page.setViewportSize({ width, height: width === 1920 ? 1080 : width === 1366 ? 768 : 844 });
     await page.goto('/admin?role=admin');
-    await expect(page.getByRole('heading', { name: 'Рабочий стол завуча' })).toBeVisible({ timeout: 30_000 });
-    await expect(page.locator('.campus-directory > div > button').first().locator('strong')).toHaveText(String(data.canonical_students));
-    await expect(page.getByRole('button', { name: 'Открыть расписание' })).toBeVisible();
+    await expect(page.getByLabel('Выбрать день')).toHaveValue(data.school_day, { timeout: 30_000 });
+    for (const title of ['Требует внимания', 'Изменения сегодня', 'Следующая неделя', 'Журналы']) {
+      await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
+    }
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
     await page.evaluate(() => document.fonts.ready);
     expect(await page.evaluate(() => document.fonts.check('16px "Campus Onest"'))).toBe(true);
-    await page.screenshot({ path: `artifacts/campus-pop-stage1/react-dashboard-${width}.png`, fullPage: true });
+    await page.screenshot({ path: `artifacts/harbor-release/today-${width}.png`, fullPage: true });
     expect(errors).toEqual([]);
   });
 }
@@ -46,8 +47,10 @@ test('desktop navigation contains only the main sections', async ({ page }) => {
 test('directory actions preserve route queries and the mobile menu lists the main sections', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/admin?role=admin');
-  await page.locator('.campus-directory').getByRole('button', { name: /учеников/ }).click();
-  await expect(page).toHaveURL(/#\/admin\/people\?kind=student$/);
+  await page.getByRole('button', { name: 'Все разделы', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Разделы школы' }).getByRole('button', { name: 'Ученики и группы', exact: true }).click();
+  await expect(page).toHaveURL(/#\/admin\/people/);
+  await page.getByRole('tab', { name: 'Ученики', exact: true }).click();
   await expect(page.getByRole('tab', { name: 'Ученики', exact: true })).toHaveAttribute('aria-selected', 'true');
   await expect(page.locator('.admin-console-sidebar')).toContainText('My Island');
   await page.getByRole('button', { name: 'Все разделы', exact: true }).click();
@@ -66,36 +69,25 @@ test('directory actions preserve route queries and the mobile menu lists the mai
   await expect(page.getByRole('heading', { name: 'Backend и школьная база' })).toBeVisible();
 });
 
-test('optional schedule failure stays explicit and required overview failure is retryable', async ({ page }) => {
-  await page.route(url => url.origin === API && url.pathname === '/api/admin/schedule/overview', (route) => route.fulfill({ status: 503, json: { detail: 'isolated optional failure' } }));
+test('one unavailable source preserves other widgets and all saved instances', async ({ page, request }) => {
+  const url = API + '/api/admin/workspace/layout';
+  const headers = { 'X-Dev-Auth': 'admin:1' };
+  const before = await (await request.get(url, { headers })).json();
+  await page.route(url => url.origin === API && url.pathname === '/api/admin/analytics/journals',
+    route => route.fulfill({ status: 503, json: { detail: 'Source temporarily unavailable' } }));
   await page.goto('/admin?role=admin');
-  await expect(page.locator('.campus-schedule-summary dd').first()).toHaveText('Сведения временно недоступны');
-  await expect(page.getByRole('heading', { name: 'Школьный справочник' })).toBeVisible();
-  await page.route(`${API}/api/admin/overview`, (route) => route.fulfill({ status: 503, json: { detail: 'isolated required failure' } }));
-  await page.reload();
-  await expect(page.getByText('Не удалось загрузить раздел')).toBeVisible();
-  await page.unroute(`${API}/api/admin/overview`);
-  await page.getByRole('button', { name: 'Повторить', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Расписание школы' })).toBeVisible();
-});
-
-test('missing counters are unknown, not zero', async ({ page }) => {
-  await page.route(`${API}/api/admin/overview`, async (route) => {
-    const response = await route.fetch();
-    const data = await response.json();
-    delete data.canonical_students;
-    delete data.canonical_teachers;
-    await route.fulfill({ response, json: data });
-  });
-  await page.goto('/admin?role=admin');
-  await expect(page.locator('.campus-directory').getByRole('button', { name: /учеников/ }).locator('strong')).toHaveText('—');
-  await expect(page.locator('.campus-directory').getByRole('button', { name: /преподавателей/ }).locator('strong')).toHaveText('—');
+  await expect(page.getByRole('heading', { name: 'Журналы', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Следующая неделя', exact: true })).toBeVisible();
+  await expect(page.getByText(/не удалось|недоступ/i).first()).toBeVisible();
+  const after = await (await request.get(url, { headers })).json();
+  expect(after.widgets).toEqual(before.widgets);
+  expect(after.revision).toBe(before.revision);
 });
 
 test('constructor shell preserves pin/collapse and the existing working implementation', async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 768 });
   await page.goto('/admin?role=admin');
-  await page.getByRole('button', { name: 'Открыть расписание' }).click();
+  await page.getByRole('navigation', { name: 'Основные разделы' }).getByRole('button', { name: 'Расписание', exact: true }).click();
   await expect(page.locator('.constructor')).toBeVisible();
   await page.mouse.move(800, 100);
   await expect(page.locator('.constructor-sidebar')).toHaveClass(/is-collapsed/);
@@ -117,18 +109,24 @@ test('logout still returns to the unchanged login form', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Вход в панель администратора' })).toBeVisible();
 });
 
-test('loading stays visible until the real overview response arrives', async ({ page }) => {
-  let release!: () => void;
-  const wait = new Promise<void>((resolve) => { release = resolve; });
-  await page.route(`${API}/api/admin/overview`, async (route) => {
-    await wait;
-    await route.continue();
+test('several widgets reuse the selected published day', async ({ page }) => {
+  const dates: string[] = [];
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (request.method() === 'GET' && url.pathname === '/api/admin/operations/day') dates.push(url.searchParams.get('day') || '');
   });
   await page.goto('/admin?role=admin');
-  await expect(page.getByText('Загружаем раздел…', { exact: true })).toBeVisible();
-  await expect(page.locator('.campus-directory')).toHaveCount(0);
-  release();
-  await expect(page.getByRole('heading', { name: 'Расписание школы' })).toBeVisible();
+  const day = page.getByLabel('Выбрать день');
+  await expect(day).toBeVisible();
+  const response = page.waitForResponse(item => {
+    const url = new URL(item.url());
+    return url.pathname === '/api/admin/operations/day' && url.searchParams.get('day') === '2026-09-21';
+  });
+  await day.fill('2026-09-21');
+  expect((await response).ok()).toBe(true);
+  await expect(day).toHaveValue('2026-09-21');
+  await expect(page.getByText(/Математика/).first()).toBeVisible();
+  expect(dates.filter(date => date === '2026-09-21')).toHaveLength(1);
 });
 
 test('canceling the existing unsaved guard keeps the mobile menu and route', async ({ page }) => {
@@ -145,5 +143,5 @@ test('canceling the existing unsaved guard keeps the mobile menu and route', asy
   await page.evaluate(() => { (window as Window & { __scheduleDraftDirty?: boolean }).__scheduleDraftDirty = false; });
   await menu.getByRole('button', { name: 'Сегодня', exact: true }).click();
   await expect(menu).not.toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Рабочий стол завуча' })).toBeVisible();
+  await expect(page.getByLabel('Выбрать день')).toBeVisible();
 });

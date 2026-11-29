@@ -187,6 +187,48 @@ class JournalRoleViewTests(unittest.TestCase):
         self.assertEqual({(row["category"], row["weight"], row["max_score"]) for row in old["works"]}, {("П", 2, 5)})
         self.assertEqual(old["roster"]["team_rows"], 1)
 
+    def test_confirmed_debts_use_explicit_current_rows_and_preserve_source_coordinates(self):
+        self._create_user("debt-admin", "admin", None)
+        headers = {"X-Dev-Auth": "debt-admin"}
+        source_id = self.source_ids[0]
+        with self.database.connection() as connection:
+            self.database.execute(connection, """UPDATE journal_sources
+                SET sheet_id=17, status='error', last_error_code='network', last_synced_at='2026-09-03 08:30:00'
+                WHERE id=?""", (source_id,))
+            rows = {row["display_name"]: row["id"] for row in self.database.execute(connection,
+                "SELECT id,display_name FROM journal_students WHERE source_id=? AND group_marker='A'", (source_id,)).fetchall()}
+            for name, label, number, value, coordinate in (
+                ("Student One", "Долги по работам", 2, None, "F6"),
+                ("Student One", "Контрольные", 3, None, "G6"),
+                ("Team One", "Долги по работам", None, "1 работа", "F7"),
+                ("Other Student", "Долги по работам", 0, None, "F9"),
+                ("Unlinked Student", "Долги по работам", 9, None, "F8"),
+            ):
+                self.database.execute(connection, """INSERT INTO journal_student_summaries
+                    (journal_student_id,label,summary_type,numeric_value,text_value,source_coordinate)
+                    VALUES (?,?,'assessment_debt',?,?,?)""", (rows[name], label, number, value, coordinate))
+
+        path = "/api/admin/analytics/journals/debts"
+        self.assertEqual(self.client.get(path, headers={"X-Dev-Auth": "teacher-auth"}).status_code, 403)
+        filters = {"source_id": source_id, "group_marker": "A", "limit": 1}
+        response = self.client.get(path, params=filters, headers=headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["total_count"], 2)
+        self.assertEqual(response.json()["coverage"], {"last_success": 1})
+        item = response.json()["items"][0]
+        self.assertEqual((item["row_id"], item["source_coordinate"], item["numeric_value"], item["snapshot_state"]),
+                         (rows["Student One"], "F6", 2, "last_success"))
+        second = self.client.get(path, params={**filters, "offset": 1}, headers=headers).json()["items"]
+        self.assertEqual([(row["entry_kind"], row["text_value"]) for row in second], [("team", "1 работа")])
+        self.assertEqual(self.client.get(path, params={**filters, "group_marker": "B"}, headers=headers).json()["total_count"], 0)
+        overview = self.client.get("/api/admin/analytics/journals", params={"grade": 9, "term_number": 1}, headers=headers).json()
+        self.assertEqual(overview["items"][0]["confirmed_debt_rows"], 2)
+        self.assertEqual(overview["items"][0]["unlinked_individual_rows"], 1)
+        filters_path = "/api/admin/analytics/journals/filters"
+        self.assertEqual(self.client.get(filters_path, headers={"X-Dev-Auth": "teacher-auth"}).status_code, 403)
+        options = self.client.get(filters_path, headers=headers).json()["items"]
+        self.assertIn((source_id, "Math", "A"), {(row["source_id"], row["subject"], row["group_marker"]) for row in options})
+
     def test_admin_snapshot_analytics_respects_period_marker_and_role(self):
         self._create_user("analytics-admin", "admin", None)
         headers = {"X-Dev-Auth": "analytics-admin"}

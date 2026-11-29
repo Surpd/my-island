@@ -130,6 +130,12 @@ def main() -> None:
         if identity_id:
             with database.connection() as c:
                 c.execute("UPDATE users SET identity_id=? WHERE id=?", (identity_id, user["id"]))
+                c.execute(
+                    "INSERT INTO account_identity_links(user_id,identity_id,status,source,source_ref,confirmed_by) "
+                    "VALUES (?,?,'confirmed','local-consolidation',?,?) ON CONFLICT(user_id) DO UPDATE SET "
+                    "identity_id=excluded.identity_id,status='confirmed',source=excluded.source,source_ref=excluded.source_ref",
+                    (user["id"], identity_id, f"local-consolidation:{role}", user["id"]),
+                )
         with database.connection() as c:
             c.execute("INSERT OR IGNORE INTO user_roles(user_id,role,source) VALUES (?,?,?)", (user["id"], role, "local-consolidation"))
     admin = database.get_or_create_user(900002, "admin")
