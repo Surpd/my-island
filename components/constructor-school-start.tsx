@@ -130,13 +130,15 @@ export function ConstructorSchoolStart({ api, drafts, index, hiddenIds, readOnly
   const effective = index.effective_weeks || [];
   const currentWeek = (start: string) => effective.find(item => item.week_start === start && item.is_current_publication);
   const schoolToday = new Date(`${new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Moscow', dateStyle: 'short' }).format(new Date())}T12:00:00Z`);
-  const editDays = [0, 1].map(offset => {
-    const date = new Date(schoolToday.getTime() + offset * 86400000);
-    return { ...weekForDate(date), label: offset === 0 ? 'Изменить сегодня' : 'Изменить завтра' };
-  });
-  if (editDate && ![schoolToday.toISOString().slice(0, 10), new Date(schoolToday.getTime() + 86400000).toISOString().slice(0, 10)].includes(editDate)) {
-    const date = new Date(`${editDate}T12:00:00Z`);
-    editDays.unshift({ ...weekForDate(date), label: `Изменить ${date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', timeZone: 'UTC' })}` });
+  const schoolTomorrow = new Date(schoolToday);
+  schoolTomorrow.setUTCDate(schoolTomorrow.getUTCDate() + 1);
+  const editDays = [
+    { ...weekForDate(schoolToday), iso: schoolToday.toISOString().slice(0, 10), label: 'Изменить сегодня' },
+    { ...weekForDate(schoolTomorrow), iso: schoolTomorrow.toISOString().slice(0, 10), label: 'Изменить завтра' },
+  ];
+  const requestedDate = editDate ? new Date(`${editDate}T12:00:00Z`) : null;
+  if (requestedDate && editDate && !editDays.some(item => item.iso === editDate)) {
+    editDays.unshift({ ...weekForDate(requestedDate), iso: editDate, label: `Изменить ${requestedDate.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', timeZone: 'UTC' })}` });
   }
   const publishedDrafts = new Set(publications.map(item => item.draft_id));
   // Test records with no publication or selection stay accessible in the
@@ -310,11 +312,11 @@ export function ConstructorSchoolStart({ api, drafts, index, hiddenIds, readOnly
       <p>Откроется нужный день в черновике полной опубликованной недели. После проверки публикуется вся неделя.</p>
       <div className="schedule-start-actions">{editDays.map(item => {
         const current = currentWeek(item.weekStart);
-        return <button key={item.label} type="button" className="schedule-start-button" disabled={!current || creating}
+        return <button key={item.iso} type="button" className="schedule-start-button" disabled={!current || creating}
           title={current ? weekPeriod(item.weekStart) : 'На эту дату нет действующей публикации недели'}
           onClick={() => current && void editHistoricalWeek(current, true, item.weekday)}>{item.label}</button>;
       })}</div>
-      {editDate && !currentWeek(weekForDate(new Date(`${editDate}T12:00:00Z`)).weekStart) ? <p>На выбранную дату нет действующей публикации недели.</p> : null}
+      {requestedDate && !currentWeek(weekForDate(requestedDate).weekStart) ? <p>{index.load_error ? 'Сведения о действующей публикации недоступны.' : 'На выбранную дату нет действующей публикации недели.'}</p> : null}
     </section> : null}
     {section === 'template' ? <>
       <section className="schedule-start-primary" aria-label="Основной шаблон школы">

@@ -19,6 +19,7 @@ function activityType(activity: CampusActivity) {
     return activity.independent_work === true
       ? 'Практикум · Самостоятельная работа учеников' : 'Практикум';
   }
+  if (activity.activity_type === 'consultation' && activity.optional_attendance) return 'Консультация по желанию';
   return activityTypes[activity.activity_type || ''];
 }
 
@@ -98,12 +99,13 @@ export function CampusLessonDetail({ activity, title, date, start, end, group, n
     ['Класс', activity.class_name],
     ['Группа', group === activity.class_name ? null : group],
     ['Тип занятия', type],
-    ['Формат проведения', online ? <span className="campus-lesson-format"><Laptop size={15} aria-hidden="true" />Онлайн</span> : null],
+    ['Формат проведения', online ? <span key="online" className="campus-lesson-format"><Laptop size={15} aria-hidden="true" />Онлайн</span> : null],
     ['Место', place(activity)],
     ['Проводит занятие', conducting],
     ['Ответственный за задание', responsible || (activity.activity_format === 'independent_practice' ? 'Уточняется' : '')],
     ['Моя роль', role || (activity.my_role?.conducts ? 'Вы ведёте занятие' : '')],
-    ['Подключение', online && !connectionUrl ? activity.connection_info || 'Ссылка на подключение не указана.' : null],
+    ['Подключение', online && !connectionUrl ? 'Ссылка на подключение не указана.' : null],
+    ['Инструкция', online && !connectionUrl ? activity.connection_info : null],
     ['Сведения', activity.description || notice],
     ['Изменение', update],
   ];

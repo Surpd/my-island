@@ -955,14 +955,14 @@ export function AdminJournals({ api, apiOrigin, readOnly = false, sourceId, grou
             <button type="button" className="admin-button admin-button--quiet" aria-pressed={onlyErrors} onClick={() => setOnlyErrors(true)}>С ошибкой</button>
           </div>
         </div>
-        <div className="journal-catalog-filters">
-          <label>Предмет<select value={catalogSubject} onChange={event => setCatalogSubject(event.target.value)}>
+        <search className="journal-catalog-filters" aria-label="Фильтры каталога">
+          <div><label htmlFor="journal-catalog-subject">Предмет</label><select id="journal-catalog-subject" name="subject" value={catalogSubject} onChange={event => setCatalogSubject(event.target.value)}>
             <option value="">Все предметы</option>
             {catalogSubject && !catalogSubjects.some(([key]) => key === catalogSubject) && <option value={catalogSubject}>{catalogSubject}</option>}
             {catalogSubjects.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-          </select></label>
-          <label>Поиск по предметам<input type="search" value={catalogSearch} onChange={event => setCatalogSearch(event.target.value)} placeholder="Название предмета" /></label>
-        </div>
+          </select></div>
+          <div><label htmlFor="journal-catalog-query">Поиск по предметам</label><input id="journal-catalog-query" name="q" type="search" value={catalogSearch} onChange={event => setCatalogSearch(event.target.value)} placeholder="Название предмета" /></div>
+        </search>
         {!gradeBooks.length ? <section className="admin-panel journal-empty">
           <h3>{selectedGrade} класс</h3>
           <p>{gradeJournalSources.length && !activeGradeSources.length ? 'Все вкладки класса отключены.' :

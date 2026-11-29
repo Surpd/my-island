@@ -56,6 +56,10 @@
   font-weight: 600;
 }
 
+.harbor .campus-schedule-panel .panel-date strong {
+  font-size: max(.9em, .875rem);
+}
+
 .harbor .campus-lesson-format {
   display: inline-flex;
   align-items: center;

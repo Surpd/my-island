@@ -104,7 +104,10 @@ export type TeacherWorkload = Workload & {
     changes?: Array<{kinds: string[]; before: ScheduledItem | null; after: ScheduledItem | null}>;
   };
 };
-export type ClassWorkload = Workload & { group_id: string; group_name: string; group_type: string; trajectory?: string };
+export type ClassWorkload = Workload & {
+  group_id: string; group_name: string; group_type: string; trajectory?: string;
+  change_counts?: {added: number; cancelled: number; changed: number} | null;
+};
 export type TeacherReport = {
   teachers: TeacherWorkload[];
   coverage_status: Coverage;

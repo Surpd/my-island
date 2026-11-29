@@ -1113,13 +1113,14 @@ export function ScheduleConstructor({ api, diagnostic = false }: { api: Api; dia
       setHistory([]);
       setFuture([]);
       const lesson = lessonId ? opened.payload.lessons.find(item => item.id === lessonId) : undefined;
+      const requestedDayExists = weekday !== undefined && opened.payload.days.includes(weekday);
       setSelectedId(lesson?.id || '');
       setAnchor(null);
       setFocus(null);
-      setDay(lesson?.day ?? (weekday !== undefined && opened.payload.days.includes(weekday) ? weekday : opened.payload.days[0]) ?? 0);
+      setDay(lesson?.day ?? (requestedDayExists ? weekday : opened.payload.days[0]) ?? 0);
       setWeekTarget('');
       linkedLesson.current = lesson?.id || null;
-      if (weekday !== undefined) setViewMode('day');
+      if (weekday !== undefined) setViewMode(requestedDayExists ? 'day' : 'week');
       if (lesson) {
         setViewMode('day');
         setPanelMode('lesson');
@@ -1128,6 +1129,7 @@ export function ScheduleConstructor({ api, diagnostic = false }: { api: Api; dia
       setStatus([
         recovered ? 'Восстановлены несохранённые изменения. Сохраните черновик, чтобы записать их.' : '',
         lessonId && !lesson ? 'В этой редакции указанное занятие отсутствует. Проверьте дату недели и выберите занятие в проверке расписания.' : '',
+        weekday !== undefined && !requestedDayExists ? 'Для выбранного дня сетка не задана. Открыта полная неделя.' : '',
       ].filter(Boolean).join(' '));
       return true;
     } catch (error) {

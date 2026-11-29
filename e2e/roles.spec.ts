@@ -35,11 +35,12 @@ test('Teacher and student load their interfaces; student cannot access admin API
       duplicateKeyWarnings.push(message.text());
     }
   });
-  await page.goto('/?role=teacher');
+  await page.goto('/?role=teacher&date=2026-09-21');
   await expect(page.getByRole('button', { name: /Расписание/ }).first()).toBeVisible();
   await page.getByRole('button', { name: /Расписание/ }).first().click();
   await expect(page.getByText('Расписание', { exact: true }).first()).toBeVisible();
-  await expect(page.getByRole('dialog').getByText(/Ближайших занятий нет|Неделя не опубликована|Расписание недоступно/)).toBeVisible();
+  await expect(page.getByRole('dialog').getByLabel('Дата расписания')).toHaveValue('2026-09-21');
+  await expect(page.getByRole('dialog').locator('.campus-lesson-card, .empty-state, .campus-day-mode').first()).toBeVisible();
 
   await page.goto('/?date=2026-09-21');
   await expect(page.getByRole('button', { name: /Расписание/ }).first()).toBeVisible();

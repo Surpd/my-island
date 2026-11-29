@@ -12,5 +12,7 @@ export function weekPeriod(value: string) {
   if (Number.isNaN(start.getTime())) return '';
   end.setDate(end.getDate() + 6);
   const options: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'long' };
-  return `${start.toLocaleDateString('ru-RU', options)} — ${end.toLocaleDateString('ru-RU', options)} ${end.getFullYear()}`;
+  const startDate = start.toLocaleDateString('ru-RU', options);
+  const startYear = start.getFullYear() === end.getFullYear() ? '' : ` ${start.getFullYear()}`;
+  return `${startDate}${startYear} — ${end.toLocaleDateString('ru-RU', options)} ${end.getFullYear()}`;
 }

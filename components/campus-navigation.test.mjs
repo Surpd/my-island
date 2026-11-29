@@ -42,3 +42,12 @@ test('stale schedule lesson detail falls back to the weekly schedule when the pe
   assert.equal(campusNavigationForContext(detail, '2026-10-26').level, 'detail');
   assert.deepEqual(campusNavigationForContext(detail, '2026-11-02'), { ...detail, level: 'expanded', detailKey: null, detailContext: null });
 });
+
+test('details opened under the island return to the embedded list after history restoration', () => {
+  const list = campusNavigationReducer(initialCampusNavigation, { type: 'open-building', building: 'schedule' });
+  const detail = campusNavigationReducer(list, { type: 'open-detail', detailKey: 'published:biology', detailContext: '2026-11-30' });
+  const restored = campusNavigationFromHistory(JSON.parse(JSON.stringify(detail)));
+  assert.equal(restored.detailKey, 'published:biology');
+  assert.equal(campusNavigationReducer(restored, { type: 'close-detail' }).level, 'peek');
+  assert.equal(campusNavigationForContext(restored, '2026-12-01').level, 'peek');
+});

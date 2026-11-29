@@ -52,7 +52,7 @@ test('journal snapshots, work and debt links keep report filters', async ({page}
       await expect(analytics.getByLabel('Группа журнала')).toBeVisible();
       await analytics.getByRole('button', {name: 'Свернуть фильтры'}).click();
       await expect(analytics.getByText('7 класс · Группа A')).toBeVisible();
-      const subject = analytics.getByLabel('Предмет', {exact: true}).filter({visible: true});
+      const subject = analytics.getByRole('combobox', {name: 'Предмет', exact: true});
       await expect(subject).toBeVisible();
       await subject.selectOption(source.subject);
       await expect(analytics.getByText(`7 класс · ${source.subject} · Группа A`)).toBeVisible();
@@ -135,4 +135,39 @@ test('teacher detail distinguishes measured totals from incomplete coverage', as
   await analytics.getByRole('button', {name: 'К списку преподавателей'}).click();
   await expect(analytics.getByLabel('По дату')).toHaveValue('2026-12-03');
   expect(identityWarnings).toEqual([]);
+});
+
+test('Today journal widget shows verified signals and returns to the chosen day', async ({page}) => {
+  const day = '2026-11-27';
+  const endpoint = '/api/admin/analytics/journals?' + new URLSearchParams({
+    grade: '7', subject: source.subject, term_number: '2',
+  });
+  await page.route('**/api/admin/workspace/layout?**', route => route.fulfill({json: {
+    schema_version: 1, revision: 2, school_day: '2026-11-30', selected_day: day,
+    widgets: [{instance_id: 'journals-test', type: 'journals', size: 'wide',
+      filters: {grade: '7', subject: source.subject, term_number: '2'}}],
+    catalog: {journals: {title: 'Журналы', endpoint, description: '', filters: ['grade', 'subject', 'term_number']}},
+    requests: {[endpoint]: ['journals-test']},
+  }}));
+  await page.route('**/api/admin/analytics/journals**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/filters')) return route.fulfill({json: {items: [{...snapshot, source_id: source.id, group_marker: 'A'}]}});
+    return route.fulfill({json: {source_count: 1, items: [{
+      ...snapshot, ...totals, group_markers: ['A'], team_rows: 1, unlinked_individual_rows: 1, confirmed_debt_rows: 2,
+    }]}});
+  });
+  await page.goto('/admin?role=admin#/admin?day=' + day);
+  const today = page.locator('.admin-today');
+  await expect(today.getByText('Подтверждённые записи о долге', {exact: true})).toBeVisible();
+  await expect(today.getByText('2', {exact: true})).toBeVisible();
+  await expect(today.getByText('Строки, требующие сопоставления с учениками · 1')).toBeVisible();
+  await expect(today.getByText('Заполнены оценки и статусы')).toHaveCount(0);
+  await today.getByText('Журналы с ошибками обновления · 1', {exact: true}).click();
+  await expect(today.getByText(/Последнее успешное обновление/)).toBeVisible();
+  await today.getByRole('link', {name: 'Аналитика журналов'}).click();
+  const analytics = page.locator('.admin-analytics');
+  await expect(analytics.getByRole('combobox', {name: 'Предмет', exact: true})).toHaveValue(source.subject);
+  await analytics.getByRole('button', {name: 'К рабочему столу'}).click();
+  await expect(today.getByText('Подтверждённые записи о долге', {exact: true})).toBeVisible();
+  await expect(page).toHaveURL(new RegExp('day=' + day));
 });

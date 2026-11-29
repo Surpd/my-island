@@ -34,6 +34,7 @@ test('personal conflicts keep each assigned title and mark voluntary consultatio
   assert.equal(consultation.room, '');
   assert.equal(consultation.delivery_mode, 'online');
   assert.equal(consultation.activity_type, 'consultation');
+  assert.equal(consultation.optional_attendance, true);
 });
 
 test('personal practice retains independently confirmed roles and the names of other staff', () => {

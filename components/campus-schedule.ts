@@ -13,6 +13,7 @@ export type CampusActivity = {
   description?: string;
   change_kind?: string;
   activity_type?: string;
+  optional_attendance?: boolean;
   activity_format?: string | null;
   independent_work?: boolean;
   connection_info?: string;
@@ -45,8 +46,7 @@ function campusActivity(row: RawLesson): CampusActivity {
     ? { conducts: role.conducts, responsible: role.responsible } : undefined;
   const online = row.delivery_mode === 'online';
   const gradeScope = string(row.grade_scope).split(',').map(value => value.trim()).filter(value => /^\d{1,2}$/.test(value));
-  const id = string(row.lesson_id || row.block_key || (row.provenance as RawLesson | undefined)?.joint_activity_id
-    || (row.provenance as RawLesson | undefined)?.block_key);
+  const id = string(row.lesson_id || (row.provenance as RawLesson | undefined)?.joint_activity_id);
   return {
     lesson_id: id,
     class_name: string(row.class_name) || (gradeScope.length ? gradeScope.join(', ') + (gradeScope.length === 1 ? ' класс' : ' классы') : ''),
@@ -90,7 +90,7 @@ export function campusStudentDays(value: unknown, dayModes: unknown = []): Campu
     if (!date) continue;
     const day = days.get(date) || { date, state: 'scheduled' as const, items: [] };
     const lesson = campusLessons([row])[0];
-    const item: CampusItem = { ...campusActivity(row), date, slot: { start: string(row.start_time), end: string(row.end_time) }, state: 'lesson', canonical_title: lesson?.subject, group_context: lesson?.audience };
+    const item: CampusItem = { ...campusActivity(row), date, slot: { start: string(row.start_time), end: string(row.end_time) }, state: 'lesson', canonical_title: lesson?.subject, group_context: lesson?.audience, optional_attendance: row.activity_type === 'consultation' };
     if (isNoLesson(row)) { item.state = 'no_lesson'; }
     else if (isConflict(row)) { item.state = 'conflict'; item.conflict = { state: 'unresolved', label: 'Расписание уточняется', alternatives: rows(row.activities).map((activity) => ({ title: string(activity.activity) })) }; }
     else if (['event', 'special_event'].includes(string(row.activity_type || row.activity_kind || row.lesson_type))) { item.state = 'special_event'; item.special_event = { kind: string(row.activity_type || row.activity_kind || row.lesson_type), title: lesson?.subject || 'Событие' }; }

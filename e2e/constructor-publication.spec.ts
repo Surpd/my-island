@@ -185,7 +185,7 @@ async function openPublicationPanel(page: import('@playwright/test').Page, optio
     return route.continue();
   });
 
-  await page.goto(`/admin/schedule/constructor?role=admin${options.editDate ? `&edit_date=${options.editDate}` : ''}`);
+  await page.goto(`/admin/schedule/constructor?role=admin${options.editDate ? `&edit_date=${options.editDate}` : `&draft=${DRAFT_ID}`}`);
   if (options.editDate) {
     await expect(page.getByText(/черновике полной опубликованной недели/)).toBeVisible();
     await page.getByRole('button', { name: 'Изменить завтра', exact: true }).click();

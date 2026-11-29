@@ -370,6 +370,7 @@ export function AdminToday({api, navigate, search, identityId, isTeacher}: Today
     && (!loaded || saved.revision >= loaded.revision) ? saved : loaded;
   const [notice, setNotice] = useState('');
 
+  const journalReturnTo = todayPath(layout?.selected_day || pinnedDay);
   const [previewSelection, setPreviewSelection] = useState<Record<string, {id: string; base: string}>>({});
   const [schoolView, setSchoolView] = useState<Record<string, boolean>>({});
   const paths = useMemo(() => {
@@ -413,7 +414,7 @@ export function AdminToday({api, navigate, search, identityId, isTeacher}: Today
       <SourceView source={sourceDay} label="Проверка расписания временно недоступна." retry={retry}>{day =>
         <>{day.day !== layout?.selected_day && <p className="today-note">{dayText(day.day, true)}</p>}<DayProblems data={day} navigate={navigate} returnTo={returnTo} /></>}</SourceView>
       {hrefs.includes(journalsEndpoint) && <SourceView source={sourceJournal} label="Состояние журналов временно недоступно." retry={retry}>{journals =>
-        <JournalBody data={journals} navigate={navigate} returnTo={returnTo} issuesOnly />}</SourceView>}
+        <JournalBody data={journals} navigate={navigate} returnTo={journalReturnTo} issuesOnly />}</SourceView>}
     </>;
     if (widget.type === 'next_week_drafts') {
       const href = hrefs[0];
@@ -424,7 +425,7 @@ export function AdminToday({api, navigate, search, identityId, isTeacher}: Today
         }} />}</SourceView>;
     }
     if (widget.type === 'journals') return <SourceView source={sourceJournal} label="Журналы временно недоступны." retry={retry}>{journals =>
-      <JournalBody data={journals} href={hrefs[0]} navigate={navigate} returnTo={returnTo} />}</SourceView>;
+      <JournalBody data={journals} href={hrefs[0]} navigate={navigate} returnTo={journalReturnTo} />}</SourceView>;
     if (widget.type === 'occupied_rooms') return <SourceView source={sourceDay} label="Сведения о кабинетах временно недоступны." retry={retry}>{day =>
       <><p className="today-note">{dayText(day.day, true)}</p>
         <p>{!day.publication.published ? 'Неделя не опубликована.' : day.rooms.occupied.length

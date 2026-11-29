@@ -350,6 +350,13 @@ test('compact teacher opens the group list under the island and retains the sele
   await expect(page.locator('.harbor-daybook')).toHaveCount(0);
   await expect(room(page).getByRole('button', { name: 'Мои группы' })).toBeInViewport();
   await expect(room(page).getByText('7А · Алгебра', { exact: true }).first()).toBeInViewport();
+  expect(await room(page).evaluate(panel => panel.matches(':modal'))).toBe(false);
+  await room(page).getByRole('searchbox', { name: 'Поиск группы' }).fill('7А');
+  await page.setViewportSize({ width: 390, height: 360 });
+  await expect(room(page).getByRole('searchbox')).toBeInViewport();
+  await page.setViewportSize({ width: 390, height: 490 });
+  await room(page).getByRole('searchbox').fill('');
+
   if (process.env.HARBOR_SHOTS) await page.screenshot({ path: process.env.HARBOR_SHOTS + '/inline-groups.png' });
   await room(page).getByRole('button', { name: 'Журналы', exact: true }).click();
   await expand(page);

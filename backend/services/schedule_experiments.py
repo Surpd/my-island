@@ -1181,13 +1181,14 @@ def create_effective_week_experiment(database: Database, effective_week_id: str,
     archived = (source or {}).get("payload")
     if current_only and archived is None:
         raise ValueError("Полный архив действующей публикации недоступен. Черновик не создан.")
-    for summary in list_experiments(database):
-        if summary.get("week_start") == str(row["week_start"]) and not summary.get("archived_at"):
-            existing = get_experiment(database, summary["id"])
-            provenance = existing["payload"].get("school_source") or {}
-            if (provenance.get("effective_week_id") == effective_week_id and provenance.get("kind") == kind
-                    and (not archived or provenance.get("full_published_source"))):
-                return existing
+    if not current_only:
+        for summary in list_experiments(database):
+            if summary.get("week_start") == str(row["week_start"]) and not summary.get("archived_at"):
+                existing = get_experiment(database, summary["id"])
+                provenance = existing["payload"].get("school_source") or {}
+                if (provenance.get("effective_week_id") == effective_week_id and provenance.get("kind") == kind
+                        and (archived is None or provenance.get("full_published_source"))):
+                    return existing
     version_id = str(row["version_id"])
     if archived is not None:
         payload = dict(archived)

@@ -52,15 +52,17 @@
   gap: 10px 16px;
   margin-block: 12px;
 }
-.journal-catalog-filters label {
+.journal-catalog-filters > div {
   flex: 1 1 12rem;
   display: grid;
   gap: 4px;
   min-width: 0;
 }
 .journal-catalog-filters :is(select, input) {
-  min-height: 44px;
+  min-height: 48px;
   width: 100%;
+  font: inherit;
+  font-size: max(1rem, 1em);
   padding: 6px 10px;
   border: 1px solid var(--journal-line);
   border-radius: 8px;

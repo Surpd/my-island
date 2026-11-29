@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import {
-  BarChart3, BookOpen, CalendarDays, Check, ChevronLeft, ChevronRight, CircleAlert, ExternalLink,
+  BarChart3, BookOpen, CalendarDays, Check, ChevronRight, CircleAlert, ExternalLink,
   FileText, Laptop, LoaderCircle, LockKeyhole, LogOut, Megaphone, RefreshCw, Settings, ShieldCheck, UserRound, Users, X,
 } from 'lucide-react';
 import { campusLessons, campusStudentDays, type CampusActivity, type CampusLesson } from '../components/campus-schedule';
@@ -607,9 +607,10 @@ function useHarborNavigation(identityKey: string, scheduleContext: string) {
   const open = useCallback((building: CampusBuilding, detailKey?: string) => {
     const previous = latest.current;
     const next = campusNavigationReducer(previous, { type: 'open-building', building });
-    // Selecting a site in the directory keeps its place as the first entry above the island.
-    next.historyDepth = previous.building ? previous.historyDepth : 1;
-    write(next, Boolean(previous.building));
+    // Following a link in a lesson keeps the original lesson in browser and Telegram history.
+    const replace = Boolean(previous.building) && !detailKey && building !== 'directory';
+    next.historyDepth = previous.historyDepth + (replace ? 0 : 1);
+    write(next, replace);
     if (detailKey) {
       apply({ type: 'open-detail', detailKey, detailContext: scheduleContext });
     }

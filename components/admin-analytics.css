@@ -47,8 +47,8 @@
 }
 .analytics-journal-switch { justify-content: start; }
 .analytics-filter-heading > .analytics-filter-toggle, .analytics-filter-current, .analytics-subject-quick { display: none; }
-.analytics-subject-quick label { display: grid; gap: 4px; }
-.analytics-subject-quick select { min-height: 44px; width: 100%; }
+.analytics-subject-quick label { display: block; margin-block-end: 4px; }
+.analytics-subject-quick select { min-height: 48px; width: 100%; font: inherit; font-size: max(1rem, 1em); }
 .analytics-filters, .analytics-metrics {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 144px), 1fr));
@@ -172,6 +172,5 @@
   .analytics-filter-heading { justify-content: start; }
   .analytics-filter-heading > .analytics-filter-toggle { display: inline-flex; min-block-size: 44px; }
   .analytics-filter-current, .analytics-subject-quick { display: block; }
-  .analytics-filters select[name="subject"] { display: none; }
   .analytics-filters label:has(select[name="subject"]) { display: none; }
 }

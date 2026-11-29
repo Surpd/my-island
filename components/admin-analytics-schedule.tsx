@@ -215,6 +215,15 @@ function teacherFields(row: TeacherWorkload): Metric[] {
   ];
 }
 
+function classFields(row: ClassWorkload): Metric[] {
+  const changes = row.change_counts;
+  return [
+    ...workloadCounts(row),
+    ['Блоки · добавлено / отменено / изменено', changes
+      ? [changes.added, changes.cancelled, changes.changed].map(value => count(value)).join(' / ') : '—'],
+  ];
+}
+
 function durationDetails(row: Workload, teacher?: boolean): Metric[] {
   const metric = (value: number | null | undefined) => value == null ? 'Нет данных' : count(value) + ' мин';
   return [
@@ -288,7 +297,7 @@ export function Classes({request, params, navigate, live}: Props) {
         {!!data.coverage.unknown_parent_items && <p>Историческая принадлежность группы не подтверждена · {count(data.coverage.unknown_parent_items)} назначений.</p>}
       </WeekCoverage>
       {id ? row ? <>
-        <section className="analytics-section admin-panel"><h2>{row.group_name}</h2><Metrics values={workloadCounts(row)} /></section>
+        <section className="analytics-section admin-panel"><h2>{row.group_name}</h2><Metrics values={classFields(row)} /></section>
         {!!row.unresolved_items && <Empty>Отложенные назначения, связанные с учениками класса · {count(row.unresolved_items)}.</Empty>}
         <WorkloadDetails row={row} />
         <Assignments row={row} navigate={navigate} returnTo={analyticsUrl(params)} key={id} />
@@ -297,7 +306,7 @@ export function Classes({request, params, navigate, live}: Props) {
         {reportCoverage === 'complete' && data.groups.length > 0 && data.groups.every(group =>
           group.activity_counts && !Object.values(group.activity_counts).some(Boolean)) &&
           <Empty>В опубликованной части выбранного периода занятий по этим фильтрам нет.</Empty>}
-        <WorkloadTable rows={data.groups} title="Класс или группа" fields={workloadCounts}
+        <WorkloadTable rows={data.groups} title="Класс или группа" fields={classFields}
           name={group => [group.group_id, group.group_name, groupTypes[group.group_type] || 'Учебная группа']}
           onSelect={group_id => navigate(analyticsUrl(params, {group_id}))} />
       </section>}

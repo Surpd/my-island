@@ -110,6 +110,7 @@ export function HarborShell({
   const area = useRef<HTMLDivElement>(null);
   const sheet = useRef<HTMLDialogElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const inlineScroll = useRef<{ room: string; top: number } | null>(null);
   const trigger = useRef<HTMLElement | null>(null);
   const scrollByRoute = useRef(new Map<string, number>());
   const dragY = useRef<number | null>(null);
@@ -158,17 +159,26 @@ export function HarborShell({
   useLayoutEffect(() => {
     const dialog = sheet.current;
     if (!dialog) return;
-    if (dialog.open && (!shown || dialog.matches(':modal') !== expanded)) dialog.close();
+    const wasFull = dialog.matches(':modal');
+    if (dialog.open && shown && expanded && !wasFull && area.current) {
+      inlineScroll.current = { room: roomKey, top: area.current.scrollTop };
+    }
+    if (dialog.open && (!shown || wasFull !== expanded)) dialog.close();
     if (shown && !dialog.open) {
       if (!trigger.current && document.activeElement instanceof HTMLElement) trigger.current = document.activeElement;
       if (expanded) dialog.showModal();
-      else dialog.show();
+      else {
+        dialog.show();
+        if (wasFull && inlineScroll.current?.room === roomKey && area.current) {
+          area.current.scrollTop = inlineScroll.current.top;
+        }
+      }
     }
     if (level === 'closed' && trigger.current) {
       trigger.current.focus({ preventScroll: true });
       trigger.current = null;
     }
-  }, [shown, level, expanded]);
+  }, [shown, level, expanded, roomKey]);
 
   useLayoutEffect(() => {
     if (!shown) return;
@@ -210,7 +220,9 @@ export function HarborShell({
     <dialog ref={sheet} className={'harbor-room context-sheet' + (expanded ? ' is-full' : ' is-partial') + (active === 'results' ? ' student-journal-sheet' : '')} aria-labelledby="harbor-room-title" data-expanded={expanded || undefined}
       onCancel={event => { event.preventDefault(); onBack(); }}>
       <header className="harbor-room-head">
-        <button type="button" aria-label="Назад" onClick={onBack}><ArrowLeft size={20} /></button>
+        {!expanded && level === 'peek' && !directory
+          ? <button type="button" aria-label="Все места" title="Все места" onClick={onDirectory}><List size={20} /></button>
+          : <button type="button" aria-label="Назад" onClick={onBack}><ArrowLeft size={20} /></button>}
         <h2 ref={heading} tabIndex={-1} id="harbor-room-title">{title}</h2>
         {!settings && !directory && level !== 'detail' ? <button type="button" className="sheet-grabber" aria-controls="harbor-room-content" aria-expanded={expanded} aria-label={expanded ? 'Свернуть раздел' : 'Развернуть раздел'}
           onPointerDown={event => { dragY.current = event.clientY; suppressClick.current = false; event.currentTarget.setPointerCapture(event.pointerId); }}
