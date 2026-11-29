@@ -17,6 +17,7 @@ import {
   Search,
   Server,
   Settings,
+  ShieldCheck,
   GraduationCap,
   UserRoundCog,
   Menu,
@@ -59,8 +60,15 @@ const nav = [
   { href: '/admin/journals', label: 'Журналы и оценки', icon: BookOpen },
   { href: '/admin/teachers', label: 'Преподаватели', icon: UserRoundCog },
   { href: '/admin/preview', label: 'Предпросмотр', icon: Search },
+  { href: '/admin/settings/access', label: 'Пользователи и доступ', icon: ShieldCheck },
   { href: '/admin/settings', label: 'Настройки', icon: Settings },
 ];
+function navigationSection(path: string) {
+  if (path.startsWith('/admin/schedule/')) return '/admin/schedule/constructor';
+  if (path === '/admin/system') return '/admin/settings';
+  return nav.find(item => path === item.href || (item.href !== '/admin' && path.startsWith(item.href + '/')))?.href;
+}
+
 function localDevAuth() {
   if (typeof window === 'undefined') return null;
   if (schoolMode) return null;
@@ -353,7 +361,8 @@ function Sidebar({ path, navigate, onLogout, diagnostic = false }: { path: strin
   const menuRef = useRef<HTMLDialogElement>(null);
   const compactRoute = path === '/admin/schedule/constructor' || path === '/admin/journals';
   const collapsed = compactRoute && !pinned && !hovered;
-  const active = (href: string) => href === '/admin' ? path === href : path === href || path.startsWith(`${href}/`) || (href === '/admin/schedule/constructor' && path.startsWith('/admin/schedule/')) || (href === '/admin/settings' && path.startsWith('/admin/system'));
+  const selected = navigationSection(path);
+  const sections = diagnostic ? nav.filter(item => item.href !== '/admin/settings/access') : nav;
   const mobileNavigate = (href: string) => {
     const previousURL = window.location.href;
     navigate(href);
@@ -362,16 +371,17 @@ function Sidebar({ path, navigate, onLogout, diagnostic = false }: { path: strin
   return <aside className={`admin-console-sidebar ${compactRoute ? 'constructor-sidebar' : ''} ${collapsed ? 'is-collapsed' : ''} ${pinned ? 'is-pinned' : ''}`} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}>
     <div className="admin-console-brand"><div className="admin-logo admin-logo--small" aria-hidden="true">MI</div><div><strong>My Island<span className="campus-wordmark-dot" aria-hidden="true">.</span></strong><small>Школьное пространство</small><small className="admin-data-source">{dataSourceLabel}</small></div>{compactRoute ? <button className="constructor-sidebar-pin" aria-label={pinned ? 'Открепить меню' : 'Закрепить меню'} title={pinned ? 'Открепить меню' : 'Закрепить меню'} onClick={() => setPinned((value) => !value)}><Pin size={15} /></button> : null}</div>
     <button className="campus-mobile-menu-button" aria-label="Все разделы" aria-haspopup="dialog" onClick={() => menuRef.current?.showModal()}><Menu size={20} /><span>Все разделы</span></button>
-    <nav aria-label="Основные разделы">{nav.map((item) => { const Icon = item.icon; return <button key={item.href} title={item.label} aria-label={item.label} aria-current={active(item.href) ? 'page' : undefined} className={active(item.href) ? 'is-active' : ''} onClick={() => navigate(item.href)}><Icon size={18} /><span>{item.label}</span>{active(item.href) && <ChevronRight size={14} />}</button>; })}</nav>
+    <nav aria-label="Основные разделы">{sections.map((item) => { const Icon = item.icon; return <button key={item.href} title={item.label} aria-label={item.label} aria-current={selected === item.href ? 'page' : undefined} className={selected === item.href ? 'is-active' : ''} onClick={() => navigate(item.href)}><Icon size={18} /><span>{item.label}</span>{selected === item.href && <ChevronRight size={14} />}</button>; })}</nav>
     <div className="admin-console-sidebar__footer"><span>{diagnostic ? 'Codex · чтение' : 'Администратор'}</span><button onClick={onLogout}><LogOut size={16} /> Выйти</button></div>
-    <dialog ref={menuRef} className="campus-mobile-menu" aria-labelledby="campus-menu-title"><div className="campus-menu-heading"><div><h2 id="campus-menu-title">Разделы школы</h2><p>{dataSourceLabel}</p></div><button aria-label="Закрыть меню" onClick={() => menuRef.current?.close()}><X size={22} /></button></div><nav aria-label="Все разделы школы"><section><h3>Основные разделы</h3>{nav.map((item) => { const Icon = item.icon; return <button key={item.href} aria-current={active(item.href) ? 'page' : undefined} onClick={() => mobileNavigate(item.href)}><Icon size={19} /><span>{item.label}</span><ChevronRight size={15} /></button>; })}</section></nav><button className="campus-menu-logout" onClick={onLogout}><LogOut size={18} /> Выйти</button></dialog>
+    <dialog ref={menuRef} className="campus-mobile-menu" aria-labelledby="campus-menu-title"><div className="campus-menu-heading"><div><h2 id="campus-menu-title">Разделы школы</h2><p>{dataSourceLabel}</p></div><button aria-label="Закрыть меню" onClick={() => menuRef.current?.close()}><X size={22} /></button></div><nav aria-label="Все разделы школы"><section><h3>Основные разделы</h3>{sections.map((item) => { const Icon = item.icon; return <button key={item.href} aria-current={selected === item.href ? 'page' : undefined} onClick={() => mobileNavigate(item.href)}><Icon size={19} /><span>{item.label}</span><ChevronRight size={15} /></button>; })}</section></nav><button className="campus-menu-logout" onClick={onLogout}><LogOut size={18} /> Выйти</button></dialog>
   </aside>;
 }
 
-function Header({ path, navigate, children }: { path: string; navigate: (href: string) => void; children?: ReactNode }) {
-  const title = path === '/admin/settings/access' ? 'Пользователи и доступ' : path === '/admin' ? 'Рабочий стол завуча' : (path === '/admin/system' ? 'Настройки' : nav.find((item) => path.startsWith(item.href) && item.href !== '/admin')?.label) || 'Панель администратора';
+function Header({ path, children }: { path: string; children?: ReactNode }) {
+  const section = navigationSection(path);
+  const title = path === '/admin' ? 'Рабочий стол завуча' : nav.find(item => item.href === section)?.label || 'Панель администратора';
   return <header className="admin-console-header">
-    <div>{path === '/admin/settings/access' && <button className="admin-link" onClick={() => navigate('/admin/settings')}>← Настройки</button>}<h1>{title}</h1></div>
+    <div><h1>{title}</h1></div>
     {children}
   </header>;
 }
@@ -565,7 +575,7 @@ export default function AdminPage({ embeddedSession, onRoleChange }: { embeddedS
     <a className="admin-skip-link" href="#admin-content" onClick={event => { event.preventDefault(); document.getElementById('admin-content')?.focus(); }}>Перейти к содержимому</a>
     <Sidebar path={path} navigate={navigate} diagnostic={diagnostic} onLogout={() => void logout()} />
     <main id="admin-content" tabIndex={-1} className="admin-console-main">
-      {schedule ? <div className="admin-role-toolbar">{roleSwitch}</div> : <Header path={path} navigate={navigate}>{roleSwitch}</Header>}
+      {schedule ? <div className="admin-role-toolbar">{roleSwitch}</div> : <Header path={path}>{roleSwitch}</Header>}
       {diagnostic && <p role="status" className="admin-panel">Диагностика Codex · только чтение. Личные данные и внешние ссылки скрыты. Пустой список может означать ограничение доступа.</p>}
       {diagnosticLogoutError && <p role="alert">Сервер не подтвердил выход. Повторите выход; сессия также истечёт автоматически.</p>}
       <AppContent path={path} navigate={navigate} diagnostic={diagnostic} />
