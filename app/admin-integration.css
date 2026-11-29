@@ -18,3 +18,26 @@
  .admin-console--constructor .admin-console-main { height: auto; min-height: 0; overflow: visible; }
  .admin-console--constructor { height: auto; min-height: 100dvh; overflow-y: auto; }
 }
+
+/* Shared chrome only. Keep the board, grade matrix and their scrollports independent. */
+.admin-console:not(.admin-console--constructor) .campus-role-switch {
+  display:flex; align-items:center; gap:8px; width:fit-content; max-width:100%;
+  padding:0; border:0; border-radius:0; background:none; color:var(--admin-muted);
+}
+.admin-console:not(.admin-console--constructor) .campus-role-switch select {
+  width:auto; min-height:36px; max-width:100%; padding:5px 8px; border:1px solid var(--admin-line);
+  border-radius:4px; background:var(--admin-surface); color:var(--admin-ink); font:600 .8rem/1.2 var(--admin-font);
+}
+.admin-console .admin-skip-link { top:max(8px,env(safe-area-inset-top)); }
+.admin-connections .google-connection-card { border-left:3px solid var(--admin-select); background:var(--admin-surface); }
+.admin-connections .google-connection-card.is-good { border-left-color:var(--admin-ink); }
+.admin-connections .google-connection-card.is-error { border-left-color:var(--admin-error); }
+.admin-connections .google-connection-icon { background:var(--admin-subtle); color:var(--admin-ink); }
+.google-account-details { margin-block:8px; }
+.google-account-details summary { cursor:pointer; font-weight:600; }
+@media(max-width:740px) {
+  .admin-console:not(.admin-console--constructor) .campus-role-switch select { min-height:44px; }
+  .admin-console-header h1 { overflow-wrap:anywhere; }
+  .admin-console .campus-mobile-menu { padding-bottom:max(20px,env(safe-area-inset-bottom)); }
+  .admin-console :is(input,select,textarea) { scroll-margin-block:20px; }
+}

@@ -191,6 +191,7 @@ export function AdminModernJournal({ detail, className = '', initialMode = 'tabl
     // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- The scroll region must support keyboard scrolling.
     <section className="modern-journal__table-wrap" tabIndex={0} aria-label="Таблица оценок с прокруткой">
       <table className="modern-journal__table">
+        <caption className="sr-only">Оценки учеников по работам и итоговые показатели</caption>
         <thead><tr className="modern-journal__work-titles">
           <th className="modern-journal__student-column" scope="col" rowSpan={assessmentHeaderRows}>Ученик</th>
           {detail.assessments.map(assessment => {
@@ -222,7 +223,7 @@ export function AdminModernJournal({ detail, className = '', initialMode = 'tabl
           const summaries = studentSummaries(student);
           return <tr key={student.id}>
             <th className="modern-journal__student-column" scope="row">
-              <span>{student.display_name}</span>
+              <span title={student.display_name}>{student.display_name}</span>
               {student.match_status !== 'linked' && onMatchStudent ? <button type="button" onClick={() => onMatchStudent(student, sourceContext(student))}>Сопоставить</button> : null}
             </th>
             {detail.assessments.map(assessment => {
@@ -274,18 +275,19 @@ export function AdminArchivedJournalSummary({ detail, className = '', onMatchStu
       <h3>Итоги I триместра</h3>
       <label className="modern-journal__search modern-journal__search--archive"><span className="sr-only">Найти ученика</span><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Найти ученика" type="search" /></label>
     </div>
-    <div className="modern-journal__table-wrap"><table className="modern-journal__table modern-journal__archive-table"><thead><tr><th className="modern-journal__student-column" scope="col">Ученик</th><th scope="col">Итоговая оценка</th></tr></thead><tbody>
+    {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Scrollable table must be keyboard-scrollable. */}
+    <section className="modern-journal__table-wrap" aria-label="Итоги первого триместра" tabIndex={0}><table className="modern-journal__table modern-journal__archive-table"><caption className="sr-only">Итоговые оценки учеников за первый триместр</caption><thead><tr><th className="modern-journal__student-column" scope="col">Ученик</th><th scope="col">Итоговая оценка</th></tr></thead><tbody>
       {students.map(student => {
         const summaries = studentSummaries(student);
         const value = summaryValue(summaries.get('term_grade')) ?? summaryValue(summaries.get('final_grade'));
         return <tr key={student.id}>
-          <th className="modern-journal__student-column" scope="row"><span>{student.display_name}</span>
+          <th className="modern-journal__student-column" scope="row"><span title={student.display_name}>{student.display_name}</span>
             {student.match_status !== 'linked' && onMatchStudent ? <button type="button" onClick={() => onMatchStudent(student, { sourceId: detail.source.id, groupMarker: student.group_marker })}>Сопоставить</button> : null}
           </th>
           <td className={`modern-journal__summary ${valueTone(value)}`}>{valueText(value)}</td>
         </tr>;
       })}
-    </tbody></table></div>
+    </tbody></table></section>
     {students.length === 0 ? <p className="modern-journal__empty">По запросу ученики не найдены.</p> : null}
   </section>;
 }

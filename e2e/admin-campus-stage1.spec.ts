@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 
 // Run against the dedicated Stage 1 React checkout and its marked SQLite API.
 let API = '';
-const sections = ['Сегодня', 'Расписание', 'Ученики и группы', 'Журналы и оценки', 'Преподаватели', 'Предпросмотр', 'Настройки'];
+const sections = ['Сегодня', 'Расписание', 'Ученики и группы', 'Журналы и оценки', 'Преподаватели', 'Предпросмотр', 'Пользователи и доступ', 'Настройки'];
 test.beforeEach(async ({ page, baseURL }) => {
   expect(['http://localhost:3011', 'http://127.0.0.1:3027']).toContain(baseURL);
   const frontendPort = new URL(baseURL!).port;
@@ -34,7 +34,7 @@ for (const width of [1920, 1366, 390]) {
   });
 }
 
-test('desktop navigation contains only the seven main sections', async ({ page }) => {
+test('desktop navigation contains only the main sections', async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 768 });
   await page.goto('/admin?role=admin');
   const nav = page.getByRole('navigation', { name: 'Основные разделы' });
@@ -43,11 +43,12 @@ test('desktop navigation contains only the seven main sections', async ({ page }
   await page.screenshot({ path: 'artifacts/campus-pop-stage1/navigation-1366.png' });
 });
 
-test('directory actions preserve route queries and the mobile menu lists seven sections', async ({ page }) => {
+test('directory actions preserve route queries and the mobile menu lists the main sections', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/admin?role=admin');
   await page.locator('.campus-directory').getByRole('button', { name: /учеников/ }).click();
   await expect(page).toHaveURL(/#\/admin\/people\?kind=student$/);
+  await expect(page.getByRole('tab', { name: 'Ученики', exact: true })).toHaveAttribute('aria-selected', 'true');
   await expect(page.locator('.admin-console-sidebar')).toContainText('My Island');
   await page.getByRole('button', { name: 'Все разделы', exact: true }).click();
   const menu = page.getByRole('dialog', { name: 'Разделы школы' });

@@ -172,7 +172,7 @@ export function MobilePublishedSchedule({ api, initialWeekStart }: { api: Mobile
       <label>Неделя с<input aria-label="Выбрать неделю" type="date" value={weekStart} onChange={(event) => { if (event.target.value) { setLoading(true); setError(''); setOverview(null); setResponse(null); setWeekStart(mondayOf(event.target.value)); } }} /></label>
       <button type="button" aria-label="Следующая неделя" onClick={() => moveWeek(1)}><ChevronRight size={18} /></button>
     </div>
-    <p className="mobile-published-schedule__range">{dateLabel(weekStart)} — {dateLabel(dateForWeekday(weekStart, 6))}</p>
+    <p className="mobile-published-schedule__range"><span>Опубликованная неделя</span>{dateLabel(weekStart)} — {dateLabel(dateForWeekday(weekStart, 6))}</p>
 
     {loading ? <p className="mobile-published-schedule__state" aria-live="polite">Загружаем опубликованное расписание…</p> : null}
     {!loading && error ? <div className="mobile-published-schedule__state mobile-published-schedule__state--error" role="alert"><AlertCircle size={17} /><span>{error}</span><button type="button" onClick={refreshNow}>Повторить</button></div> : null}

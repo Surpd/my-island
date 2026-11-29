@@ -1,0 +1,79 @@
+{
+  "baseURL": "http://127.0.0.1:3031",
+  "viewports": {
+    "desktop-1440": {
+      "teachers": {
+        "search": { "x": 246, "y": 177.265625, "width": 187.15625, "height": 40, "padding": "0px 12px" },
+        "icon": { "x": 259, "y": 189.265625, "width": 16, "height": 16 },
+        "input": { "x": 283, "y": 187.515625, "width": 137.15625, "height": 19.5 },
+        "selects": { "count": 4, "height": 40, "padding": "0px 11px", "width": 187.171875 },
+        "horizontalOverflow": false
+      },
+      "people": {
+        "search": { "x": 626, "y": 213, "width": 518.078125, "height": 40, "padding": "0px 12px" },
+        "icon": { "x": 639, "y": 225, "width": 16, "height": 16 },
+        "input": { "x": 663, "y": 223.25, "width": 468.078125, "height": 19.5 },
+        "horizontalOverflow": false
+      }
+    },
+    "mobile-390": {
+      "teachers": {
+        "search": { "x": 15, "y": 433.40625, "width": 360, "height": 44, "padding": "0px 12px" },
+        "icon": { "x": 28, "y": 447.40625, "width": 16, "height": 16 },
+        "input": { "x": 52, "y": 445.65625, "width": 310, "height": 19.5 },
+        "selects": { "count": 4, "height": 44, "padding": "0px 11px", "width": 175.5, "columns": 2 },
+        "horizontalOverflow": false
+      },
+      "people": {
+        "search": { "x": 15, "y": 483.640625, "width": 360, "height": 44, "padding": "0px 12px" },
+        "icon": { "x": 28, "y": 497.640625, "width": 16, "height": 16 },
+        "input": { "x": 52, "y": 495.890625, "width": 310, "height": 19.5 },
+        "horizontalOverflow": false
+      },
+      "journalMatrix": {
+        "scrollY": 0,
+        "wrap": { "x": 24, "y": 466.796875, "width": 342, "height": 489.515625 },
+        "name": { "x": 25, "y": 613.90625, "width": 128, "height": 112.5 },
+        "firstResult": { "x": 153, "y": 613.90625, "width": 117.8125, "height": 112.5 },
+        "back": { "x": 15, "y": 213.03125, "width": 93.171875, "height": 40 },
+        "role": { "x": 237, "y": 138.640625, "width": 138, "height": 44 },
+        "headerControlOverlap": false,
+        "sidebarOverlap": false,
+        "tableRoleCount": 1
+      }
+    },
+    "mobile-360": {
+      "journalMatrix": {
+        "scrollY": 0,
+        "wrap": { "x": 24, "y": 466.796875, "width": 312, "height": 489.515625 },
+        "name": { "x": 25, "y": 613.90625, "width": 128, "height": 112.5 },
+        "firstResult": { "x": 153, "y": 613.90625, "width": 117.8125, "height": 112.5 },
+        "back": { "x": 15, "y": 213.03125, "width": 93.171875, "height": 40 },
+        "role": { "x": 207, "y": 138.640625, "width": 138, "height": 44 },
+        "headerControlOverlap": false,
+        "sidebarOverlap": false,
+        "tableRoleCount": 1
+      }
+    },
+    "mobile-430": {
+      "journalMatrix": {
+        "scrollY": 0,
+        "wrap": { "x": 24, "y": 459.921875, "width": 382, "height": 489.515625 },
+        "name": { "x": 25, "y": 607.03125, "width": 128, "height": 112.5 },
+        "firstResult": { "x": 153, "y": 607.03125, "width": 117.8125, "height": 112.5 },
+        "back": { "x": 15, "y": 213.03125, "width": 93.171875, "height": 40 },
+        "role": { "x": 277, "y": 138.640625, "width": 138, "height": 44 },
+        "headerControlOverlap": false,
+        "sidebarOverlap": false,
+        "tableRoleCount": 1
+      }
+    },
+    "wide-1920": {
+      "teachers": {
+        "search": { "x": 246, "y": 177.265625, "width": 267.15625, "height": 40, "padding": "0px 12px" },
+        "selects": { "count": 4, "height": 40, "padding": "0px 11px", "width": 267.171875 },
+        "horizontalOverflow": false
+      }
+    }
+  }
+}

@@ -1,0 +1,2988 @@
+{
+  "label": "after",
+  "baseURL": "http://127.0.0.1:3031",
+  "capturedAt": "2026-11-29T09:41:01.932Z",
+  "captures": [
+    {
+      "name": "today",
+      "route": "/admin?role=admin",
+      "viewport": "mobile-360",
+      "width": 360,
+      "height": 800,
+      "file": "today--mobile-360.png",
+      "geometry": {
+        "title": "Рабочий стол завуча",
+        "viewport": {
+          "width": 360,
+          "height": 800
+        },
+        "document": {
+          "width": 360,
+          "height": 946
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 360,
+          "height": 945.828125,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 0,
+          "y": 120.25,
+          "width": 360,
+          "height": 825.578125,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 15px 24px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 360,
+          "height": 120.25,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(32, 35, 49) rgb(216, 219, 225)",
+          "radius": "0px",
+          "padding": "14px 14px 0px"
+        },
+        "panels": []
+      }
+    },
+    {
+      "name": "journal",
+      "route": "/admin/journals?role=admin",
+      "viewport": "mobile-360",
+      "width": 360,
+      "height": 800,
+      "file": "journal--mobile-360.png",
+      "geometry": {
+        "title": "Журналы и оценки",
+        "viewport": {
+          "width": 360,
+          "height": 800
+        },
+        "document": {
+          "width": 360,
+          "height": 1029
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 360,
+          "height": 1028.640625,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 0,
+          "y": 120.25,
+          "width": 360,
+          "height": 908.390625,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 15px 24px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 360,
+          "height": 120.25,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(32, 35, 49) rgb(216, 219, 225)",
+          "radius": "0px",
+          "padding": "14px 14px 0px"
+        },
+        "panels": []
+      }
+    },
+    {
+      "name": "people",
+      "route": "/admin/people?role=admin",
+      "viewport": "mobile-360",
+      "width": 360,
+      "height": 800,
+      "file": "people--mobile-360.png",
+      "geometry": {
+        "title": "Ученики и группы",
+        "viewport": {
+          "width": 360,
+          "height": 800
+        },
+        "document": {
+          "width": 360,
+          "height": 3327
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 360,
+          "height": 3326.640625,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 0,
+          "y": 120.25,
+          "width": 360,
+          "height": 3206.390625,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 15px 24px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 360,
+          "height": 120.25,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(32, 35, 49) rgb(216, 219, 225)",
+          "radius": "0px",
+          "padding": "14px 14px 0px"
+        },
+        "panels": []
+      }
+    },
+    {
+      "name": "teachers",
+      "route": "/admin/teachers?role=admin",
+      "viewport": "mobile-360",
+      "width": 360,
+      "height": 800,
+      "file": "teachers--mobile-360.png",
+      "geometry": {
+        "title": "Преподаватели",
+        "viewport": {
+          "width": 360,
+          "height": 800
+        },
+        "document": {
+          "width": 360,
+          "height": 2551
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 360,
+          "height": 2550.703125,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 0,
+          "y": 120.25,
+          "width": 360,
+          "height": 2430.453125,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 15px 24px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 360,
+          "height": 120.25,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(32, 35, 49) rgb(216, 219, 225)",
+          "radius": "0px",
+          "padding": "14px 14px 0px"
+        },
+        "panels": [
+          {
+            "x": 15,
+            "y": 718.203125,
+            "width": 330,
+            "height": 1708.5,
+            "background": "rgb(255, 255, 255)",
+            "color": "rgb(32, 35, 49)",
+            "border": "rgb(216, 219, 225)",
+            "radius": "10px",
+            "padding": "16px"
+          }
+        ]
+      }
+    },
+    {
+      "name": "access",
+      "route": "/admin/settings/access?role=admin",
+      "viewport": "mobile-360",
+      "width": 360,
+      "height": 800,
+      "file": "access--mobile-360.png",
+      "geometry": {
+        "title": "Пользователи и доступ",
+        "viewport": {
+          "width": 360,
+          "height": 800
+        },
+        "document": {
+          "width": 360,
+          "height": 800
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 360,
+          "height": 800,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 0,
+          "y": 120.25,
+          "width": 360,
+          "height": 565.390625,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 15px 24px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 360,
+          "height": 120.25,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(32, 35, 49) rgb(216, 219, 225)",
+          "radius": "0px",
+          "padding": "14px 14px 0px"
+        },
+        "panels": [
+          {
+            "x": 15,
+            "y": 459.640625,
+            "width": 330,
+            "height": 202,
+            "background": "rgb(255, 255, 255)",
+            "color": "rgb(32, 35, 49)",
+            "border": "rgb(216, 219, 225)",
+            "radius": "10px",
+            "padding": "16px"
+          }
+        ]
+      }
+    },
+    {
+      "name": "constructor",
+      "route": "/admin/schedule/constructor?role=admin",
+      "viewport": "mobile-360",
+      "width": 360,
+      "height": 800,
+      "file": "constructor--mobile-360.png",
+      "geometry": {
+        "title": "Конструктор расписанияРасписание",
+        "viewport": {
+          "width": 360,
+          "height": 800
+        },
+        "document": {
+          "width": 360,
+          "height": 1188
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 360,
+          "height": 1188.234375,
+          "background": "rgb(246, 248, 252)",
+          "color": "rgb(32, 35, 57)",
+          "border": "rgb(32, 35, 57)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 0,
+          "y": 120.25,
+          "width": 360,
+          "height": 1067.984375,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 57)",
+          "border": "rgb(32, 35, 57)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 360,
+          "height": 120.25,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 57)",
+          "border": "rgb(32, 35, 57) rgb(32, 35, 57) rgb(220, 226, 236)",
+          "radius": "0px",
+          "padding": "14px 14px 0px"
+        },
+        "panels": []
+      }
+    },
+    {
+      "name": "form",
+      "route": "/admin/people?role=admin",
+      "viewport": "mobile-360",
+      "width": 360,
+      "height": 800,
+      "file": "form--mobile-360.png",
+      "geometry": {
+        "title": "Ученики и группы",
+        "viewport": {
+          "width": 360,
+          "height": 800
+        },
+        "document": {
+          "width": 360,
+          "height": 2779
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": -2,
+          "width": 360,
+          "height": 2778.640625,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 0,
+          "y": 118.25,
+          "width": 360,
+          "height": 2658.390625,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 15px 24px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": -2,
+          "width": 360,
+          "height": 120.25,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(32, 35, 49) rgb(216, 219, 225)",
+          "radius": "0px",
+          "padding": "14px 14px 0px"
+        },
+        "panels": [
+          {
+            "x": 15,
+            "y": 685.640625,
+            "width": 330,
+            "height": 1990,
+            "background": "rgb(255, 255, 255)",
+            "color": "rgb(32, 35, 49)",
+            "border": "rgb(216, 219, 225)",
+            "radius": "10px",
+            "padding": "16px"
+          }
+        ]
+      },
+      "state": "first student editor"
+    },
+    {
+      "name": "today",
+      "route": "/admin?role=admin",
+      "viewport": "mobile-390",
+      "width": 390,
+      "height": 844,
+      "file": "today--mobile-390.png",
+      "geometry": {
+        "title": "Рабочий стол завуча",
+        "viewport": {
+          "width": 390,
+          "height": 844
+        },
+        "document": {
+          "width": 390,
+          "height": 946
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 390,
+          "height": 945.828125,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 0,
+          "y": 120.25,
+          "width": 390,
+          "height": 825.578125,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 15px 24px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 390,
+          "height": 120.25,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(32, 35, 49) rgb(216, 219, 225)",
+          "radius": "0px",
+          "padding": "14px 14px 0px"
+        },
+        "panels": []
+      }
+    },
+    {
+      "name": "journal",
+      "route": "/admin/journals?role=admin",
+      "viewport": "mobile-390",
+      "width": 390,
+      "height": 844,
+      "file": "journal--mobile-390.png",
+      "geometry": {
+        "title": "Журналы и оценки",
+        "viewport": {
+          "width": 390,
+          "height": 844
+        },
+        "document": {
+          "width": 390,
+          "height": 1008
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 390,
+          "height": 1007.640625,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 0,
+          "y": 120.25,
+          "width": 390,
+          "height": 887.390625,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 15px 24px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 390,
+          "height": 120.25,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(32, 35, 49) rgb(216, 219, 225)",
+          "radius": "0px",
+          "padding": "14px 14px 0px"
+        },
+        "panels": []
+      }
+    },
+    {
+      "name": "people",
+      "route": "/admin/people?role=admin",
+      "viewport": "mobile-390",
+      "width": 390,
+      "height": 844,
+      "file": "people--mobile-390.png",
+      "geometry": {
+        "title": "Ученики и группы",
+        "viewport": {
+          "width": 390,
+          "height": 844
+        },
+        "document": {
+          "width": 390,
+          "height": 3268
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 390,
+          "height": 3267.640625,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 0,
+          "y": 120.25,
+          "width": 390,
+          "height": 3147.390625,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 15px 24px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 390,
+          "height": 120.25,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(32, 35, 49) rgb(216, 219, 225)",
+          "radius": "0px",
+          "padding": "14px 14px 0px"
+        },
+        "panels": []
+      }
+    },
+    {
+      "name": "teachers",
+      "route": "/admin/teachers?role=admin",
+      "viewport": "mobile-390",
+      "width": 390,
+      "height": 844,
+      "file": "teachers--mobile-390.png",
+      "controlGeometry": {
+        "measuredAt": "2026-11-29",
+        "search": { "width": 360, "height": 44, "padding": "0px 12px" },
+        "icon": { "width": 16, "height": 16 },
+        "input": { "width": 310, "height": 19.5 },
+        "selects": { "count": 4, "width": 175.5, "height": 44, "padding": "0px 11px", "columns": 2 },
+        "classFilterDefault": "Все",
+        "horizontalOverflow": false
+      },
+      "geometry": {
+        "title": "Преподаватели",
+        "viewport": {
+          "width": 390,
+          "height": 844
+        },
+        "document": {
+          "width": 390,
+          "height": 2533
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 390,
+          "height": 2532.703125,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 0,
+          "y": 120.25,
+          "width": 390,
+          "height": 2412.453125,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 15px 24px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 390,
+          "height": 120.25,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(32, 35, 49) rgb(216, 219, 225)",
+          "radius": "0px",
+          "padding": "14px 14px 0px"
+        },
+        "panels": [
+          {
+            "x": 15,
+            "y": 718.203125,
+            "width": 360,
+            "height": 1708.5,
+            "background": "rgb(255, 255, 255)",
+            "color": "rgb(32, 35, 49)",
+            "border": "rgb(216, 219, 225)",
+            "radius": "10px",
+            "padding": "16px"
+          }
+        ]
+      }
+    },
+    {
+      "name": "access",
+      "route": "/admin/settings/access?role=admin",
+      "viewport": "mobile-390",
+      "width": 390,
+      "height": 844,
+      "file": "access--mobile-390.png",
+      "geometry": {
+        "title": "Пользователи и доступ",
+        "viewport": {
+          "width": 390,
+          "height": 844
+        },
+        "document": {
+          "width": 390,
+          "height": 844
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 390,
+          "height": 844,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 0,
+          "y": 120.25,
+          "width": 390,
+          "height": 539.890625,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 15px 24px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 390,
+          "height": 120.25,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(32, 35, 49) rgb(216, 219, 225)",
+          "radius": "0px",
+          "padding": "14px 14px 0px"
+        },
+        "panels": [
+          {
+            "x": 15,
+            "y": 434.140625,
+            "width": 360,
+            "height": 202,
+            "background": "rgb(255, 255, 255)",
+            "color": "rgb(32, 35, 49)",
+            "border": "rgb(216, 219, 225)",
+            "radius": "10px",
+            "padding": "16px"
+          }
+        ]
+      }
+    },
+    {
+      "name": "constructor",
+      "route": "/admin/schedule/constructor?role=admin",
+      "viewport": "mobile-390",
+      "width": 390,
+      "height": 844,
+      "file": "constructor--mobile-390.png",
+      "geometry": {
+        "title": "Конструктор расписанияРасписание",
+        "viewport": {
+          "width": 390,
+          "height": 844
+        },
+        "document": {
+          "width": 390,
+          "height": 1170
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 390,
+          "height": 1170.234375,
+          "background": "rgb(246, 248, 252)",
+          "color": "rgb(32, 35, 57)",
+          "border": "rgb(32, 35, 57)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 0,
+          "y": 120.25,
+          "width": 390,
+          "height": 1049.984375,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 57)",
+          "border": "rgb(32, 35, 57)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 390,
+          "height": 120.25,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 57)",
+          "border": "rgb(32, 35, 57) rgb(32, 35, 57) rgb(220, 226, 236)",
+          "radius": "0px",
+          "padding": "14px 14px 0px"
+        },
+        "panels": []
+      }
+    },
+    {
+      "name": "form",
+      "route": "/admin/people?role=admin",
+      "viewport": "mobile-390",
+      "width": 390,
+      "height": 844,
+      "file": "form--mobile-390.png",
+      "geometry": {
+        "title": "Ученики и группы",
+        "viewport": {
+          "width": 390,
+          "height": 844
+        },
+        "document": {
+          "width": 390,
+          "height": 2779
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 390,
+          "height": 2778.640625,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 0,
+          "y": 120.25,
+          "width": 390,
+          "height": 2658.390625,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 15px 24px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 390,
+          "height": 120.25,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(32, 35, 49) rgb(216, 219, 225)",
+          "radius": "0px",
+          "padding": "14px 14px 0px"
+        },
+        "panels": [
+          {
+            "x": 15,
+            "y": 687.640625,
+            "width": 360,
+            "height": 1990,
+            "background": "rgb(255, 255, 255)",
+            "color": "rgb(32, 35, 49)",
+            "border": "rgb(216, 219, 225)",
+            "radius": "10px",
+            "padding": "16px"
+          }
+        ]
+      },
+      "state": "first student editor"
+    },
+    {
+      "name": "today",
+      "route": "/admin?role=admin",
+      "viewport": "mobile-430",
+      "width": 430,
+      "height": 932,
+      "file": "today--mobile-430.png",
+      "geometry": {
+        "title": "Рабочий стол завуча",
+        "viewport": {
+          "width": 430,
+          "height": 932
+        },
+        "document": {
+          "width": 430,
+          "height": 932
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 430,
+          "height": 932,
+          "background": "rgb(245, 248, 249)",
+          "color": "rgb(21, 54, 66)",
+          "border": "rgb(21, 54, 66)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 0,
+          "y": 118.4375,
+          "width": 430,
+          "height": 753.890625,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(21, 54, 66)",
+          "border": "rgb(21, 54, 66)",
+          "radius": "0px",
+          "padding": "0px 15px 24px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 430,
+          "height": 118.4375,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(32, 35, 49) rgb(216, 219, 225)",
+          "radius": "0px",
+          "padding": "14px 14px 0px"
+        },
+        "panels": []
+      }
+    },
+    {
+      "name": "journal",
+      "route": "/admin/journals?role=admin",
+      "viewport": "mobile-430",
+      "width": 430,
+      "height": 932,
+      "file": "journal--mobile-430.png",
+      "geometry": {
+        "title": "Журналы и оценки",
+        "viewport": {
+          "width": 430,
+          "height": 932
+        },
+        "document": {
+          "width": 430,
+          "height": 1008
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 430,
+          "height": 1007.640625,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 0,
+          "y": 120.25,
+          "width": 430,
+          "height": 887.390625,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 15px 24px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 430,
+          "height": 120.25,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(32, 35, 49) rgb(216, 219, 225)",
+          "radius": "0px",
+          "padding": "14px 14px 0px"
+        },
+        "panels": []
+      }
+    },
+    {
+      "name": "people",
+      "route": "/admin/people?role=admin",
+      "viewport": "mobile-430",
+      "width": 430,
+      "height": 932,
+      "file": "people--mobile-430.png",
+      "geometry": {
+        "title": "Ученики и группы",
+        "viewport": {
+          "width": 430,
+          "height": 932
+        },
+        "document": {
+          "width": 430,
+          "height": 3260
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 430,
+          "height": 3260.140625,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 0,
+          "y": 120.25,
+          "width": 430,
+          "height": 3139.890625,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 15px 24px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 430,
+          "height": 120.25,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(32, 35, 49) rgb(216, 219, 225)",
+          "radius": "0px",
+          "padding": "14px 14px 0px"
+        },
+        "panels": []
+      }
+    },
+    {
+      "name": "teachers",
+      "route": "/admin/teachers?role=admin",
+      "viewport": "mobile-430",
+      "width": 430,
+      "height": 932,
+      "file": "teachers--mobile-430.png",
+      "geometry": {
+        "title": "Преподаватели",
+        "viewport": {
+          "width": 430,
+          "height": 932
+        },
+        "document": {
+          "width": 430,
+          "height": 2533
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 430,
+          "height": 2532.703125,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 0,
+          "y": 120.25,
+          "width": 430,
+          "height": 2412.453125,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 15px 24px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 430,
+          "height": 120.25,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(32, 35, 49) rgb(216, 219, 225)",
+          "radius": "0px",
+          "padding": "14px 14px 0px"
+        },
+        "panels": [
+          {
+            "x": 15,
+            "y": 718.203125,
+            "width": 400,
+            "height": 1708.5,
+            "background": "rgb(255, 255, 255)",
+            "color": "rgb(32, 35, 49)",
+            "border": "rgb(216, 219, 225)",
+            "radius": "10px",
+            "padding": "16px"
+          }
+        ]
+      }
+    },
+    {
+      "name": "access",
+      "route": "/admin/settings/access?role=admin",
+      "viewport": "mobile-430",
+      "width": 430,
+      "height": 932,
+      "file": "access--mobile-430.png",
+      "geometry": {
+        "title": "Пользователи и доступ",
+        "viewport": {
+          "width": 430,
+          "height": 932
+        },
+        "document": {
+          "width": 430,
+          "height": 932
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 430,
+          "height": 932,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 0,
+          "y": 120.25,
+          "width": 430,
+          "height": 521.890625,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 15px 24px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 430,
+          "height": 120.25,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(32, 35, 49) rgb(216, 219, 225)",
+          "radius": "0px",
+          "padding": "14px 14px 0px"
+        },
+        "panels": [
+          {
+            "x": 15,
+            "y": 434.140625,
+            "width": 400,
+            "height": 184,
+            "background": "rgb(255, 255, 255)",
+            "color": "rgb(32, 35, 49)",
+            "border": "rgb(216, 219, 225)",
+            "radius": "10px",
+            "padding": "16px"
+          }
+        ]
+      }
+    },
+    {
+      "name": "constructor",
+      "route": "/admin/schedule/constructor?role=admin",
+      "viewport": "mobile-430",
+      "width": 430,
+      "height": 932,
+      "file": "constructor--mobile-430.png",
+      "geometry": {
+        "title": "Конструктор расписанияРасписание",
+        "viewport": {
+          "width": 430,
+          "height": 932
+        },
+        "document": {
+          "width": 430,
+          "height": 1201
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 430,
+          "height": 1200.75,
+          "background": "rgb(246, 248, 252)",
+          "color": "rgb(32, 35, 57)",
+          "border": "rgb(32, 35, 57)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 0,
+          "y": 120.25,
+          "width": 430,
+          "height": 1080.5,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 57)",
+          "border": "rgb(32, 35, 57)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 430,
+          "height": 120.25,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 57)",
+          "border": "rgb(32, 35, 57) rgb(32, 35, 57) rgb(220, 226, 236)",
+          "radius": "0px",
+          "padding": "14px 14px 0px"
+        },
+        "panels": []
+      }
+    },
+    {
+      "name": "form",
+      "route": "/admin/people?role=admin",
+      "viewport": "mobile-430",
+      "width": 430,
+      "height": 932,
+      "file": "form--mobile-430.png",
+      "geometry": {
+        "title": "Ученики и группы",
+        "viewport": {
+          "width": 430,
+          "height": 932
+        },
+        "document": {
+          "width": 430,
+          "height": 2779
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 430,
+          "height": 2778.640625,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 0,
+          "y": 120.25,
+          "width": 430,
+          "height": 2658.390625,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 15px 24px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 430,
+          "height": 120.25,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(32, 35, 49) rgb(216, 219, 225)",
+          "radius": "0px",
+          "padding": "14px 14px 0px"
+        },
+        "panels": [
+          {
+            "x": 15,
+            "y": 687.640625,
+            "width": 400,
+            "height": 1990,
+            "background": "rgb(255, 255, 255)",
+            "color": "rgb(32, 35, 49)",
+            "border": "rgb(216, 219, 225)",
+            "radius": "10px",
+            "padding": "16px"
+          }
+        ]
+      },
+      "state": "first student editor"
+    },
+    {
+      "name": "today",
+      "route": "/admin?role=admin",
+      "viewport": "tablet-768",
+      "width": 768,
+      "height": 1024,
+      "file": "today--tablet-768.png",
+      "geometry": {
+        "title": "Рабочий стол завуча",
+        "viewport": {
+          "width": 768,
+          "height": 1024
+        },
+        "document": {
+          "width": 768,
+          "height": 1024
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 768,
+          "height": 1024,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 0,
+          "y": 120.25,
+          "width": 768,
+          "height": 449.015625,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 15px 24px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 768,
+          "height": 120.25,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(32, 35, 49) rgb(216, 219, 225)",
+          "radius": "0px",
+          "padding": "14px 14px 0px"
+        },
+        "panels": []
+      }
+    },
+    {
+      "name": "journal",
+      "route": "/admin/journals?role=admin",
+      "viewport": "tablet-768",
+      "width": 768,
+      "height": 1024,
+      "file": "journal--tablet-768.png",
+      "geometry": {
+        "title": "Журналы и оценки",
+        "viewport": {
+          "width": 768,
+          "height": 1024
+        },
+        "document": {
+          "width": 768,
+          "height": 1024
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 768,
+          "height": 1024,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 0,
+          "y": 120.25,
+          "width": 768,
+          "height": 628,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 15px 24px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 768,
+          "height": 120.25,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(32, 35, 49) rgb(216, 219, 225)",
+          "radius": "0px",
+          "padding": "14px 14px 0px"
+        },
+        "panels": []
+      }
+    },
+    {
+      "name": "people",
+      "route": "/admin/people?role=admin",
+      "viewport": "tablet-768",
+      "width": 768,
+      "height": 1024,
+      "file": "people--tablet-768.png",
+      "geometry": {
+        "title": "Ученики и группы",
+        "viewport": {
+          "width": 768,
+          "height": 1024
+        },
+        "document": {
+          "width": 768,
+          "height": 2433
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 768,
+          "height": 2432.75,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 0,
+          "y": 120.25,
+          "width": 768,
+          "height": 2312.5,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 15px 24px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 768,
+          "height": 120.25,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(32, 35, 49) rgb(216, 219, 225)",
+          "radius": "0px",
+          "padding": "14px 14px 0px"
+        },
+        "panels": []
+      }
+    },
+    {
+      "name": "teachers",
+      "route": "/admin/teachers?role=admin",
+      "viewport": "tablet-768",
+      "width": 768,
+      "height": 1024,
+      "file": "teachers--tablet-768.png",
+      "geometry": {
+        "title": "Преподаватели",
+        "viewport": {
+          "width": 768,
+          "height": 1024
+        },
+        "document": {
+          "width": 768,
+          "height": 1809
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 768,
+          "height": 1808.546875,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 0,
+          "y": 120.25,
+          "width": 768,
+          "height": 1688.296875,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 15px 24px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 768,
+          "height": 120.25,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(32, 35, 49) rgb(216, 219, 225)",
+          "radius": "0px",
+          "padding": "14px 14px 0px"
+        },
+        "panels": [
+          {
+            "x": 15,
+            "y": 429.046875,
+            "width": 738,
+            "height": 1287.5,
+            "background": "rgb(255, 255, 255)",
+            "color": "rgb(32, 35, 49)",
+            "border": "rgb(216, 219, 225)",
+            "radius": "10px",
+            "padding": "20px"
+          }
+        ]
+      }
+    },
+    {
+      "name": "access",
+      "route": "/admin/settings/access?role=admin",
+      "viewport": "tablet-768",
+      "width": 768,
+      "height": 1024,
+      "file": "access--tablet-768.png",
+      "geometry": {
+        "title": "Пользователи и доступ",
+        "viewport": {
+          "width": 768,
+          "height": 1024
+        },
+        "document": {
+          "width": 768,
+          "height": 1024
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 768,
+          "height": 1024,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 0,
+          "y": 120.25,
+          "width": 768,
+          "height": 405.890625,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 15px 24px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 768,
+          "height": 120.25,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(32, 35, 49) rgb(216, 219, 225)",
+          "radius": "0px",
+          "padding": "14px 14px 0px"
+        },
+        "panels": [
+          {
+            "x": 15,
+            "y": 344.640625,
+            "width": 738,
+            "height": 157.5,
+            "background": "rgb(255, 255, 255)",
+            "color": "rgb(32, 35, 49)",
+            "border": "rgb(216, 219, 225)",
+            "radius": "10px",
+            "padding": "20px"
+          }
+        ]
+      }
+    },
+    {
+      "name": "constructor",
+      "route": "/admin/schedule/constructor?role=admin",
+      "viewport": "tablet-768",
+      "width": 768,
+      "height": 1024,
+      "file": "constructor--tablet-768.png",
+      "geometry": {
+        "title": "Конструктор расписанияРасписание",
+        "viewport": {
+          "width": 768,
+          "height": 1024
+        },
+        "document": {
+          "width": 768,
+          "height": 1219
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 768,
+          "height": 1218.75,
+          "background": "rgb(246, 248, 252)",
+          "color": "rgb(32, 35, 57)",
+          "border": "rgb(32, 35, 57)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 0,
+          "y": 120.25,
+          "width": 768,
+          "height": 1098.5,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 57)",
+          "border": "rgb(32, 35, 57)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 768,
+          "height": 120.25,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 57)",
+          "border": "rgb(32, 35, 57) rgb(32, 35, 57) rgb(220, 226, 236)",
+          "radius": "0px",
+          "padding": "14px 14px 0px"
+        },
+        "panels": []
+      }
+    },
+    {
+      "name": "form",
+      "route": "/admin/people?role=admin",
+      "viewport": "tablet-768",
+      "width": 768,
+      "height": 1024,
+      "file": "form--tablet-768.png",
+      "geometry": {
+        "title": "Ученики и группы",
+        "viewport": {
+          "width": 768,
+          "height": 1024
+        },
+        "document": {
+          "width": 768,
+          "height": 2522
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 768,
+          "height": 2521.75,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 0,
+          "y": 120.25,
+          "width": 768,
+          "height": 2401.5,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 15px 24px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 768,
+          "height": 120.25,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(32, 35, 49) rgb(216, 219, 225)",
+          "radius": "0px",
+          "padding": "14px 14px 0px"
+        },
+        "panels": [
+          {
+            "x": 15,
+            "y": 434.25,
+            "width": 738,
+            "height": 1998,
+            "background": "rgb(255, 255, 255)",
+            "color": "rgb(32, 35, 49)",
+            "border": "rgb(216, 219, 225)",
+            "radius": "10px",
+            "padding": "20px"
+          }
+        ]
+      },
+      "state": "first student editor"
+    },
+    {
+      "name": "today",
+      "route": "/admin?role=admin",
+      "viewport": "desktop-1366",
+      "width": 1366,
+      "height": 768,
+      "file": "today--desktop-1366.png",
+      "geometry": {
+        "title": "Рабочий стол завуча",
+        "viewport": {
+          "width": 1366,
+          "height": 768
+        },
+        "document": {
+          "width": 1366,
+          "height": 768
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1366,
+          "height": 768,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 220,
+          "y": 0,
+          "width": 1146,
+          "height": 457.015625,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 26px 26px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 220,
+          "height": 768,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(216, 219, 225) rgb(32, 35, 49) rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "25px 13px 16px"
+        },
+        "panels": []
+      }
+    },
+    {
+      "name": "journal",
+      "route": "/admin/journals?role=admin",
+      "viewport": "desktop-1366",
+      "width": 1366,
+      "height": 768,
+      "file": "journal--desktop-1366.png",
+      "geometry": {
+        "title": "Журналы и оценки",
+        "viewport": {
+          "width": 1366,
+          "height": 768
+        },
+        "document": {
+          "width": 1366,
+          "height": 768
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1366,
+          "height": 768,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 58,
+          "y": 0,
+          "width": 1308,
+          "height": 619.5,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 26px 26px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 58,
+          "height": 768,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(216, 219, 225) rgb(32, 35, 49) rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "25px 9px 16px"
+        },
+        "panels": []
+      }
+    },
+    {
+      "name": "people",
+      "route": "/admin/people?role=admin",
+      "viewport": "desktop-1366",
+      "width": 1366,
+      "height": 768,
+      "file": "people--desktop-1366.png",
+      "geometry": {
+        "title": "Ученики и группы",
+        "viewport": {
+          "width": 1366,
+          "height": 768
+        },
+        "document": {
+          "width": 1366,
+          "height": 1895
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1366,
+          "height": 1895,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 220,
+          "y": 0,
+          "width": 1146,
+          "height": 1895,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 26px 26px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 220,
+          "height": 768,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(216, 219, 225) rgb(32, 35, 49) rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "25px 13px 16px"
+        },
+        "panels": []
+      }
+    },
+    {
+      "name": "teachers",
+      "route": "/admin/teachers?role=admin",
+      "viewport": "desktop-1366",
+      "width": 1366,
+      "height": 768,
+      "file": "teachers--desktop-1366.png",
+      "geometry": {
+        "title": "Преподаватели",
+        "viewport": {
+          "width": 1366,
+          "height": 768
+        },
+        "document": {
+          "width": 1366,
+          "height": 1605
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1366,
+          "height": 1605.265625,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 220,
+          "y": 0,
+          "width": 1146,
+          "height": 1605.265625,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 26px 26px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 220,
+          "height": 768,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(216, 219, 225) rgb(32, 35, 49) rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "25px 13px 16px"
+        },
+        "panels": [
+          {
+            "x": 246,
+            "y": 261.265625,
+            "width": 1094,
+            "height": 1250,
+            "background": "rgb(255, 255, 255)",
+            "color": "rgb(32, 35, 49)",
+            "border": "rgb(216, 219, 225)",
+            "radius": "10px",
+            "padding": "20px"
+          }
+        ]
+      }
+    },
+    {
+      "name": "access",
+      "route": "/admin/settings/access?role=admin",
+      "viewport": "desktop-1366",
+      "width": 1366,
+      "height": 768,
+      "file": "access--desktop-1366.png",
+      "geometry": {
+        "title": "Пользователи и доступ",
+        "viewport": {
+          "width": 1366,
+          "height": 768
+        },
+        "document": {
+          "width": 1366,
+          "height": 768
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1366,
+          "height": 768,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 220,
+          "y": 0,
+          "width": 1146,
+          "height": 414.296875,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 26px 26px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 220,
+          "height": 768,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(216, 219, 225) rgb(32, 35, 49) rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "25px 13px 16px"
+        },
+        "panels": [
+          {
+            "x": 246,
+            "y": 230.796875,
+            "width": 1094,
+            "height": 157.5,
+            "background": "rgb(255, 255, 255)",
+            "color": "rgb(32, 35, 49)",
+            "border": "rgb(216, 219, 225)",
+            "radius": "10px",
+            "padding": "20px"
+          }
+        ]
+      }
+    },
+    {
+      "name": "constructor",
+      "route": "/admin/schedule/constructor?role=admin",
+      "viewport": "desktop-1366",
+      "width": 1366,
+      "height": 768,
+      "file": "constructor--desktop-1366.png",
+      "geometry": {
+        "title": "Конструктор расписанияРасписание",
+        "viewport": {
+          "width": 1366,
+          "height": 768
+        },
+        "document": {
+          "width": 1366,
+          "height": 843
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1366,
+          "height": 842.5,
+          "background": "rgb(246, 248, 252)",
+          "color": "rgb(32, 35, 57)",
+          "border": "rgb(32, 35, 57)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 58,
+          "y": 0,
+          "width": 1308,
+          "height": 842.5,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 57)",
+          "border": "rgb(32, 35, 57)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 58,
+          "height": 768,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 57)",
+          "border": "rgb(32, 35, 57) rgb(220, 226, 236) rgb(32, 35, 57) rgb(32, 35, 57)",
+          "radius": "0px",
+          "padding": "25px 9px 16px"
+        },
+        "panels": []
+      }
+    },
+    {
+      "name": "form",
+      "route": "/admin/people?role=admin",
+      "viewport": "desktop-1366",
+      "width": 1366,
+      "height": 768,
+      "file": "form--desktop-1366.png",
+      "geometry": {
+        "title": "Ученики и группы",
+        "viewport": {
+          "width": 1366,
+          "height": 768
+        },
+        "document": {
+          "width": 1366,
+          "height": 2408
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1366,
+          "height": 2407.5,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 220,
+          "y": 0,
+          "width": 1146,
+          "height": 2407.5,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 26px 26px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 220,
+          "height": 768,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(216, 219, 225) rgb(32, 35, 49) rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "25px 13px 16px"
+        },
+        "panels": [
+          {
+            "x": 246,
+            "y": 318,
+            "width": 1094,
+            "height": 1998,
+            "background": "rgb(255, 255, 255)",
+            "color": "rgb(32, 35, 49)",
+            "border": "rgb(216, 219, 225)",
+            "radius": "10px",
+            "padding": "20px"
+          }
+        ]
+      },
+      "state": "first student editor"
+    },
+    {
+      "name": "today",
+      "route": "/admin?role=admin",
+      "viewport": "desktop-1440",
+      "width": 1440,
+      "height": 900,
+      "file": "today--desktop-1440.png",
+      "geometry": {
+        "title": "Рабочий стол завуча",
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        },
+        "document": {
+          "width": 1440,
+          "height": 900
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1440,
+          "height": 900,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 220,
+          "y": 0,
+          "width": 1220,
+          "height": 457.015625,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 26px 26px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 220,
+          "height": 900,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(216, 219, 225) rgb(32, 35, 49) rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "25px 13px 16px"
+        },
+        "panels": []
+      }
+    },
+    {
+      "name": "journal",
+      "route": "/admin/journals?role=admin",
+      "viewport": "desktop-1440",
+      "width": 1440,
+      "height": 900,
+      "file": "journal--desktop-1440.png",
+      "geometry": {
+        "title": "Журналы и оценки",
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        },
+        "document": {
+          "width": 1440,
+          "height": 900
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1440,
+          "height": 900,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 58,
+          "y": 0,
+          "width": 1382,
+          "height": 619.5,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 26px 26px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 58,
+          "height": 900,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(216, 219, 225) rgb(32, 35, 49) rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "25px 9px 16px"
+        },
+        "panels": []
+      }
+    },
+    {
+      "name": "people",
+      "route": "/admin/people?role=admin",
+      "viewport": "desktop-1440",
+      "width": 1440,
+      "height": 900,
+      "file": "people--desktop-1440.png",
+      "geometry": {
+        "title": "Ученики и группы",
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        },
+        "document": {
+          "width": 1440,
+          "height": 1865
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1440,
+          "height": 1864.5,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 220,
+          "y": 0,
+          "width": 1220,
+          "height": 1864.5,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 26px 26px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 220,
+          "height": 900,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(216, 219, 225) rgb(32, 35, 49) rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "25px 13px 16px"
+        },
+        "panels": []
+      }
+    },
+    {
+      "name": "teachers",
+      "route": "/admin/teachers?role=admin",
+      "viewport": "desktop-1440",
+      "width": 1440,
+      "height": 900,
+      "file": "teachers--desktop-1440.png",
+      "controlGeometry": {
+        "measuredAt": "2026-11-29",
+        "search": { "width": 187.15625, "height": 40, "padding": "0px 12px" },
+        "icon": { "width": 16, "height": 16 },
+        "input": { "width": 137.15625, "height": 19.5 },
+        "selects": { "count": 4, "width": 187.171875, "height": 40, "padding": "0px 11px" },
+        "classFilterDefault": "Все",
+        "horizontalOverflow": false
+      },
+      "geometry": {
+        "title": "Преподаватели",
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        },
+        "document": {
+          "width": 1440,
+          "height": 1605
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1440,
+          "height": 1605.265625,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 220,
+          "y": 0,
+          "width": 1220,
+          "height": 1605.265625,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 26px 26px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 220,
+          "height": 900,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(216, 219, 225) rgb(32, 35, 49) rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "25px 13px 16px"
+        },
+        "panels": [
+          {
+            "x": 246,
+            "y": 261.265625,
+            "width": 1168,
+            "height": 1250,
+            "background": "rgb(255, 255, 255)",
+            "color": "rgb(32, 35, 49)",
+            "border": "rgb(216, 219, 225)",
+            "radius": "10px",
+            "padding": "20px"
+          }
+        ]
+      }
+    },
+    {
+      "name": "access",
+      "route": "/admin/settings/access?role=admin",
+      "viewport": "desktop-1440",
+      "width": 1440,
+      "height": 900,
+      "file": "access--desktop-1440.png",
+      "geometry": {
+        "title": "Пользователи и доступ",
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        },
+        "document": {
+          "width": 1440,
+          "height": 900
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1440,
+          "height": 900,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 220,
+          "y": 0,
+          "width": 1220,
+          "height": 414.296875,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 26px 26px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 220,
+          "height": 900,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(216, 219, 225) rgb(32, 35, 49) rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "25px 13px 16px"
+        },
+        "panels": [
+          {
+            "x": 246,
+            "y": 230.796875,
+            "width": 1168,
+            "height": 157.5,
+            "background": "rgb(255, 255, 255)",
+            "color": "rgb(32, 35, 49)",
+            "border": "rgb(216, 219, 225)",
+            "radius": "10px",
+            "padding": "20px"
+          }
+        ]
+      }
+    },
+    {
+      "name": "constructor",
+      "route": "/admin/schedule/constructor?role=admin",
+      "viewport": "desktop-1440",
+      "width": 1440,
+      "height": 900,
+      "file": "constructor--desktop-1440.png",
+      "geometry": {
+        "title": "Конструктор расписанияРасписание",
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        },
+        "document": {
+          "width": 1440,
+          "height": 975
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1440,
+          "height": 974.5,
+          "background": "rgb(246, 248, 252)",
+          "color": "rgb(32, 35, 57)",
+          "border": "rgb(32, 35, 57)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 58,
+          "y": 0,
+          "width": 1382,
+          "height": 974.5,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 57)",
+          "border": "rgb(32, 35, 57)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 58,
+          "height": 900,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 57)",
+          "border": "rgb(32, 35, 57) rgb(220, 226, 236) rgb(32, 35, 57) rgb(32, 35, 57)",
+          "radius": "0px",
+          "padding": "25px 9px 16px"
+        },
+        "panels": []
+      }
+    },
+    {
+      "name": "form",
+      "route": "/admin/people?role=admin",
+      "viewport": "desktop-1440",
+      "width": 1440,
+      "height": 900,
+      "file": "form--desktop-1440.png",
+      "geometry": {
+        "title": "Ученики и группы",
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        },
+        "document": {
+          "width": 1440,
+          "height": 2359
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1440,
+          "height": 2358.5,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 220,
+          "y": 0,
+          "width": 1220,
+          "height": 2358.5,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 26px 26px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 220,
+          "height": 900,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(216, 219, 225) rgb(32, 35, 49) rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "25px 13px 16px"
+        },
+        "panels": [
+          {
+            "x": 246,
+            "y": 269,
+            "width": 1168,
+            "height": 1998,
+            "background": "rgb(255, 255, 255)",
+            "color": "rgb(32, 35, 49)",
+            "border": "rgb(216, 219, 225)",
+            "radius": "10px",
+            "padding": "20px"
+          }
+        ]
+      },
+      "state": "first student editor"
+    },
+    {
+      "name": "today",
+      "route": "/admin?role=admin",
+      "viewport": "wide-1920",
+      "width": 1920,
+      "height": 1080,
+      "file": "today--wide-1920.png",
+      "geometry": {
+        "title": "Рабочий стол завуча",
+        "viewport": {
+          "width": 1920,
+          "height": 1080
+        },
+        "document": {
+          "width": 1920,
+          "height": 1080
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1920,
+          "height": 1080,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 220,
+          "y": 0,
+          "width": 1700,
+          "height": 435.171875,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 26px 26px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 220,
+          "height": 1080,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(216, 219, 225) rgb(32, 35, 49) rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "25px 13px 16px"
+        },
+        "panels": []
+      }
+    },
+    {
+      "name": "journal",
+      "route": "/admin/journals?role=admin",
+      "viewport": "wide-1920",
+      "width": 1920,
+      "height": 1080,
+      "file": "journal--wide-1920.png",
+      "geometry": {
+        "title": "Журналы и оценки",
+        "viewport": {
+          "width": 1920,
+          "height": 1080
+        },
+        "document": {
+          "width": 1920,
+          "height": 1080
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1920,
+          "height": 1080,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 89,
+          "y": 0,
+          "width": 1800,
+          "height": 619.5,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 26px 26px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 58,
+          "height": 1080,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(216, 219, 225) rgb(32, 35, 49) rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "25px 9px 16px"
+        },
+        "panels": []
+      }
+    },
+    {
+      "name": "people",
+      "route": "/admin/people?role=admin",
+      "viewport": "wide-1920",
+      "width": 1920,
+      "height": 1080,
+      "file": "people--wide-1920.png",
+      "geometry": {
+        "title": "Ученики и группы",
+        "viewport": {
+          "width": 1920,
+          "height": 1080
+        },
+        "document": {
+          "width": 1920,
+          "height": 1865
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1920,
+          "height": 1864.5,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 220,
+          "y": 0,
+          "width": 1700,
+          "height": 1864.5,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 26px 26px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 220,
+          "height": 1080,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(216, 219, 225) rgb(32, 35, 49) rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "25px 13px 16px"
+        },
+        "panels": []
+      }
+    },
+    {
+      "name": "teachers",
+      "route": "/admin/teachers?role=admin",
+      "viewport": "wide-1920",
+      "width": 1920,
+      "height": 1080,
+      "file": "teachers--wide-1920.png",
+      "controlGeometry": {
+        "measuredAt": "2026-11-29",
+        "search": { "width": 267.15625, "height": 40, "padding": "0px 12px" },
+        "icon": { "width": 16, "height": 16 },
+        "input": { "width": 217.15625, "height": 19.5 },
+        "selects": { "count": 4, "width": 267.171875, "height": 40, "padding": "0px 11px" },
+        "classFilterDefault": "Все",
+        "horizontalOverflow": false
+      },
+      "geometry": {
+        "title": "Преподаватели",
+        "viewport": {
+          "width": 1920,
+          "height": 1080
+        },
+        "document": {
+          "width": 1920,
+          "height": 1605
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1920,
+          "height": 1605.265625,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 220,
+          "y": 0,
+          "width": 1700,
+          "height": 1605.265625,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 26px 26px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 220,
+          "height": 1080,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(216, 219, 225) rgb(32, 35, 49) rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "25px 13px 16px"
+        },
+        "panels": [
+          {
+            "x": 246,
+            "y": 261.265625,
+            "width": 1648,
+            "height": 1250,
+            "background": "rgb(255, 255, 255)",
+            "color": "rgb(32, 35, 49)",
+            "border": "rgb(216, 219, 225)",
+            "radius": "10px",
+            "padding": "20px"
+          }
+        ]
+      }
+    },
+    {
+      "name": "access",
+      "route": "/admin/settings/access?role=admin",
+      "viewport": "wide-1920",
+      "width": 1920,
+      "height": 1080,
+      "file": "access--wide-1920.png",
+      "geometry": {
+        "title": "Пользователи и доступ",
+        "viewport": {
+          "width": 1920,
+          "height": 1080
+        },
+        "document": {
+          "width": 1920,
+          "height": 1080
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1920,
+          "height": 1080,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 220,
+          "y": 0,
+          "width": 1700,
+          "height": 414.296875,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 26px 26px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 220,
+          "height": 1080,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(216, 219, 225) rgb(32, 35, 49) rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "25px 13px 16px"
+        },
+        "panels": [
+          {
+            "x": 246,
+            "y": 230.796875,
+            "width": 1648,
+            "height": 157.5,
+            "background": "rgb(255, 255, 255)",
+            "color": "rgb(32, 35, 49)",
+            "border": "rgb(216, 219, 225)",
+            "radius": "10px",
+            "padding": "20px"
+          }
+        ]
+      }
+    },
+    {
+      "name": "constructor",
+      "route": "/admin/schedule/constructor?role=admin",
+      "viewport": "wide-1920",
+      "width": 1920,
+      "height": 1080,
+      "file": "constructor--wide-1920.png",
+      "geometry": {
+        "title": "Конструктор расписанияРасписание",
+        "viewport": {
+          "width": 1920,
+          "height": 1080
+        },
+        "document": {
+          "width": 1920,
+          "height": 1155
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1920,
+          "height": 1154.5,
+          "background": "rgb(246, 248, 252)",
+          "color": "rgb(32, 35, 57)",
+          "border": "rgb(32, 35, 57)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 58,
+          "y": 0,
+          "width": 1862,
+          "height": 1154.5,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 57)",
+          "border": "rgb(32, 35, 57)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 58,
+          "height": 1080,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 57)",
+          "border": "rgb(32, 35, 57) rgb(220, 226, 236) rgb(32, 35, 57) rgb(32, 35, 57)",
+          "radius": "0px",
+          "padding": "25px 9px 16px"
+        },
+        "panels": []
+      }
+    },
+    {
+      "name": "form",
+      "route": "/admin/people?role=admin",
+      "viewport": "wide-1920",
+      "width": 1920,
+      "height": 1080,
+      "file": "form--wide-1920.png",
+      "geometry": {
+        "title": "Ученики и группы",
+        "viewport": {
+          "width": 1920,
+          "height": 1080
+        },
+        "document": {
+          "width": 1920,
+          "height": 2359
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1920,
+          "height": 2358.5,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 220,
+          "y": 0,
+          "width": 1700,
+          "height": 2358.5,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 26px 26px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 220,
+          "height": 1080,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(216, 219, 225) rgb(32, 35, 49) rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "25px 13px 16px"
+        },
+        "panels": [
+          {
+            "x": 246,
+            "y": 269,
+            "width": 1648,
+            "height": 1998,
+            "background": "rgb(255, 255, 255)",
+            "color": "rgb(32, 35, 49)",
+            "border": "rgb(216, 219, 225)",
+            "radius": "10px",
+            "padding": "20px"
+          }
+        ]
+      },
+      "state": "first student editor"
+    },
+    {
+      "name": "teachers-long-names",
+      "route": "/admin/teachers?role=admin",
+      "width": 1440,
+      "height": 900,
+      "longNames": true,
+      "viewport": "stress",
+      "file": "teachers-long-names--stress.png",
+      "controlGeometry": {
+        "measuredAt": "2026-11-29",
+        "search": { "width": 187.15625, "height": 40, "padding": "0px 12px" },
+        "selects": { "count": 4, "width": 187.171875, "height": 40, "padding": "0px 11px" },
+        "classFilterDefault": "Все",
+        "horizontalOverflow": false
+      },
+      "syntheticVisualStress": true
+    },
+    {
+      "name": "people-increased-type",
+      "route": "/admin/people?role=admin",
+      "width": 390,
+      "height": 844,
+      "zoom": 1.25,
+      "viewport": "stress",
+      "file": "people-increased-type--stress.png",
+      "syntheticVisualStress": true
+    },
+    {
+      "name": "constructor-increased-type",
+      "route": "/admin/schedule/constructor?role=admin",
+      "width": 1366,
+      "height": 768,
+      "zoom": 1.25,
+      "viewport": "stress",
+      "file": "constructor-increased-type--stress.png",
+      "syntheticVisualStress": true
+    },
+    {
+      "name": "form-increased-type",
+      "route": "/admin/people?role=admin",
+      "width": 1440,
+      "height": 900,
+      "zoom": 1.25,
+      "openForm": true,
+      "viewport": "stress",
+      "file": "form-increased-type--stress.png",
+      "syntheticVisualStress": true
+    }
+  ],
+  "errors": []
+}

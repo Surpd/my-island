@@ -70,6 +70,39 @@ const fixture = {
   ],
 };
 
+const accessTitle = 'Пользователи и доступ';
+const accessPath = '/admin/settings/access';
+
+test('mobile section menu opens access directly and closes after selection', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route('**/api/admin/access**', (route) => route.fulfill({ json: fixture }));
+  await page.goto('/admin/settings?role=admin');
+
+  const openMenu = page.getByRole('button', { name: 'Все разделы', exact: true });
+  const menu = page.getByRole('dialog', { name: 'Разделы школы' });
+  const menuNav = menu.getByRole('navigation', { name: 'Все разделы школы' });
+  const access = menuNav.getByRole('button', { name: accessTitle, exact: true });
+
+  await expect(menu).toBeHidden();
+  await openMenu.click();
+  await expect(menu).toBeVisible();
+  await expect(access).toHaveCount(1);
+  await menu.getByRole('button', { name: 'Закрыть меню', exact: true }).click();
+  await expect(menu).toBeHidden();
+
+  await openMenu.click();
+  await access.click();
+  await expect(page).toHaveURL(new RegExp(`#${accessPath}$`));
+  await expect(menu).toBeHidden();
+  await expect(page.getByRole('heading', { name: 'Заявки на подключение' })).toBeVisible();
+
+  await openMenu.click();
+  await expect(menuNav.locator('[aria-current="page"]')).toHaveCount(1);
+  await expect(access).toHaveAttribute('aria-current', 'page');
+  await access.click();
+  await expect(menu).toBeHidden();
+});
+
 test('access workflows render synthetic records and send reviewed decisions', async ({
   page,
 }) => {
@@ -85,7 +118,22 @@ test('access workflows render synthetic records and send reviewed decisions', as
     return route.fulfill({ json: { ok: true } });
   });
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto('/admin/settings/access?role=admin');
+  await page.goto('/admin/journals?role=admin');
+  await page.mouse.move(800, 200);
+  const sidebar = page.locator('.admin-console-sidebar');
+  const sidebarNav = sidebar.getByRole('navigation', { name: 'Основные разделы' });
+  const access = sidebarNav.getByRole('button', { name: accessTitle, exact: true });
+  await expect(sidebar).toHaveClass(/\bis-collapsed\b/);
+  await expect(access).toHaveCount(1);
+  await expect(access).toBeVisible();
+  await access.click();
+  await expect(page).toHaveURL(new RegExp(`#${accessPath}$`));
+  await expect(sidebarNav.locator('[aria-current="page"]')).toHaveCount(1);
+  await expect(access).toHaveAttribute('aria-current', 'page');
+
+  const tabs = page.getByRole('navigation', { name: accessTitle, exact: true });
+  await expect(tabs.getByRole('button')).toHaveText(['Заявки', 'Аккаунты', 'Администраторы']);
+  await expect(tabs.getByRole('button', { name: 'Заявки', exact: true })).toHaveAttribute('aria-current', 'page');
   await expect(
     page.getByRole('heading', { name: 'Заявки на подключение' }),
   ).toBeVisible();
@@ -99,7 +147,8 @@ test('access workflows render synthetic records and send reviewed decisions', as
   await page.getByRole('button', { name: 'Подтвердить связь' }).click();
   await expect.poll(() => writes.length).toBe(1);
   expect(writes[0].body).toEqual({ decision: 'approve', identity_id: 'i2' });
-  await page.getByRole('button', { name: 'Аккаунты', exact: true }).click();
+  await tabs.getByRole('button', { name: 'Аккаунты', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Аккаунты', exact: true })).toBeVisible();
   await page.getByRole('button', { name: /Тестовая Анна/ }).click();
   await expect(page.getByLabel('Карточка аккаунта')).toContainText(
     'example_teacher',
@@ -108,9 +157,10 @@ test('access workflows render synthetic records and send reviewed decisions', as
     path: resolve(shots, 'access-account.png'),
     fullPage: true,
   });
-  await page
+  await tabs
     .getByRole('button', { name: 'Администраторы', exact: true })
     .click();
+  await expect(page.getByRole('heading', { name: 'Администраторы', exact: true })).toBeVisible();
   await page.getByRole('button', { name: /Тестовая Анна/ }).click();
   await page.getByRole('button', { name: 'Назначить администратором' }).click();
   await expect(
@@ -130,6 +180,9 @@ test('access workflows render synthetic records and send reviewed decisions', as
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(390);
+  await page.goto(`${accessPath}?role=admin&identity_id=i1`);
+  await expect(page.getByRole('heading', { name: 'Аккаунты', exact: true })).toBeVisible();
+  await expect(page.getByLabel('Карточка аккаунта')).toContainText('example_teacher');
 });
 
 test('unconfirmed Mini App offers bot registration', async ({ page }) => {

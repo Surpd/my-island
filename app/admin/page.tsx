@@ -3,7 +3,7 @@
 
 import { ArchitectureCheck } from '../../components/architecture-check';
 import { selectSchoolAdminSession } from '../../components/admin-session';
-import { useEffect, useRef, useState, type SyntheticEvent } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type SyntheticEvent } from 'react';
 import dynamic from 'next/dynamic';
 import {
   AlertTriangle,
@@ -17,6 +17,7 @@ import {
   Search,
   Server,
   Settings,
+  ShieldCheck,
   GraduationCap,
   UserRoundCog,
   Menu,
@@ -59,8 +60,15 @@ const nav = [
   { href: '/admin/journals', label: 'Журналы и оценки', icon: BookOpen },
   { href: '/admin/teachers', label: 'Преподаватели', icon: UserRoundCog },
   { href: '/admin/preview', label: 'Предпросмотр', icon: Search },
+  { href: '/admin/settings/access', label: 'Пользователи и доступ', icon: ShieldCheck },
   { href: '/admin/settings', label: 'Настройки', icon: Settings },
 ];
+function navigationSection(path: string) {
+  if (path.startsWith('/admin/schedule/')) return '/admin/schedule/constructor';
+  if (path === '/admin/system') return '/admin/settings';
+  return nav.find(item => path === item.href || (item.href !== '/admin' && path.startsWith(item.href + '/')))?.href;
+}
+
 function localDevAuth() {
   if (typeof window === 'undefined') return null;
   if (schoolMode) return null;
@@ -215,9 +223,9 @@ function DiagnosticLogin({ onLoggedIn }: { onLoggedIn: () => void }) {
   return <main className="admin-login"><section className="admin-login-card">
     <p className="admin-eyebrow">MY ISLAND / CODEX</p><h1>Диагностический вход</h1>
     <p>Только просмотр. Имена учеников, оценки и ссылки на исходные таблицы скрыты.</p>
-    <form onSubmit={submit}><label>Диагностический ключ<input type="password" autoComplete="off" spellCheck={false}
+    <form onSubmit={submit}><label>Диагностический ключ<input type="password" aria-invalid={Boolean(error)} aria-describedby={error ? 'diagnostic-error' : undefined} autoComplete="off" spellCheck={false}
       value={key} onChange={event => setKey(event.target.value)} /></label>
-      {error && <p role="alert">{error}</p>}
+      {error && <p id="diagnostic-error" role="alert">{error}</p>}
       <button className="admin-button admin-button--primary" disabled={busy || !key}>Войти для диагностики</button>
     </form><a href="/admin">Обычный вход администратора</a>
   </section></main>;
@@ -250,8 +258,8 @@ function display(value: unknown, fallback = '—') {
 
 function formatDate(value: unknown) {
   if (!value) return '—';
-  const parsed = new Date(String(value));
-  return Number.isNaN(parsed.valueOf()) ? String(value) : parsed.toLocaleString('ru-RU');
+  const parsed = new Date(String(value).slice(0, 10) + 'T12:00:00');
+  return Number.isNaN(parsed.valueOf()) ? String(value) : parsed.toLocaleDateString('ru-RU');
 }
 
 const ruLabels: Record<string, string> = {
@@ -297,11 +305,11 @@ function Status({ value, tone }: { value: unknown; tone?: 'good' | 'warn' | 'bad
 }
 
 function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
-  return <div className="admin-error"><AlertTriangle size={17} /><div><strong>Не удалось загрузить раздел</strong><p>{friendlyError(error)}</p></div>{onRetry && <button className="admin-button admin-button--quiet" onClick={onRetry}>Повторить</button>}</div>;
+  return <div className="admin-error" role="alert"><AlertTriangle size={17} /><div><strong>Не удалось загрузить раздел</strong><p>{friendlyError(error)}</p></div>{onRetry && <button className="admin-button admin-button--quiet" onClick={onRetry}>Повторить</button>}</div>;
 }
 
 function Loading() {
-  return <div className="admin-loading"><RefreshCw size={17} className="admin-spin" /> Загружаем раздел…</div>;
+  return <div className="admin-loading" role="status"><RefreshCw size={17} className="admin-spin" /> Загружаем раздел…</div>;
 }
 
 function useRoute() {
@@ -316,17 +324,17 @@ function useRoute() {
       window.removeEventListener('hashchange', update);
     };
   }, []);
-  const navigate = (href: string) => {
+  const navigate = (href: string, state: Record<string, unknown> = {}) => {
     if ((window as Window & { __scheduleDraftDirty?: boolean }).__scheduleDraftDirty && !window.confirm('Черновик ещё не сохранён на сервере. Всё равно уйти со страницы?')) return;
     const search = window.location.search;
-    window.history.pushState({}, '', `/admin${search}#${href}`);
+    window.history.pushState(state, '', `/admin${search}#${href}`);
     window.dispatchEvent(new PopStateEvent('popstate'));
     window.scrollTo({ top: 0, behavior: 'instant' });
   };
   return { path, navigate };
 }
 
-function Login({ onLoggedIn }: { onLoggedIn: (session: Session) => void }) {
+function Login({ onLoggedIn, notice }: { onLoggedIn: (session: Session) => void; notice?: string }) {
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -344,7 +352,7 @@ function Login({ onLoggedIn }: { onLoggedIn: (session: Session) => void }) {
       setBusy(false);
     }
   };
-  return <main className="admin-login"><div className="admin-login-card"><div className="admin-logo">MI</div><p className="admin-eyebrow">MY ISLAND / АДМИН</p><span className="admin-data-source">{dataSourceLabel}</span><h1>Вход в панель администратора</h1><p>Получите одноразовый код через Telegram-бота, затем введите его здесь. Код действует ограниченное время и используется один раз.</p><form onSubmit={submit}><label>Одноразовый код<input name="code" autoComplete="one-time-code" spellCheck={false} autoCapitalize="none" value={code} onChange={(event) => setCode(event.target.value)} placeholder="Вставьте код" /></label>{error && <div role="alert" className="admin-form-error">{error}</div>}<button className="admin-button admin-button--primary" disabled={busy || !code.trim()}>{busy ? 'Проверяем…' : 'Войти безопасно'}</button></form><small>Для входа ученика или преподавателя откройте My Island через Telegram.</small></div></main>;
+  return <main className="admin-login"><div className="admin-login-card"><p className="admin-login-brand">My Island<span>.</span></p><span className="admin-data-source">{dataSourceLabel}</span><h1>Вход в панель администратора</h1><p>Получите одноразовый код в Telegram-боте школы и введите его здесь.</p>{notice && <p className="admin-session-notice" role="status">{notice}</p>}<form onSubmit={submit}><label>Одноразовый код<input name="code" aria-invalid={Boolean(error)} aria-describedby={error ? 'login-code-error' : undefined} autoComplete="one-time-code" spellCheck={false} autoCapitalize="none" value={code} onChange={(event) => setCode(event.target.value)} placeholder="Вставьте код" /></label>{error && <div id="login-code-error" role="alert" className="admin-form-error">{error}</div>}<button className="admin-button admin-button--primary" disabled={busy || !code.trim()}>{busy ? 'Проверяем…' : 'Войти безопасно'}</button></form><small>Для входа ученика или преподавателя откройте My Island через Telegram.</small></div></main>;
 }
 
 function Sidebar({ path, navigate, onLogout, diagnostic = false }: { path: string; navigate: (href: string) => void; onLogout: () => void; diagnostic?: boolean }) {
@@ -353,7 +361,8 @@ function Sidebar({ path, navigate, onLogout, diagnostic = false }: { path: strin
   const menuRef = useRef<HTMLDialogElement>(null);
   const compactRoute = path === '/admin/schedule/constructor' || path === '/admin/journals';
   const collapsed = compactRoute && !pinned && !hovered;
-  const active = (href: string) => href === '/admin' ? path === href : path === href || path.startsWith(`${href}/`) || (href === '/admin/schedule/constructor' && path.startsWith('/admin/schedule/')) || (href === '/admin/settings' && path.startsWith('/admin/system'));
+  const selected = navigationSection(path);
+  const sections = diagnostic ? nav.filter(item => item.href !== '/admin/settings/access') : nav;
   const mobileNavigate = (href: string) => {
     const previousURL = window.location.href;
     navigate(href);
@@ -362,15 +371,19 @@ function Sidebar({ path, navigate, onLogout, diagnostic = false }: { path: strin
   return <aside className={`admin-console-sidebar ${compactRoute ? 'constructor-sidebar' : ''} ${collapsed ? 'is-collapsed' : ''} ${pinned ? 'is-pinned' : ''}`} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}>
     <div className="admin-console-brand"><div className="admin-logo admin-logo--small" aria-hidden="true">MI</div><div><strong>My Island<span className="campus-wordmark-dot" aria-hidden="true">.</span></strong><small>Школьное пространство</small><small className="admin-data-source">{dataSourceLabel}</small></div>{compactRoute ? <button className="constructor-sidebar-pin" aria-label={pinned ? 'Открепить меню' : 'Закрепить меню'} title={pinned ? 'Открепить меню' : 'Закрепить меню'} onClick={() => setPinned((value) => !value)}><Pin size={15} /></button> : null}</div>
     <button className="campus-mobile-menu-button" aria-label="Все разделы" aria-haspopup="dialog" onClick={() => menuRef.current?.showModal()}><Menu size={20} /><span>Все разделы</span></button>
-    <nav aria-label="Основные разделы">{nav.map((item) => { const Icon = item.icon; return <button key={item.href} title={item.label} aria-label={item.label} aria-current={active(item.href) ? 'page' : undefined} className={active(item.href) ? 'is-active' : ''} onClick={() => navigate(item.href)}><Icon size={18} /><span>{item.label}</span>{active(item.href) && <ChevronRight size={14} />}</button>; })}</nav>
+    <nav aria-label="Основные разделы">{sections.map((item) => { const Icon = item.icon; return <button key={item.href} title={item.label} aria-label={item.label} aria-current={selected === item.href ? 'page' : undefined} className={selected === item.href ? 'is-active' : ''} onClick={() => navigate(item.href)}><Icon size={18} /><span>{item.label}</span>{selected === item.href && <ChevronRight size={14} />}</button>; })}</nav>
     <div className="admin-console-sidebar__footer"><span>{diagnostic ? 'Codex · чтение' : 'Администратор'}</span><button onClick={onLogout}><LogOut size={16} /> Выйти</button></div>
-    <dialog ref={menuRef} className="campus-mobile-menu" aria-labelledby="campus-menu-title"><div className="campus-menu-heading"><div><h2 id="campus-menu-title">Разделы школы</h2><p>{dataSourceLabel}</p></div><button aria-label="Закрыть меню" onClick={() => menuRef.current?.close()}><X size={22} /></button></div><nav aria-label="Все разделы школы"><section><h3>Основные разделы</h3>{nav.map((item) => { const Icon = item.icon; return <button key={item.href} aria-current={active(item.href) ? 'page' : undefined} onClick={() => mobileNavigate(item.href)}><Icon size={19} /><span>{item.label}</span><ChevronRight size={15} /></button>; })}</section></nav><button className="campus-menu-logout" onClick={onLogout}><LogOut size={18} /> Выйти</button></dialog>
+    <dialog ref={menuRef} className="campus-mobile-menu" aria-labelledby="campus-menu-title"><div className="campus-menu-heading"><div><h2 id="campus-menu-title">Разделы школы</h2><p>{dataSourceLabel}</p></div><button aria-label="Закрыть меню" onClick={() => menuRef.current?.close()}><X size={22} /></button></div><nav aria-label="Все разделы школы"><section><h3>Основные разделы</h3>{sections.map((item) => { const Icon = item.icon; return <button key={item.href} aria-current={selected === item.href ? 'page' : undefined} onClick={() => mobileNavigate(item.href)}><Icon size={19} /><span>{item.label}</span><ChevronRight size={15} /></button>; })}</section></nav><button className="campus-menu-logout" onClick={onLogout}><LogOut size={18} /> Выйти</button></dialog>
   </aside>;
 }
 
-function Header({ path, navigate }: { path: string; navigate: (href: string) => void }) {
-  const title = path === '/admin/settings/access' ? 'Пользователи и доступ' : path === '/admin' ? 'Рабочий стол завуча' : (path === '/admin/system' ? 'Настройки' : nav.find((item) => path.startsWith(item.href) && item.href !== '/admin')?.label) || 'Панель администратора';
-  return <header className="admin-console-header"><div><div className="admin-breadcrumb"><button onClick={() => navigate('/admin')}>Админ</button><ChevronRight size={13} /><span>{path === '/admin' ? 'Сегодня' : title}</span></div><h1>{title}</h1></div><div className="admin-console-header__meta"><span className="campus-session-avatar" aria-hidden="true">А</span><span>Администратор</span></div></header>;
+function Header({ path, children }: { path: string; children?: ReactNode }) {
+  const section = navigationSection(path);
+  const title = path === '/admin' ? 'Рабочий стол завуча' : nav.find(item => item.href === section)?.label || 'Панель администратора';
+  return <header className="admin-console-header">
+    <div><h1>{title}</h1></div>
+    {children}
+  </header>;
 }
 
 function Overview({ navigate, request = api }: { navigate: (href: string) => void; request?: AdminApi }) {
@@ -384,7 +397,8 @@ function Overview({ navigate, request = api }: { navigate: (href: string) => voi
     Promise.allSettled([
       request<RecordValue>('/api/admin/overview'),
       request<RecordValue>(`/api/admin/schedule/overview?week_start=${weekStart}`),
-      request<{ items: RecordValue[] }>('/api/admin/schedule/experiments/school'),
+      request<{ items: RecordValue[] }>(request === api && localDevAuth()
+        ? '/api/admin/schedule/experiments' : '/api/admin/schedule/experiments/school'),
     ]).then(([overview, schedule, drafts]) => {
       if (overview.status === 'rejected') {
         setState({ loading: false, error: overview.reason });
@@ -398,27 +412,27 @@ function Overview({ navigate, request = api }: { navigate: (href: string) => voi
   if (state.loading) return <Loading />;
   if (state.error) return <ErrorState error={state.error} onRetry={load} />;
   const overview = state.overview || {};
-  const currentDraft = state.scheduleDrafts?.find(item => item.week_start === weekStart);
+  const currentDraft = state.scheduleDrafts?.find(item => item.week_start === weekStart && !item.archived_at);
   const publishedWeek = state.schedule?.effective_week?.week_start;
   const publishedVersion = state.schedule?.canonical?.version_id;
   const publication = publishedWeek ? `Отдельная неделя с ${formatDate(publishedWeek)}` : publishedVersion
     ? 'Основной шаблон' : state.schedule ? 'Нет опубликованной недели' : 'Сведения временно недоступны';
   return <div className="campus-dashboard">
-    <div className="campus-dashboard-context"><button className="admin-button admin-button--quiet" onClick={load}><RefreshCw size={15} /> Обновить</button></div>
-    <div className="campus-overview-top">
-      <section className="campus-date" aria-label="Текущая дата"><span>{today.toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' })}</span><strong>{today.getDate()}<span>{today.toLocaleDateString('ru-RU', { weekday: 'long' })}</span></strong><div><b>Школьное пространство</b><p>{dataSourceLabel}</p></div></section>
-      <section className="campus-panel campus-schedule-summary">
-        <div className="campus-panel-heading"><div><h2>Расписание школы</h2><p>Неделя с {monday.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })}</p></div><CalendarDays size={22} /></div>
-        <dl className="admin-definition-list"><dt>Опубликовано</dt><dd>{publication}</dd><dt>Черновик недели</dt><dd>{currentDraft ? currentDraft.name : state.scheduleDrafts ? 'Нет' : 'Сведения временно недоступны'}</dd></dl>
-        <button className="admin-button admin-button--primary" onClick={() => navigate(currentDraft
-          ? `/admin/schedule/constructor?draft=${encodeURIComponent(currentDraft.id)}` : '/admin/schedule/constructor')}>Открыть расписание <ChevronRight size={17} /></button>
+    <div className="school-day-line"><time dateTime={today.toLocaleDateString('sv-SE')}>{today.toLocaleDateString('ru-RU', {weekday:'long',day:'numeric',month:'long',year:'numeric'})}</time><button className="admin-button admin-button--quiet" onClick={load}><RefreshCw size={15} /> Обновить</button></div>
+    <div className="school-day-layout">
+      <section className="campus-schedule-summary">
+        <div className="school-week-heading"><CalendarDays size={24} aria-hidden="true"/><div><h2>Расписание школы</h2><p>Неделя с {monday.toLocaleDateString('ru-RU', {day:'numeric',month:'long'})}</p></div></div>
+        <dl className="school-week-records"><div><dt>Опубликовано</dt><dd>{publication}</dd></div><div><dt>Черновик недели</dt><dd>{currentDraft ? currentDraft.name : state.scheduleDrafts ? 'Нет' : 'Сведения временно недоступны'}</dd></div></dl>
+        <div className="school-week-actions"><button className="admin-button admin-button--primary" onClick={() => navigate(currentDraft
+          ? `/admin/schedule/constructor?draft=${encodeURIComponent(currentDraft.id)}` : '/admin/schedule/constructor')}>Открыть расписание <ChevronRight size={16}/></button>
+          {(publishedWeek || publishedVersion) && <button className="admin-link" onClick={() => navigate(`/admin/schedule/published?week_start=${weekStart}`)}>Опубликованная версия</button>}</div>
       </section>
       <section className="campus-directory"><h2>Школьный справочник</h2><div>{[
         { label: 'учеников', value: overview.canonical_students, href: '/admin/people?kind=student' },
         { label: 'преподавателей', value: overview.canonical_teachers, href: '/admin/teachers' },
         { label: 'групп', value: overview.groups, href: '/admin/people' },
-      ].map(item => <button key={item.href} onClick={() => navigate(item.href)}><strong>{display(item.value)}</strong><span>{item.label}</span></button>)}</div>
-      <button className="admin-link" onClick={() => navigate('/admin/people')}>Состав школы <ChevronRight size={15} /></button></section>
+      ].map(item => <button key={item.href} onClick={() => navigate(item.href)}><strong>{display(item.value)}</strong><span>{item.label}</span><ChevronRight size={16} aria-hidden="true"/></button>)}</div>
+      <button className="admin-link" onClick={() => navigate('/admin/people')}>Состав школы <ChevronRight size={15}/></button></section>
     </div>
   </div>;
 }
@@ -433,13 +447,12 @@ function System({ request = api, navigate, diagnostic = false }: { request?: Adm
   if (state.loading) return <Loading />;
   if (state.error) return <ErrorState error={state.error} onRetry={load} />;
   const data = state.data || {};
-  return <div className="admin-stack">
-    {!diagnostic && <section className="admin-panel"><div className="admin-panel__heading"><div><h2>Пользователи и доступ</h2><p>Заявки, аккаунты и администраторы.</p></div><button className="admin-button" onClick={() => navigate('/admin/settings/access')}>Открыть</button></div></section>}
-    <div className="admin-page-actions"><button className="admin-button admin-button--quiet" onClick={load}><RefreshCw size={15} /> Обновить</button></div>
-    <section className="admin-panel"><div className="admin-panel__heading"><h2>Backend и школьная база</h2><Status value={data.health?.schema_status} /></div>
-      <dl className="admin-definition-list"><dt>Backend</dt><dd><Status value="healthy" /> доступен</dd><dt>Школьная база</dt><dd>{data.settings?.database_configured ? 'Подключена' : 'Локальный режим'}</dd></dl>
-    </section>
+  return <div className="admin-stack admin-connections">
     <GoogleConnectionCard api={request} apiOrigin={API_BASE} />
+    {!diagnostic && <section className="access-entry"><div><h2>Пользователи и доступ</h2><p>Заявки, аккаунты и администраторы.</p></div><button className="admin-button" aria-label="Открыть пользователей и доступ" onClick={() => navigate('/admin/settings/access')}>Открыть <ChevronRight size={15}/></button></section>}
+    <section className="admin-panel"><div className="admin-panel__heading"><h2>Backend и школьная база</h2><button className="admin-button admin-button--quiet" onClick={load}><RefreshCw size={15} /> Обновить</button></div>
+      <dl className="admin-definition-list"><dt>Backend</dt><dd><Status value="healthy"/> доступен</dd><dt>Школьная база</dt><dd>{data.settings?.database_configured == null ? 'Нет сведений' : data.settings.database_configured ? 'Подключена' : 'Локальный режим'}</dd><dt>Состояние схемы</dt><dd>{data.health?.schema_status ? <Status value={data.health.schema_status}/> : 'Нет сведений'}</dd></dl>
+    </section>
   </div>;
 }
 
@@ -481,7 +494,7 @@ function AppContent({ path, navigate, diagnostic = false }: { path: string; navi
 
   if (path === '/admin/preview') return <MiniappPreview key={`${routeQuery().get('identity_id') || ''}:${routeQuery().get('kind') || ''}`} api={request} sourceLabel={dataSourceLabel} initialIdentity={diagnostic ? '' : routeQuery().get('identity_id') || ''} initialKind={routeQuery().get('kind') || 'student'} initialDay={routeQuery().get('day') || ''} localAdmin={!diagnostic && Boolean(localDevAuth())} />;
   if (path === '/admin/teachers') return <TeacherDirectoryAdmin live={!diagnostic} connectionLabel={dataSourceLabel} api={directoryRequest} schoolMode={directorySchoolMode} navigate={navigate} />;
-  if (path === '/admin/people' || path === '/admin/people/groups') return <SchoolDirectoryAdmin live={!diagnostic} connectionLabel={dataSourceLabel} api={directoryRequest} section="groups" navigate={navigate} schoolMode={directorySchoolMode} initialGroupId={routeQuery().get('group_id') || undefined} />;
+  if (path === '/admin/people' || path === '/admin/people/groups') return <SchoolDirectoryAdmin live={!diagnostic} connectionLabel={dataSourceLabel} api={directoryRequest} section="groups" initialView={routeQuery().get('kind') === 'student' ? 'students' : 'board'} navigate={navigate} schoolMode={directorySchoolMode} initialGroupId={routeQuery().get('group_id') || undefined} />;
   if (path === '/admin/schedule/published') return <MobilePublishedSchedule api={request} initialWeekStart={routeQuery().get('week_start') || undefined} />;
   if (path === '/admin/schedule/constructor') return <ResponsiveSchedule request={request} diagnostic={diagnostic} />;
   if (path === '/admin/schedule') return <ResponsiveSchedule request={request} diagnostic={diagnostic} />;
@@ -494,6 +507,7 @@ function AppContent({ path, navigate, diagnostic = false }: { path: string; navi
 
 export default function AdminPage({ embeddedSession, onRoleChange }: { embeddedSession?: Session; onRoleChange?: (role: CampusRole) => void } = {}) {
   useTelegramLayout();
+  const [loginNotice,setLoginNotice] = useState('');
   const { path, navigate } = useRoute();
   const [session, setSession] = useState<Session | null>(embeddedSession || null);
   const [checking, setChecking] = useState(true);
@@ -525,7 +539,10 @@ export default function AdminPage({ embeddedSession, onRoleChange }: { embeddedS
       }
       if (!active) return;
       try { const result = await api<{ user: Session }>('/api/admin/auth/session'); if (active) { setConnectionError(null); setSession(result.user); } }
-      catch (error) { if (active) { const status = (error as ApiError).status; if (status === 401 || status === 403) setSession(null); else setConnectionError(error); } }
+      catch (error) { if (active) { const status = (error as ApiError).status; if (status === 401 || status === 403) {
+        setSession(null);
+        setLoginNotice(status === 403 ? 'У этой учётной записи нет доступа к администрированию.' : window.sessionStorage.getItem('my_island_admin_session') ? 'Сессия истекла. Получите новый код для входа.' : '');
+      } else setConnectionError(error); } }
       finally { if (active) setChecking(false); }
     };
     void check(); return () => { active = false; };
@@ -551,9 +568,19 @@ export default function AdminPage({ embeddedSession, onRoleChange }: { embeddedS
   if (diagnosticEntry && !diagnostic) return <DiagnosticLogin onLoggedIn={() => {
     setDiagnostic(true); setDiagnosticEntry(false); navigate('/admin');
   }} />;
-  if (!session && !diagnostic) return <Login onLoggedIn={setSession} />;
-  const modernWorkspace = ['/admin', '/admin/people', '/admin/people/groups', '/admin/teachers', '/admin/settings', '/admin/system', '/admin/preview', '/admin/schedule/constructor'].includes(path);
-  return <div className={`admin-console campus-shell ${modernWorkspace ? 'admin-workspace' : ''} ${path.startsWith('/admin/schedule') ? 'admin-console--schedule' : ''} ${path === '/admin/schedule/constructor' ? 'admin-console--constructor' : ''} ${path === '/admin/journals' ? 'admin-console--journals' : ''}`}>{modernWorkspace ? <a className="admin-skip-link" href="#admin-content">Перейти к содержимому</a> : null}<Sidebar path={path} navigate={navigate} diagnostic={diagnostic} onLogout={() => void logout()} /><main id="admin-content" tabIndex={-1} className="admin-console-main">{!path.startsWith('/admin/schedule') ? <Header path={path} navigate={navigate} /> : null}{diagnostic ? <p role="status" className="admin-panel">Диагностика Codex · только чтение. Личные данные и внешние ссылки скрыты. Пустой список может означать ограничение доступа.</p> : session ? <div className="admin-role-toolbar"><CampusRoleSwitch roles={session.roles || [session.role]} value="admin" onChange={switchRole} /></div> : null}<>{diagnosticLogoutError && <p role="alert">Сервер не подтвердил выход. Повторите выход; сессия также истечёт автоматически.</p>}<AppContent path={path} navigate={navigate} diagnostic={diagnostic} /></></main></div>;
+  if (!session && !diagnostic) return <Login onLoggedIn={setSession} notice={loginNotice} />;
+  const schedule = path.startsWith('/admin/schedule');
+  const roleSwitch = session && !diagnostic ? <CampusRoleSwitch roles={session.roles || [session.role]} value="admin" onChange={switchRole}/> : null;
+  return <div className={`admin-console campus-shell admin-workspace ${schedule ? 'admin-console--schedule' : ''} ${path === '/admin/schedule/constructor' ? 'admin-console--constructor' : ''} ${path === '/admin/journals' ? 'admin-console--journals' : ''}`}>
+    <a className="admin-skip-link" href="#admin-content" onClick={event => { event.preventDefault(); document.getElementById('admin-content')?.focus(); }}>Перейти к содержимому</a>
+    <Sidebar path={path} navigate={navigate} diagnostic={diagnostic} onLogout={() => void logout()} />
+    <main id="admin-content" tabIndex={-1} className="admin-console-main">
+      {schedule ? <div className="admin-role-toolbar">{roleSwitch}</div> : <Header path={path}>{roleSwitch}</Header>}
+      {diagnostic && <p role="status" className="admin-panel">Диагностика Codex · только чтение. Личные данные и внешние ссылки скрыты. Пустой список может означать ограничение доступа.</p>}
+      {diagnosticLogoutError && <p role="alert">Сервер не подтвердил выход. Повторите выход; сессия также истечёт автоматически.</p>}
+      <AppContent path={path} navigate={navigate} diagnostic={diagnostic} />
+    </main>
+  </div>;
 }
 
 

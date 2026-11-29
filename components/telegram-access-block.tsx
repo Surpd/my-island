@@ -11,14 +11,62 @@ type Account = {
   last_active_at: string | null;
   identity: { id: string } | null;
 };
+export type AccessReturnState =
+  | {
+      kind: 'teacher';
+      selectedId: string;
+      tab: string;
+      search: string;
+      subjectFilter: string;
+      classFilter: string;
+      statusFilter: string;
+      telegramFilter: string;
+      listView: 'table' | 'cards';
+      listScrollY: number;
+      selectedWeek: string;
+    }
+  | {
+      kind: 'student';
+      studentId: string;
+      view: 'board' | 'students';
+      studentQuery: string;
+      studentClassFilter: string;
+      studentGroupFilter: string;
+      telegramFilter: string;
+      boardQuery: string;
+      classQuery: string;
+      grade: string;
+      subject: string;
+      openGroupIds: string[];
+      groupQueries: Record<string, string>;
+      classesExpanded: boolean;
+      showArchived: boolean;
+      confirmedPartitionScope: string;
+      classDraftId: string;
+      groupRosterScrollTops: Record<string, number>;
+      classRosterScrollTop: number;
+      listScrollY: number;
+    };
+export function takeDirectoryReturn() {
+  const entry = { ...window.history.state };
+  const saved = entry.adminDirectory as (AccessReturnState & { scrollY: number }) | undefined;
+  if (saved) {
+    delete entry.adminDirectory;
+    window.history.replaceState(entry, '');
+  }
+  return saved;
+}
+
 export function TelegramAccessBlock({
   api,
   identityId,
   navigate,
+  returnState,
 }: {
   api: Api;
   identityId: string;
-  navigate: (path: string) => void;
+  navigate: (path: string, state?: Record<string, unknown>) => void;
+  returnState: AccessReturnState;
 }) {
   const [account, setAccount] = useState<Account | null | undefined>(undefined);
   useEffect(() => {
@@ -54,8 +102,8 @@ export function TelegramAccessBlock({
               : account.state === 'revoked'
                 ? 'Доступ отозван'
                 : 'Не подтверждён'}{' '}
-            · ID {account.telegram_user_id}
-            {account.username ? ` · @${account.username}` : ''}
+            · {account.username ? `@${account.username}` : 'Без username'} ·
+            Telegram ID {account.telegram_user_id}
           </p>
           <p>
             Роли:{' '}
@@ -82,11 +130,16 @@ export function TelegramAccessBlock({
       )}
       <button
         className="admin-button"
-        onClick={() =>
-          navigate(
-            `/admin/settings/access?identity_id=${encodeURIComponent(identityId)}`,
-          )
-        }
+        onClick={() => {
+          window.history.replaceState({
+            ...window.history.state,
+            adminDirectory: {
+              ...returnState,
+              scrollY: returnState.listScrollY,
+            },
+          }, '');
+          navigate(`/admin/settings/access?identity_id=${encodeURIComponent(identityId)}`, { fromDirectory: true });
+        }}
       >
         Управлять подключением
       </button>

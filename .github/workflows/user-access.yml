@@ -7,6 +7,10 @@ on:
       - 'app/**'
       - 'components/**'
       - 'e2e/access-registration.spec.ts'
+      - 'e2e/admin-directory-filters.spec.ts'
+      - 'e2e/admin-directory-return.spec.ts'
+      - 'e2e/modern-journal-mobile.spec.ts'
+      - 'e2e/fixtures/admin-journal.ts'
       - '.github/workflows/user-access.yml'
 
 permissions:
@@ -84,4 +88,9 @@ jobs:
         env:
           VITE_API_BASE_URL: http://127.0.0.1:8011
       - run: npx --no-install playwright install --with-deps chromium
-      - run: npm run test:e2e -- e2e/access-registration.spec.ts e2e/miniapp-preview.spec.ts
+      - name: Check access, preview, directory context and mobile journal
+        run: >-
+          npm run test:e2e --
+          e2e/access-registration.spec.ts e2e/miniapp-preview.spec.ts
+          e2e/admin-directory-filters.spec.ts e2e/admin-directory-return.spec.ts
+          e2e/modern-journal-mobile.spec.ts
