@@ -1,0 +1,186 @@
+{
+  "label": "after",
+  "baseURL": "http://127.0.0.1:3031",
+  "capturedAt": "2026-11-29T09:39:08.565Z",
+  "captures": [
+    {
+      "name": "journal-matrix",
+      "route": "/admin/journals?role=admin",
+      "viewport": "desktop-1440",
+      "width": 1440,
+      "height": 900,
+      "file": "journal-matrix--desktop-1440.png",
+      "fixture": "synthetic anonymized matrix derived from e2e/fixtures/admin-journal.ts",
+      "geometry": {
+        "title": "Журналы и оценки",
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        },
+        "document": {
+          "width": 1440,
+          "height": 1325
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1440,
+          "height": 1324.59375,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 58,
+          "y": 0,
+          "width": 1382,
+          "height": 1324.59375,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 26px 26px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 58,
+          "height": 900,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(216, 219, 225) rgb(32, 35, 49) rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "25px 9px 16px"
+        },
+        "panels": [
+          {
+            "x": 84,
+            "y": 1118.09375,
+            "width": 1330,
+            "height": 87,
+            "background": "rgb(255, 255, 255)",
+            "color": "rgb(32, 35, 49)",
+            "border": "rgb(216, 219, 225)",
+            "radius": "14px",
+            "padding": "20px"
+          },
+          {
+            "x": 84,
+            "y": 1219.09375,
+            "width": 1330,
+            "height": 61.5,
+            "background": "rgb(255, 255, 255)",
+            "color": "rgb(32, 35, 49)",
+            "border": "rgb(216, 219, 225)",
+            "radius": "14px",
+            "padding": "20px"
+          },
+          {
+            "x": 105,
+            "y": 1259.59375,
+            "width": 1288,
+            "height": 102.5,
+            "background": "rgb(255, 255, 255)",
+            "color": "rgb(32, 35, 49)",
+            "border": "rgb(216, 219, 225)",
+            "radius": "14px",
+            "padding": "20px"
+          }
+        ]
+      }
+    },
+    {
+      "name": "journal-matrix",
+      "route": "/admin/journals?role=admin",
+      "viewport": "mobile-390",
+      "width": 390,
+      "height": 844,
+      "file": "journal-matrix--mobile-390.png",
+      "fixture": "synthetic anonymized matrix derived from e2e/fixtures/admin-journal.ts",
+      "geometry": {
+        "title": "Журналы и оценки",
+        "viewport": {
+          "width": 390,
+          "height": 844
+        },
+        "document": {
+          "width": 390,
+          "height": 1609
+        },
+        "horizontalOverflow": false,
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 390,
+          "height": 1608.890625,
+          "background": "rgb(245, 245, 243)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px"
+        },
+        "main": {
+          "x": 0,
+          "y": 120.25,
+          "width": 390,
+          "height": 1488.640625,
+          "background": "rgba(0, 0, 0, 0)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49)",
+          "radius": "0px",
+          "padding": "0px 15px 24px"
+        },
+        "sidebar": {
+          "x": 0,
+          "y": 0,
+          "width": 390,
+          "height": 120.25,
+          "background": "rgb(255, 255, 255)",
+          "color": "rgb(32, 35, 49)",
+          "border": "rgb(32, 35, 49) rgb(32, 35, 49) rgb(216, 219, 225)",
+          "radius": "0px",
+          "padding": "14px 14px 0px"
+        },
+        "panels": [
+          {
+            "x": 15,
+            "y": 1420.390625,
+            "width": 360,
+            "height": 79,
+            "background": "rgb(255, 255, 255)",
+            "color": "rgb(32, 35, 49)",
+            "border": "rgb(216, 219, 225)",
+            "radius": "14px",
+            "padding": "16px"
+          },
+          {
+            "x": 15,
+            "y": 1513.390625,
+            "width": 360,
+            "height": 53.5,
+            "background": "rgb(255, 255, 255)",
+            "color": "rgb(32, 35, 49)",
+            "border": "rgb(216, 219, 225)",
+            "radius": "14px",
+            "padding": "16px"
+          },
+          {
+            "x": 32,
+            "y": 1549.890625,
+            "width": 326,
+            "height": 127.5,
+            "background": "rgb(255, 255, 255)",
+            "color": "rgb(32, 35, 49)",
+            "border": "rgb(216, 219, 225)",
+            "radius": "14px",
+            "padding": "16px"
+          }
+        ]
+      }
+    }
+  ],
+  "errors": []
+}
