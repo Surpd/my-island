@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import styles from './specialized-admin.module.css';
 
 type Identity = {
   id: string;
@@ -66,7 +67,7 @@ const person = (identity: Identity) =>
   `${identity.display_name}${identity.class_name ? ` · ${identity.class_name}` : ''}`;
 const telegram = (account?: Account) =>
   account
-    ? `${account.username ? `@${account.username} · ` : ''}ID ${account.telegram_user_id}${account.telegram_first_name || account.telegram_last_name ? ` · ${[account.telegram_first_name, account.telegram_last_name].filter(Boolean).join(' ')}` : ''}`
+    ? `${account.username ? `@${account.username}` : 'Без username'} · Telegram ID ${account.telegram_user_id}${account.telegram_first_name || account.telegram_last_name ? ` · ${[account.telegram_first_name, account.telegram_last_name].filter(Boolean).join(' ')}` : ''}`
     : 'Аккаунт недоступен';
 
 function AccountTable({
@@ -148,6 +149,7 @@ export function AccessAdmin({
   const [reason, setReason] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const returnToCard = typeof window !== 'undefined' && window.history.state?.fromDirectory === true;
   const initialSelectionDone = useRef(false);
   const [adminAction, setAdminAction] = useState<
     'grant_admin' | 'remove_admin' | null
@@ -292,9 +294,23 @@ export function AccessAdmin({
     </label>
   );
   return (
-    <div className="admin-stack access-admin">
+    <div className={`admin-stack access-admin ${styles.specializedAdmin}`}>
       <div className="admin-page-actions">
-        <p>Подтверждайте школьную личность и управляйте доступом к Острову.</p>
+        <div>
+          {returnToCard && (
+            <button
+              className="admin-button admin-button--quiet"
+              onClick={() => window.history.back()}
+            >
+              Вернуться в карточку
+            </button>
+          )}
+          <ul className="access-summary" aria-label="Состояние доступа">
+            <li><strong>{data.counts.pending}</strong> ожидают решения</li>
+            <li><strong>{data.counts.connected}</strong> подключено</li>
+            <li><strong>{data.counts.unlinked_identities}</strong> без аккаунта</li>
+          </ul>
+        </div>
         <button
           className="admin-button admin-button--quiet"
           onClick={() => void load()}
@@ -302,20 +318,6 @@ export function AccessAdmin({
         >
           Обновить
         </button>
-      </div>
-      <div className="admin-inline-stats">
-        <div>
-          <strong>{data.counts.connected}</strong>
-          <span>подключено</span>
-        </div>
-        <div>
-          <strong>{data.counts.pending}</strong>
-          <span>ожидают решения</span>
-        </div>
-        <div>
-          <strong>{data.counts.unlinked_identities}</strong>
-          <span>без аккаунта</span>
-        </div>
       </div>
       <nav className="access-tabs" aria-label="Пользователи и доступ">
         {(

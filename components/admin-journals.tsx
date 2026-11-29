@@ -889,8 +889,10 @@ export function AdminJournals({ api, apiOrigin, readOnly = false }: { api: ApiRe
         </section> : onlyErrors && !visibleErrors.length ? <p className="admin-panel journal-no-errors">За этот период ошибок обновления нет.</p> :
           gradeBooks.map(book => <div key={book.id}>
             {gradeBooks.length > 1 ? <h3>{book.title}</h3> : null}
-            <div className="journal-catalog-table-wrap">
+            {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Scrollable catalog must be keyboard-scrollable. */}
+            <section className="journal-catalog-table-wrap" aria-label="Каталог журналов" tabIndex={0}>
               <table className="journal-catalog-table">
+                <caption className="sr-only">Предметные журналы выбранного класса и периода</caption>
                 <thead><tr><th scope="col">Предмет</th><th scope="col">Ученики</th><th scope="col">Работы</th><th scope="col">Обновление</th>{!readOnly ? <th scope="col" aria-label="Настройки" /> : null}</tr></thead>
                 <tbody>{journalSubjectGroups(book.subjects).map(({ subject, periods }) => {
                   const active = periods.find(item => item.term_number === catalogPeriod);
@@ -911,7 +913,7 @@ export function AdminJournals({ api, apiOrigin, readOnly = false }: { api: ApiRe
                   </tr>;
                 })}</tbody>
               </table>
-            </div>
+            </section>
           </div>)}
       </section>
     </> : <>

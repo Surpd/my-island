@@ -1,0 +1,76 @@
+.specializedAdmin {
+  color: var(--admin-ink);
+}
+.specializedAdmin :global(.admin-panel),
+.specializedAdmin :global(.teacher-list-card),
+.specializedAdmin :global(.school-group-card) {
+  background: var(--admin-surface);
+  border-color: var(--admin-line);
+  color: var(--admin-ink);
+}
+.specializedAdmin :global(.access-tabs .is-active),
+.specializedAdmin :global(.teacher-tabs .is-active),
+.specializedAdmin :global(.school-editor-tabs .is-active),
+.specializedAdmin :global(.teacher-view-toggle .is-active) {
+  background: var(--admin-select);
+  border-color: var(--admin-ink);
+  color: var(--admin-ink);
+}
+.specializedAdmin :global(.admin-button--primary) {
+  background: var(--admin-ink);
+  border-color: var(--admin-ink);
+  color: var(--admin-surface);
+}
+.specializedAdmin :global(.school-field),
+.specializedAdmin :global(.teacher-filters > label),
+.specializedAdmin :global(.access-filters > label) {
+  color: var(--admin-ink);
+  font-weight: 700;
+}
+.specializedAdmin :global(.teacher-filters > label),
+.specializedAdmin :global(.access-filters > label),
+.specializedAdmin :global(.school-editor-toolbar > label) {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.specializedAdmin :global(.teacher-filters > label > span:first-child),
+.specializedAdmin :global(.access-filters > label > span:first-child) {
+  color: var(--admin-muted);
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+}
+.specializedAdmin :global(input),
+.specializedAdmin :global(select),
+.specializedAdmin :global(textarea) {
+  background: var(--admin-surface);
+  border-color: var(--admin-line);
+  color: var(--admin-ink);
+}
+.specializedAdmin :global(:focus-visible) {
+  outline: 3px solid var(--admin-link);
+  outline-offset: 2px;
+}
+@media (max-width: 680px) {
+  .specializedAdmin :global(.admin-page-actions),
+  .specializedAdmin :global(.teacher-directory-actions),
+  .specializedAdmin :global(.access-actions) {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .specializedAdmin :global(.admin-button),
+  .specializedAdmin :global(.access-tabs button),
+  .specializedAdmin :global(.teacher-tabs button) {
+    min-height: 44px;
+  }
+  .specializedAdmin :global(.access-tabs),
+  .specializedAdmin :global(.teacher-tabs) {
+    overflow-x: auto;
+    scroll-snap-type: x proximity;
+  }
+  .specializedAdmin :global(.access-tabs button),
+  .specializedAdmin :global(.teacher-tabs button) {
+    flex: 0 0 auto;
+    scroll-snap-align: start;
+  }
+}

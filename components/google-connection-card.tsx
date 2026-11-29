@@ -115,16 +115,18 @@ export function GoogleConnectionCard({
   }
 
   if (!showWhenConnected && status?.status === 'connected' && !statusError) return null;
-  const variant = status?.status === 'connected' ? 'is-good' : ['diagnostic_only','configuration_missing'].includes(status?.status || '') ? 'is-muted' : 'is-warning';
+  const variant = statusError || status?.status === 'temporary_error' ? 'is-error' : status?.status === 'connected' ? 'is-good' : ['diagnostic_only','configuration_missing'].includes(status?.status || '') ? 'is-muted' : 'is-warning';
   const noJournalAccess = status?.status === 'spreadsheet_access_denied';
 
   return <section className={`admin-panel google-connection-card ${variant}`} aria-live="polite">
     <div className="google-connection-icon">{status?.status === 'connected' ? <CheckCircle2 size={17} /> : status?.status === 'temporary_error' ? <RefreshCw size={17} /> : <ShieldCheck size={17} />}</div>
     <div className="google-connection-body">
-      <div className="google-connection-title"><h2>Подключение Google</h2><span className="google-connection-status">{status ? labels[status.status] : statusError ? 'Не удалось проверить' : 'Проверяем подключение…'}</span></div>
-      <p>{status?.message || statusError || 'Проверяем доступ к Google и журналу девятого класса.'}</p>
-      {status?.account_email ? <small>Аккаунт: {status.account_email}</small> : null}
-      {status?.journal?.title ? <small>Журнал: {status.journal.title}</small> : null}
+      <div className="google-connection-title"><h2>Подключение Google</h2><span className="google-connection-status">{statusError ? 'Не удалось проверить' : status ? labels[status.status] : 'Проверяем подключение…'}</span></div>
+      <p>{!statusError && (status?.message || 'Проверяем доступ к Google и журналу девятого класса.')}</p>
+      {(status?.account_email || status?.journal?.title) && <details className="google-account-details"><summary>Аккаунт и источник</summary>
+        {status.account_email && <small>Аккаунт: {status.account_email}</small>}
+        {status.journal?.title && <small>Журнал: {status.journal.title}</small>}
+      </details>}
       {status?.schedule_source?.status === 'access_denied' ? <small>Расписание: нет доступа. Это не мешает импорту журнала, но может блокировать обновление расписания.</small> : null}
       {status?.capabilities && !status.capabilities.sheets_write ? <small>Экспорт расписания в Google Sheets не разрешён этому подключению.</small> : null}
       {status?.capabilities && !status.capabilities.classroom_read ? <small>Не все разрешения Google Classroom выданы; синхронизация Classroom может быть ограничена.</small> : null}

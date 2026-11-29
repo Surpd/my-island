@@ -48,6 +48,7 @@ test('directory actions preserve route queries and the mobile menu lists seven s
   await page.goto('/admin?role=admin');
   await page.locator('.campus-directory').getByRole('button', { name: /учеников/ }).click();
   await expect(page).toHaveURL(/#\/admin\/people\?kind=student$/);
+  await expect(page.getByRole('tab', { name: 'Ученики', exact: true })).toHaveAttribute('aria-selected', 'true');
   await expect(page.locator('.admin-console-sidebar')).toContainText('My Island');
   await page.getByRole('button', { name: 'Все разделы', exact: true }).click();
   const menu = page.getByRole('dialog', { name: 'Разделы школы' });
