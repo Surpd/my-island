@@ -28,8 +28,7 @@
   font-weight: 700;
 }
 .specializedAdmin :global(.teacher-filters > label),
-.specializedAdmin :global(.access-filters > label),
-.specializedAdmin :global(.school-editor-toolbar > label) {
+.specializedAdmin :global(.access-filters > label) {
   display: grid;
   gap: 6px;
   min-width: 0;
@@ -47,11 +46,30 @@
   border-color: var(--admin-line);
   color: var(--admin-ink);
 }
+.specializedAdmin :global(.teacher-filters select) {
+  width: 100%;
+  min-width: 0;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 400;
+}
+.specializedAdmin :global(.teacher-filters .admin-search input) {
+  font-weight: 400;
+}
+.specializedAdmin :global(.admin-search svg) {
+  flex: none;
+}
 .specializedAdmin :global(:focus-visible) {
   outline: 3px solid var(--admin-link);
   outline-offset: 2px;
 }
 @media (max-width: 680px) {
+  .specializedAdmin :global(.teacher-filters .admin-search),
+  .specializedAdmin :global(.teacher-filters select),
+  .specializedAdmin :global(.school-editor-toolbar .admin-search),
+  .specializedAdmin :global(.school-editor-toolbar select) {
+    min-height: 44px;
+  }
   .specializedAdmin :global(.admin-page-actions),
   .specializedAdmin :global(.teacher-directory-actions),
   .specializedAdmin :global(.access-actions) {

@@ -223,7 +223,7 @@ export function AdminModernJournal({ detail, className = '', initialMode = 'tabl
           const summaries = studentSummaries(student);
           return <tr key={student.id}>
             <th className="modern-journal__student-column" scope="row">
-              <span>{student.display_name}</span>
+              <span title={student.display_name}>{student.display_name}</span>
               {student.match_status !== 'linked' && onMatchStudent ? <button type="button" onClick={() => onMatchStudent(student, sourceContext(student))}>Сопоставить</button> : null}
             </th>
             {detail.assessments.map(assessment => {
@@ -281,7 +281,7 @@ export function AdminArchivedJournalSummary({ detail, className = '', onMatchStu
         const summaries = studentSummaries(student);
         const value = summaryValue(summaries.get('term_grade')) ?? summaryValue(summaries.get('final_grade'));
         return <tr key={student.id}>
-          <th className="modern-journal__student-column" scope="row"><span>{student.display_name}</span>
+          <th className="modern-journal__student-column" scope="row"><span title={student.display_name}>{student.display_name}</span>
             {student.match_status !== 'linked' && onMatchStudent ? <button type="button" onClick={() => onMatchStudent(student, { sourceId: detail.source.id, groupMarker: student.group_marker })}>Сопоставить</button> : null}
           </th>
           <td className={`modern-journal__summary ${valueTone(value)}`}>{valueText(value)}</td>

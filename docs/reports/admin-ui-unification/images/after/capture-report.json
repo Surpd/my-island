@@ -587,6 +587,15 @@
       "width": 390,
       "height": 844,
       "file": "teachers--mobile-390.png",
+      "controlGeometry": {
+        "measuredAt": "2026-11-29",
+        "search": { "width": 360, "height": 44, "padding": "0px 12px" },
+        "icon": { "width": 16, "height": 16 },
+        "input": { "width": 310, "height": 19.5 },
+        "selects": { "count": 4, "width": 175.5, "height": 44, "padding": "0px 11px", "columns": 2 },
+        "classFilterDefault": "Все",
+        "horizontalOverflow": false
+      },
       "geometry": {
         "title": "Преподаватели",
         "viewport": {
@@ -2247,6 +2256,15 @@
       "width": 1440,
       "height": 900,
       "file": "teachers--desktop-1440.png",
+      "controlGeometry": {
+        "measuredAt": "2026-11-29",
+        "search": { "width": 187.15625, "height": 40, "padding": "0px 12px" },
+        "icon": { "width": 16, "height": 16 },
+        "input": { "width": 137.15625, "height": 19.5 },
+        "selects": { "count": 4, "width": 187.171875, "height": 40, "padding": "0px 11px" },
+        "classFilterDefault": "Все",
+        "horizontalOverflow": false
+      },
       "geometry": {
         "title": "Преподаватели",
         "viewport": {
@@ -2662,6 +2680,15 @@
       "width": 1920,
       "height": 1080,
       "file": "teachers--wide-1920.png",
+      "controlGeometry": {
+        "measuredAt": "2026-11-29",
+        "search": { "width": 267.15625, "height": 40, "padding": "0px 12px" },
+        "icon": { "width": 16, "height": 16 },
+        "input": { "width": 217.15625, "height": 19.5 },
+        "selects": { "count": 4, "width": 267.171875, "height": 40, "padding": "0px 11px" },
+        "classFilterDefault": "Все",
+        "horizontalOverflow": false
+      },
       "geometry": {
         "title": "Преподаватели",
         "viewport": {
@@ -2916,6 +2943,13 @@
       "longNames": true,
       "viewport": "stress",
       "file": "teachers-long-names--stress.png",
+      "controlGeometry": {
+        "measuredAt": "2026-11-29",
+        "search": { "width": 187.15625, "height": 40, "padding": "0px 12px" },
+        "selects": { "count": 4, "width": 187.171875, "height": 40, "padding": "0px 11px" },
+        "classFilterDefault": "Все",
+        "horizontalOverflow": false
+      },
       "syntheticVisualStress": true
     },
     {

@@ -63,6 +63,8 @@
 }
 
 .journal-book-sync strong { margin-right: auto; }
+.journal-heading-layout { display: contents; }
+.journal-mobile-source-meta { display: none; }
 .journal-subject-header {
   display: flex;
   align-items: flex-start;
@@ -190,9 +192,90 @@
 .journal-updates-heading [aria-pressed="true"] { border-color:var(--admin-ink); background:var(--admin-select); color:var(--admin-ink); }
 
 @media (max-width: 640px) {
+  .admin-console-main:has(.journal-workspace .modern-journal) > .admin-console-header {
+    min-height: 44px;
+    padding: 4px 0;
+    flex-wrap: nowrap;
+    border-bottom: 0;
+  }
+
+  .admin-console-main:has(.journal-workspace .modern-journal) > .admin-console-header h1 {
+    margin: 0;
+    line-height: 1.2;
+  }
+
+  .admin-console-main:has(.journal-workspace .modern-journal) {
+    padding-top: 4px;
+  }
+
   .journal-catalog-actions .admin-button-row { margin-left: 0; }
   .journal-catalog-table { font-size: 14px; }
   .journal-catalog-table th,
   .journal-catalog-table td { padding: 8px 10px; }
   .journal-catalog-table td:nth-child(4) { min-width: 8rem; }
+
+  .journal-workspace:has(.modern-journal) {
+    gap: 8px;
+  }
+
+  .journal-workspace:has(.modern-journal) .journal-heading-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px 8px;
+    align-items: center;
+  }
+  .journal-workspace:has(.modern-journal) .admin-back {
+    grid-area: 1 / 1;
+    justify-self: start;
+    min-height: 40px;
+    padding-block: 4px;
+  }
+
+  .journal-workspace:has(.modern-journal) .journal-detail-nav {
+    grid-area: 2 / 1 / 3 / -1;
+    gap: 8px;
+  }
+
+  .journal-workspace:has(.modern-journal) .journal-subject-header > .journal-detail-title {
+    display: none;
+  }
+
+  .journal-workspace:has(.modern-journal) .journal-subject-header {
+    display: contents;
+  }
+
+  .journal-workspace:has(.modern-journal) .journal-subject-header .admin-button-row {
+    grid-area: 1 / 2;
+    justify-self: end;
+  }
+  .journal-workspace:has(.modern-journal) .admin-button-row:has(.journal-source-menu) > .journal-google-shortcut {
+    display: none;
+  }
+  .journal-workspace:has(.modern-journal) .admin-button-row:has(.journal-google-shortcut):not(:has(.journal-source-menu)) {
+    grid-area: 3 / 1 / 4 / -1;
+    justify-self: start;
+  }
+  .journal-mobile-source-meta {
+    display: block;
+  }
+
+  .journal-workspace:has(.modern-journal) .journal-subject-header .admin-button {
+    min-height: 36px;
+    padding: 6px 10px;
+  }
+
+  .journal-workspace:has(.modern-journal) > .journal-group-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-bottom: 2px;
+    scrollbar-width: thin;
+  }
+
+  .journal-workspace:has(.modern-journal) > .journal-group-tabs button {
+    flex: 0 0 auto;
+  }
+
+  .journal-workspace:has(.modern-journal) .journal-group-select {
+    flex-wrap: nowrap;
+  }
 }

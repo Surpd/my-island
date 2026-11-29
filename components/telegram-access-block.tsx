@@ -23,6 +23,7 @@ export type AccessReturnState =
       telegramFilter: string;
       listView: 'table' | 'cards';
       listScrollY: number;
+      selectedWeek: string;
     }
   | {
       kind: 'student';
@@ -32,6 +33,19 @@ export type AccessReturnState =
       studentClassFilter: string;
       studentGroupFilter: string;
       telegramFilter: string;
+      boardQuery: string;
+      classQuery: string;
+      grade: string;
+      subject: string;
+      openGroupIds: string[];
+      groupQueries: Record<string, string>;
+      classesExpanded: boolean;
+      showArchived: boolean;
+      confirmedPartitionScope: string;
+      classDraftId: string;
+      groupRosterScrollTops: Record<string, number>;
+      classRosterScrollTop: number;
+      listScrollY: number;
     };
 export function takeDirectoryReturn() {
   const entry = { ...window.history.state };
@@ -121,10 +135,7 @@ export function TelegramAccessBlock({
             ...window.history.state,
             adminDirectory: {
               ...returnState,
-              scrollY:
-                returnState.kind === 'teacher'
-                  ? returnState.listScrollY
-                  : window.scrollY,
+              scrollY: returnState.listScrollY,
             },
           }, '');
           navigate(`/admin/settings/access?identity_id=${encodeURIComponent(identityId)}`, { fromDirectory: true });
