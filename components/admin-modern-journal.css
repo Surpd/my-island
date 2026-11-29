@@ -137,7 +137,18 @@
   .modern-journal { padding: 16px; border-radius: 16px; }
   .modern-journal__toolbar { align-items: stretch; flex-direction: column; }
   .modern-journal__search { width: 100%; min-width: 0; margin-bottom: 12px; }
-  .modern-journal__student-column { min-width: 170px !important; }
+  .modern-journal__student-column {
+    box-sizing: border-box;
+    width: 128px;
+    min-width: 128px !important;
+    max-width: 128px;
+  }
+  .modern-journal__student-column span {
+    overflow: visible;
+    overflow-wrap: break-word;
+    text-overflow: clip;
+    white-space: normal;
+  }
 }
 .modern-journal__count-row {
   display: flex;

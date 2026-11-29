@@ -78,12 +78,15 @@ node scripts/open-admin-review.mjs
 
 ## Приёмка
 
+Общий локальный прогон прошёл полностью: 84 из 84 сценариев Playwright и 119 из 119 модульных проверок. TypeScript, линтер и сборка с явным адресом локального API завершились успешно.
+
 Проверены навигация и назначенные роли, заявки и восстановление доступа, поиск и возврат в карточку, редактирование и отмена, неуспешное сохранение с сохранением ввода, каталог и представления журналов, экран ученика и преподавателя в предпросмотре, инспектор занятия, редактирование черновика, несохранённые изменения и конфликт версий. Права и API использованы из приложения.
 
 ```powershell
 $env:PYTHONUTF8='1'
 $env:MY_ISLAND_E2E_VERIFY_DIAGNOSTICS='1'
 node scripts/run-e2e.mjs e2e/admin-campus-stage1.spec.ts e2e/roles.spec.ts e2e/access-registration.spec.ts e2e/directory-editor.spec.ts e2e/teacher-directory.spec.ts e2e/admin-journal-readability.spec.ts e2e/miniapp-preview.spec.ts e2e/student-journals.spec.ts e2e/schedule-constructor.spec.ts e2e/schedule-constructor-repair.spec.ts e2e/teacher-colors-auth.spec.ts e2e/codex-diagnostic-login.spec.ts e2e/admin-directory-return.spec.ts --reporter=line
+node --test components/*.test.mjs e2e/*.test.mjs tests/*.test.mjs
 npm run lint
 npx tsc --noEmit
 $env:VITE_API_BASE_URL='http://127.0.0.1:8031'
