@@ -74,6 +74,8 @@ export function SchoolDirectoryAdmin({ api, section, schoolMode = false, live = 
   const restoreCard = useCallback((records: Row[], groups: Row[]) => {
     const state = takeDirectoryReturn();
     if (state?.kind !== 'student') return;
+    // Returning to a board must not replay its original group deep link.
+    initialGroupOpened.current = true;
 
     setView(state.view === 'board' ? 'board' : 'students');
     setStudentQuery(state.studentQuery || '');

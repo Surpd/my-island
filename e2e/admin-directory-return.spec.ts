@@ -48,6 +48,11 @@ test('teacher list restores its exact scroll after profile and access round trip
 test('student board restores filters, expansions, searches and scroll after account access', async ({ page }) => {
   await page.goto('/admin/people?role=admin');
 
+  const initialGroup = await page.locator('.school-group-card').first().getAttribute('data-group-id');
+  expect(initialGroup).toBeTruthy();
+  await page.goto(`/admin/people?role=admin&group_id=${encodeURIComponent(initialGroup!)}`);
+  await page.getByRole('dialog').getByRole('button', { name: 'Отмена' }).click();
+
   const subject = page.getByLabel('Предмет или направление');
   await expect.poll(() => subject.locator('option').count()).toBeGreaterThan(1);
   const subjectValues = await subject.locator('option').evaluateAll(options =>
@@ -98,6 +103,7 @@ test('student board restores filters, expansions, searches and scroll after acco
   await expect(page.getByRole('dialog', { name: `Карточка ученика ${groupStudentName}` })).toBeVisible();
   await page.getByRole('button', { name: 'Закрыть карточку' }).click();
 
+  await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(subject).toHaveValue(subjectValue);
   await expect(parallel).toHaveValue(selectedParallel);
   await expect(boardSearch).toHaveValue(groupName);
