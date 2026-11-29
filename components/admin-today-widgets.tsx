@@ -352,7 +352,8 @@ export function LoadBody({ data, report, href, navigate }: { data: LoadReport; r
         })}
       </ul></>}
       {teachers && !changed.length && <p className="today-note">{only?.comparison?.baseline_coverage === 'complete' || rows.some(row => row.comparison?.baseline_coverage === 'complete')
-        ? 'В базовом плане отличий не обнаружено.' : 'Базовое сравнение недоступно.'}</p>}
+        ? (incomplete ? 'По доступным данным отличий от базового плана нет.' : 'Отличий от базового плана нет.')
+        : 'Базовое сравнение недоступно.'}</p>}
     </> : <p className="today-note">Опубликованных данных за период нет.</p>}
     <Link href={analyticsPath(report, href)} navigate={navigate}>Подробная аналитика <ChevronRight size={15}/></Link>
   </>;

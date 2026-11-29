@@ -3,6 +3,8 @@ from collections import Counter
 from datetime import date
 import re
 
+_REPORT_SOURCES = "excluded_from_journals IS NOT TRUE AND COALESCE(classification,'') NOT IN ('instructions','derived_results')"
+
 
 def _snapshot_state(source):
     if source["status"] in {"ready", "empty"} and not source.get("last_error_code"):
@@ -21,7 +23,7 @@ def _confirmed_debt(label, number, text):
 
 
 def _source_filters(grade, subject, term_number, academic_year, source_id=None):
-    filters = ["excluded_from_journals IS NOT TRUE"]
+    filters = [_REPORT_SOURCES]
     params = []
     for column, value in (("grade", grade), ("subject", subject), ("term_number", term_number),
                           ("academic_year", academic_year), ("CAST(id AS TEXT)", source_id)):
@@ -87,10 +89,10 @@ def journal_debts(database, *, grade=None, subject=None, term_number=None, acade
 
 def journal_filter_options(database):
     with database.connection() as connection:
-        rows = database.execute(connection, """SELECT DISTINCT source.id AS source_id, source.grade, source.subject, source.academic_year,
+        rows = database.execute(connection, f"""SELECT DISTINCT source.id AS source_id, source.grade, source.subject, source.academic_year,
             source.term_number, student.group_marker FROM journal_sources source
             LEFT JOIN journal_students student ON student.source_id=source.id AND student.active IS TRUE
-            WHERE source.excluded_from_journals IS NOT TRUE
+            WHERE {_REPORT_SOURCES}
             ORDER BY source.grade,source.subject,source.academic_year,source.term_number,student.group_marker""").fetchall()
     return {"items": [dict(row) for row in rows]}
 

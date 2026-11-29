@@ -329,7 +329,7 @@ class ClassroomSyncTests(unittest.TestCase):
             work = [dict(row) for row in database.list_classroom_coursework_for_user(user_id)]
             submissions = [dict(row) for row in database.list_classroom_submissions_for_user(user_id)]
             self.assertEqual([(item["external_course_id"], item["external_coursework_id"]) for item in work], [("math", "math-published")])
-            self.assertEqual(submissions, [{"external_course_id": "math", "external_coursework_id": "math-published", "assigned_grade": 0, "late": 0, "state": "RETURNED"}])
+            self.assertEqual(submissions, [{"external_course_id": "math", "external_coursework_id": "math-published", "assigned_grade": 0, "late": None, "state": "RETURNED"}])
 
     def test_existing_classroom_mapping_cannot_be_reassigned_by_sync(self):
         class EmptyClient:

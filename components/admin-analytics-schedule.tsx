@@ -74,16 +74,20 @@ function Assignments({row, navigate, returnTo}: {row: Workload; navigate: Naviga
             {item.role === 'responsible' && <small>Ответственный за практику</small>}
           </td>
           <td>{count(item.duration_minutes)}</td>
-          <td><details className="analytics-source"><summary>Проверить назначение</summary>
-            {item.provenance.sources.map(source => <div key={source.block_key + ':' + source.assignment_id}>
-              <small>Блок {source.block_key} · назначение {source.assignment_id}</small>
+          <td>
+            {item.provenance.sources.map((source, index) => <div key={source.block_key + ':' + source.assignment_id}>
               <button type="button" className="admin-link" onClick={() => navigate('/admin/schedule/published?' + queryWith({
                 week_start: weekOf(item.date).start_day, day: item.date, block: source.block_key,
                 edition: item.provenance.effective_week_id || '', return_to: returnTo,
-              }))}>Открыть в расписании <ArrowUpRight size={14} /></button>
+              }))}>{index === 0 ? 'Открыть в расписании' : 'Открыть назначение ' + (index + 1)} <ArrowUpRight size={14} /></button>
             </div>)}
-            {item.provenance.effective_week_id && <small>Редакция {item.provenance.effective_week_id}</small>}
-          </details></td>
+            <details className="analytics-source"><summary>Идентификаторы источника</summary>
+              {item.provenance.sources.map(source => <small key={source.block_key + ':' + source.assignment_id}>
+                Блок {source.block_key} · назначение {source.assignment_id}
+              </small>)}
+              {item.provenance.effective_week_id && <small>Редакция {item.provenance.effective_week_id}</small>}
+            </details>
+          </td>
         </tr>)}
       </DataTable>}
     {items.length > limit && <button type="button" className="admin-button admin-button--quiet" onClick={() => setLimit(limit + 20)}>Показать ещё назначения</button>}
@@ -194,7 +198,7 @@ export function Teachers({request, params, navigate, live}: Props) {
       </WeekCoverage>
       {id ? row ? <>
         <section className="analytics-section admin-panel"><h2>{row.teacher_name}</h2><Metrics values={teacherFields(row)} /></section>
-        <DailyRows row={row} teacher /><Comparison row={row} key={id} />
+        <DailyRows row={row} teacher /><Comparison row={row} key={'comparison:' + id} />
         <Assignments row={row} navigate={navigate} returnTo={analyticsUrl(params)} key={id} />
       </> : <Empty>Преподаватель не найден в выбранном периоде.</Empty> : <section className="analytics-section admin-panel"><h2>Нагрузка преподавателей</h2>
         <WorkloadTable rows={data.teachers} title="Преподаватель" fields={teacherFields}

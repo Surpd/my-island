@@ -42,6 +42,11 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         });
         const page = await context.newPage();
         page.on('pageerror', error => errors.push({ engine, role, error: error.message }));
+        page.on('console', message => {
+          if (message.type() === 'error' && /same key|duplicate key/i.test(message.text())) {
+            errors.push({ engine, role, path: new URL(page.url()).pathname, error: message.text() });
+          }
+        });
         const save = engine === 'chromium';
         if (role === 'admin') {
           await page.goto(origin + '/favicon.svg');

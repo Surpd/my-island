@@ -1,5 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
 
+// The simulated phone's clock drives lighting independently of the CI host.
+test.use({ timezoneId: 'Europe/Moscow' });
+
 const day = '2026-11-24';
 const nextDay = '2026-11-25';
 const longSubject = 'Математика и исследовательская практика';
@@ -37,7 +40,7 @@ async function installCampus(page: Page, fixture: Fixture) {
       case '/api/student/schedule':
       case '/api/teacher/schedule': {
         if (fixture.failSchedule) return route.fulfill({ status: 503, json: { detail: 'independent synthetic outage' } });
-        const matches = url.searchParams.get('start_day') === '2026-11-23' && fixture.scheduleState !== 'not_published';
+        const matches = url.searchParams.get('start_day') === '2026-11-23' && !['not_published', 'broken_publication'].includes(fixture.scheduleState || '');
         json = { state: fixture.scheduleState || 'published', items: matches ? [lesson] : [], day_modes: role === 'teacher' && matches ? [
           { date: day, mode: 'online', class_name: '7А' }, { date: nextDay, mode: 'sdep', class_name: '7А' },
         ] : [] };
@@ -45,6 +48,9 @@ async function installCampus(page: Page, fixture: Fixture) {
       }
       case '/api/teacher/home':
         json = { groups, information: [] };
+        break;
+      case '/api/teacher/courses':
+        json = { items: [{ external_course_id: 'classroom-7a', title: 'Математика Classroom', group_name: '7А', description: 'Материалы курса' }] };
         break;
       case '/api/student/today':
         json = { announcements: [{ id: 'notice', title: 'Библиотека', body: 'В среду библиотека откроется позже.' }] };
@@ -185,6 +191,17 @@ test('teacher campus uses actual homeroom and display modes, including with an a
   await page.reload();
   await expect(marker(page, 'schedule')).toBeVisible();
   await expect(marker(page, 'homeroom')).toHaveCount(0);
+  await marker(page, 'work').click();
+  await expand(page);
+  await expect(room(page)).toHaveAccessibleName('Группы и журналы');
+  await room(page).getByRole('button', { name: 'Журналы', exact: true }).click();
+  await expect(room(page)).toContainText('Журналы по назначениям');
+  await closeRoom(page);
+  await marker(page, 'results').click();
+  await expand(page);
+  await expect(room(page)).toHaveAccessibleName('Курсы Classroom');
+  await room(page).getByRole('button', { name: /Математика Classroom/ }).click();
+  await expect(room(page)).toContainText('Материалы курса');
 });
 
 test('unknown class, revoked access and unpublished weeks have separate states', async ({ page }) => {
@@ -232,3 +249,34 @@ test('homework details keep a numeric zero and restore the list filter', async (
   await room(page).getByRole('button', { name: 'Назад', exact: true }).click();
   await expect(room(page).getByRole('searchbox', { name: 'Поиск задания' })).toHaveValue('нулём');
 });
+
+
+test('a published lesson on the following week is reachable directly from a quiet Sunday', async ({ page }) => {
+  await installCampus(page, { className: '8Б' });
+  await page.clock.setFixedTime(new Date('2026-11-29T07:00:00Z'));
+  await page.route('**/api/student/schedule?*', route => {
+    const start = new URL(route.request().url()).searchParams.get('start_day');
+    const items = start === '2026-11-30' ? [{ lesson_date: start, start_time: '09:30:00', end_time: '10:15:00', subject: 'Занятие в понедельник', room: '305' }] : [];
+    return route.fulfill({ json: { state: 'published', items } });
+  });
+  await page.goto('/?role=student');
+  await expect(page.locator('.harbor-lead')).toContainText('Занятие в понедельник');
+  await expect(page.locator('.harbor-lead')).toContainText('30 нояб.');
+  await page.locator('.harbor-lead').click();
+  await expect(room(page)).toContainText('Занятие в понедельник');
+  await expect(page.locator('.student-lesson-detail')).toContainText('09:30–10:15');
+  await page.getByRole('button', { name: 'Назад к расписанию' }).click();
+  await expect(page.getByLabel('Дата расписания')).toHaveValue('2026-11-30');
+});
+
+for (const role of ['student', 'teacher'] as const) {
+  test(role + ' sees a damaged publication as unavailable', async ({ page }) => {
+    await installCampus(page, { className: '8Б', role, scheduleState: 'broken_publication' });
+    await page.goto('/?role=' + role + '&date=' + day);
+    await expect(page.locator('.harbor-lead')).toContainText('Расписание недоступно');
+    await marker(page, 'schedule').click();
+    await expect(room(page)).toContainText('Опубликованная версия не загрузилась');
+    await expand(page);
+    await expect(room(page).locator('.empty-state')).toContainText('Расписание недоступно');
+  });
+}

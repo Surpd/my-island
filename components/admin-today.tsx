@@ -25,6 +25,7 @@ type FieldOption = { id: string | number; label: string };
 type TodayProps = { api: TodayApi; navigate: TodayNavigate; search: string; isTeacher: boolean; identityId?: string | null };
 type Editing = { widgets: Widget[]; revision: number; reset?: boolean; conflict?: Layout };
 type WorkspaceError = { status?: number; details?: { code?: string; current?: Layout } };
+const accessDenied = (error: unknown) => [401, 403].includes((error as WorkspaceError | undefined)?.status || 0);
 const icons = {
   operational_day: CalendarDays, attention: AlertCircle, day_changes: CalendarFold, next_week_drafts: CalendarRange,
   teacher_load: Activity, class_load: Activity, journals: BookOpen, occupied_rooms: DoorOpen,
@@ -106,8 +107,7 @@ function useSources(api: TodayApi, urls: string[], revision: number) {
       void api<unknown>(url, {signal: controller.signal, cache: 'no-store'}).then(data => {
         complete({data, loading: false});
       }).catch(error => {
-        const status = (error as WorkspaceError).status;
-        complete({error, loading: false, ...(status === 401 || status === 403 ? {data: undefined} : {})});
+        complete({error, loading: false, ...(accessDenied(error) ? {data: undefined} : {})});
       }).finally(() => {
         if (pending.current.get(url) === controller) pending.current.delete(url);
       });
@@ -117,7 +117,9 @@ function useSources(api: TodayApi, urls: string[], revision: number) {
     if (!url) return inactive;
     const result = sources[url] as (Source<T> & {revision: number}) | undefined;
     if (!result) return waiting;
-    return result.revision === revision ? result : {data: result.data, loading: true};
+    return result.revision === revision ? result : {
+      data: result.data, error: accessDenied(result.error) ? result.error : undefined, loading: true,
+    };
   };
 }
 
@@ -363,7 +365,7 @@ export function AdminToday({api, navigate, search, identityId, isTeacher}: Today
   const received = read<Layout>(layoutHref);
   const [saved, setSaved] = useState<Layout>();
   const loaded = received.data?.selected_day === (pinnedDay || received.data?.school_day) ? received.data : undefined;
-  const denied = [401, 403].includes((received.error as WorkspaceError | undefined)?.status || 0);
+  const denied = accessDenied(received.error);
   const layout = !denied && saved && saved.selected_day === (pinnedDay || loaded?.school_day || saved.school_day)
     && (!loaded || saved.revision >= loaded.revision) ? saved : loaded;
   const [notice, setNotice] = useState('');
@@ -452,7 +454,10 @@ export function AdminToday({api, navigate, search, identityId, isTeacher}: Today
       </div>
     </div>
     {notice && <output className="today-notice">{notice}</output>}
-    {Boolean(received.error) && <div className="today-source-error"><output>Настройки рабочего стола временно недоступны.</output><button className="today-link" onClick={refresh}>Повторить</button></div>}
+    {Boolean(received.error) && <div className="today-source-error">
+      <output>{denied ? 'Доступ к рабочему столу не подтверждён. Войдите снова.' : 'Настройки рабочего стола временно недоступны.'}</output>
+      <button className="today-link" onClick={refresh}>Повторить</button>
+    </div>}
     {!layout && received.loading && <output className="today-note">Загружаем рабочий стол…</output>}
     {layout?.read_only && <p className="today-empty">Раскладка сохранена в более новой версии приложения. Обновите приложение, чтобы открыть её.</p>}
     {layout && !layout.read_only && (editing ? <WorkspaceEditor layout={layout} layoutHref={layoutHref} api={api}

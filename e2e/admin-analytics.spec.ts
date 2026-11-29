@@ -75,6 +75,10 @@ test('journal snapshots, work and debt links keep report filters', async ({page}
 });
 
 test('teacher detail distinguishes measured totals from incomplete coverage', async ({page}) => {
+  const identityWarnings: string[] = [];
+  page.on('console', message => {
+    if (/two children.*same key/i.test(message.text())) identityWarnings.push(message.text());
+  });
   const monday = '2026-11-23';
   const day = '2026-11-25';
   const item = {
@@ -101,6 +105,9 @@ test('teacher detail distinguishes measured totals from incomplete coverage', as
       }],
     }});
   });
+  await page.route('**/api/admin/schedule/overview?**', route => route.fulfill({json: {status: 'published', effective_week: {effective_week_id: 'published-A'}}}));
+  await page.route('**/api/admin/schedule/published-view?**', route => route.fulfill({json: {status: 'published', published: true,
+    effective_week_id: 'published-A', items: [{block_key: 'block-A', weekday: 2, start_time: '10:00', end_time: '10:40', assignments: [{activity: item.activity}]}]}}));
   await page.goto('/admin/analytics?role=admin&report=teachers&start_day=2026-11-23&end_day=2026-12-03');
   const analytics = page.locator('.admin-analytics');
   await expect(analytics.getByText('Неполное покрытие').first()).toBeVisible();
@@ -108,8 +115,11 @@ test('teacher detail distinguishes measured totals from incomplete coverage', as
   await expect(analytics.getByRole('heading', {name: 'Сравнение с базовым планом'})).toBeVisible();
   await expect(analytics.getByText('Изменена длительность')).toBeVisible();
   await expect(analytics.getByText('40 мин (частично)').first()).toBeVisible();
-  await analytics.getByText('Проверить назначение').click();
-  await expect(analytics.getByText('Блок block-A · назначение assignment-A')).toBeVisible();
+  await expect(analytics.getByText('Идентификаторы источника')).toBeVisible();
+  await analytics.getByRole('button', {name: 'Открыть в расписании'}).click();
+  await expect(page.locator('.mobile-published-schedule__block.is-report-source')).toContainText(item.activity);
+  await page.getByRole('button', {name: 'К отчёту'}).click();
   await analytics.getByRole('button', {name: 'К списку преподавателей'}).click();
   await expect(analytics.getByLabel('По дату')).toHaveValue('2026-12-03');
+  expect(identityWarnings).toEqual([]);
 });

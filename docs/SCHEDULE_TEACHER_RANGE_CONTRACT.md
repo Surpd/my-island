@@ -19,6 +19,14 @@ Teacher audience rules remain per assignment: the teacher must be listed in
 blocks remain hidden. Explicitly linked joint activities are merged by date,
 slot, and joint activity ID while retaining the union of canonical audiences.
 
+The authenticated Campus API serves these modes in `day_modes` from
+`GET /api/teacher/schedule` and the full `GET /api/teacher/home` response.
+Each mode identifies the date, mode (`online` or `sdep`), and corresponding
+class. The Campus shows a day-level notice for SDEP and renders eligible
+independent practice entries with the assigned teacher and their participation
+status. The optional `summary_only=true` on `/api/teacher/home` reads groups
+and announcements when the client already has the schedule range.
+
 Acceptance checks:
 
 - published weeks before and after an unmaterialized middle week are returned;

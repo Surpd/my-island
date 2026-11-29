@@ -275,3 +275,5 @@
 .harbor .campus-schedule-notice button { grid-row: 1 / 3; grid-column: 2; display: grid; place-items: center; min-height: 44px; color: var(--harbor-accent); border: 0; background: none; }
 
 .harbor[data-text="large"] :is(.student-schedule-lesson div > span, .student-schedule-event div > span, .student-schedule-conflict div > span, .student-schedule-lesson small, .lesson-card__body > span, .student-subject-copy small, .student-subject-status, .student-assessment small, .student-journal-header p, .student-journal-more, .student-result, .student-journal-summaries, .panel-date, .day-picker button, .campus-period label, .campus-period button, .context-link, .student-journals-heading select, .profile-section, .group-card span, .sync-summary, .campus-day-mode span, .student-schedule-sdep span) { font-size: .86em; }
+
+.harbor-daybook-head h1::first-letter { text-transform: uppercase; }

@@ -114,9 +114,10 @@ export function HarborShell({
   const scrollByRoute = useRef(new Map<string, number>());
   const dragY = useRef<number | null>(null);
   const suppressClick = useRef(false);
+  const wasPresentedInPreview = useRef(false);
   const viewport = useHarborViewport();
   const reduceMotion = systemReduce || preferences.reduceMotion;
-  const inTravel = Boolean(active && active !== arrived && !reduceMotion);
+  const inTravel = Boolean(world && active && active !== arrived && !reduceMotion);
   const shown = level !== 'closed' && !inTravel;
   const expanded = level !== 'peek';
 
@@ -169,6 +170,14 @@ export function HarborShell({
       trigger.current = null;
     }
   }, [shown, level]);
+
+  useEffect(() => {
+    if (window.parent === window || !new URLSearchParams(window.location.search).has('embeddedPreview')) return;
+    if (!shown && !wasPresentedInPreview.current) return;
+    const panel = shown && !expanded ? 'peek' : shown ? 'expanded' : 'closed';
+    wasPresentedInPreview.current = shown;
+    window.parent.postMessage({ type: 'my-island:preview-panel', panel }, window.location.origin);
+  }, [shown, expanded]);
 
   useLayoutEffect(() => {
     if (!shown) return;

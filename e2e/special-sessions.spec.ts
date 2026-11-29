@@ -265,7 +265,7 @@ for (const role of ['student', 'teacher'] as const) {
         : path.endsWith('/profile')
           ? {
               state: 'approved',
-              user: { display_name: 'Демонстрационный профиль' },
+              user: { display_name: 'Тестовый профиль', class_name: role === 'student' ? '9 класс' : null },
               groups: [],
             }
           : path.endsWith('/home') || path.endsWith('/today')

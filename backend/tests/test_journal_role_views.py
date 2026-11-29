@@ -224,6 +224,10 @@ class JournalRoleViewTests(unittest.TestCase):
         overview = self.client.get("/api/admin/analytics/journals", params={"grade": 9, "term_number": 1}, headers=headers).json()
         self.assertEqual(overview["items"][0]["confirmed_debt_rows"], 2)
         self.assertEqual(overview["items"][0]["unlinked_individual_rows"], 1)
+        filters_path = "/api/admin/analytics/journals/filters"
+        self.assertEqual(self.client.get(filters_path, headers={"X-Dev-Auth": "teacher-auth"}).status_code, 403)
+        options = self.client.get(filters_path, headers=headers).json()["items"]
+        self.assertIn((source_id, "Math", "A"), {(row["source_id"], row["subject"], row["group_marker"]) for row in options})
 
     def test_admin_snapshot_analytics_respects_period_marker_and_role(self):
         self._create_user("analytics-admin", "admin", None)

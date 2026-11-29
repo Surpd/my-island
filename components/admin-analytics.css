@@ -152,7 +152,7 @@
 .analytics-source-date { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; }
 .analytics-disclosure > summary, .analytics-source > summary { cursor: pointer; font-weight: 650; }
 .analytics-disclosure > .analytics-table-scroll { margin-block-start: 8px; }
-.analytics-source > div { margin-block: 6px; min-inline-size: 190px; }
+.analytics-source { min-inline-size: 160px; }
 .admin-analytics .analytics-empty, .analytics-notice {
   padding: 12px;
   border-radius: 6px;

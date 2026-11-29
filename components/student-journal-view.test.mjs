@@ -101,3 +101,9 @@ test('school category labels and historical period follow the confirmed trimeste
   assert.equal(studentPeriodLabel(journal({ source })), 'I триместр · 2026/27 · архив');
   assert.equal(studentPeriodLabel(journal({ source: { ...source, term_number: 2, period_status: 'archived' } })), 'II триместр · 2026/27');
 });
+
+test('later school years use the current period from the journal source', () => {
+  const source = { grade: 8, academic_year: '2027/28', term_number: 3, period_status: 'current' };
+  assert.equal(isDefaultJournalPeriod(journal({ source })), true);
+  assert.equal(studentPeriodLabel(journal({ source })), 'III триместр · 2027/28');
+});

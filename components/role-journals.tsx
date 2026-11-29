@@ -204,7 +204,11 @@ export function StudentRoleJournals({ api, revision = 0, selectedPeriod, onPerio
   const currentPeriods = new Map((items || []).filter(isDefaultJournalPeriod).map(item => [studentPeriodKey(item), studentPeriodLabel(item)]));
   const periodGroups = new Map<string, StudentJournalItem[]>();
   for (const item of visibleItems) { const key = studentPeriodKey(item); periodGroups.set(key, [...(periodGroups.get(key) || []), item]); }
-  const currentLabel = currentPeriods.size === 1 ? [...currentPeriods.values()][0] : 'Текущий период';
+  const legacySecondTerm = items?.some(({ source }) => source.grade >= 5 && source.grade <= 9
+    && source.academic_year === '2026/27' && source.term_number === 1 && source.period_status === 'current');
+  const currentLabel = currentPeriods.size === 1 ? [...currentPeriods.values()][0] : legacySecondTerm
+    ? journalPeriodNameWithNumber(7, 2) + ' · 2026/27'
+    : 'Текущий период';
   const disambiguation = (item: StudentJournalItem) => {
     const peers = (periodGroups.get(studentPeriodKey(item)) || []).filter(peer => peer.source.subject === item.source.subject);
     if (peers.length < 2) return '';

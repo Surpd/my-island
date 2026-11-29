@@ -118,6 +118,7 @@ test('sheet drag is limited to its handle and content scrolling does not collaps
   await installStudentApi(page, { items: [journal('source-current', 'current', 2, '11А')] });
   await page.goto('/?role=student&date=2026-10-26&screen=grades');
   const handle = page.locator('.student-journal-sheet .sheet-grabber');
+  await expect(handle).toBeVisible();
   const bounds = await handle.boundingBox();
   expect(bounds).toBeTruthy();
   await page.mouse.move(bounds!.x + bounds!.width / 2, bounds!.y + bounds!.height / 2);
@@ -275,14 +276,15 @@ test('student journals show a compact results table and preserve chronological d
   const sheetBox = await sheet.boundingBox();
   expect(sheetBox!.height).toBeGreaterThan(900 * 0.85);
   await expect(detail.locator('.student-journal-header')).toHaveCSS('position', 'sticky');
-  const bottomPadding = await sheet.evaluate(element => Number.parseFloat(getComputedStyle(element).paddingBottom));
+  const sheetScroll = sheet.locator('.harbor-room-content');
+  const bottomPadding = await sheetScroll.evaluate(element => Number.parseFloat(getComputedStyle(element).paddingBottom));
   expect(bottomPadding).toBeGreaterThanOrEqual(14);
   await page.evaluate(() => {
     document.documentElement.style.setProperty('--tg-safe-top', '47px');
     document.documentElement.style.setProperty('--tg-content-safe-top', '56px');
     document.documentElement.style.setProperty('--tg-content-safe-bottom', '34px');
   });
-  expect(await sheet.evaluate(element => Number.parseFloat(getComputedStyle(element).paddingBottom))).toBeGreaterThanOrEqual(34);
+  expect(await sheetScroll.evaluate(element => Number.parseFloat(getComputedStyle(element).paddingBottom))).toBeGreaterThanOrEqual(34);
   expect((await sheet.boundingBox())!.y).toBeGreaterThanOrEqual(103);
   await page.evaluate(() => {
     for (const property of ['--tg-safe-top', '--tg-content-safe-top', '--tg-content-safe-bottom']) document.documentElement.style.removeProperty(property);
