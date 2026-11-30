@@ -2,7 +2,7 @@
 'use client';
 
 import { ArrowLeft } from 'lucide-react';
-import { adminReturnPath, adminViewKey, useAdminRouteScroll } from '@/components/admin-route-view';
+import { adminReturnPath, adminTodayReturnPath, adminViewKey, useAdminRouteScroll } from '@/components/admin-route-view';
 import { ArchitectureCheck } from '../../components/architecture-check';
 import { selectSchoolAdminSession } from '../../components/admin-session';
 import { useEffect, useRef, useState, type ReactNode, type SyntheticEvent } from 'react';
@@ -31,6 +31,7 @@ import { SchoolDirectoryAdmin } from '@/components/school-directory-admin';
 import { TeacherDirectoryAdmin } from '@/components/teacher-directory-admin';
 import { AdminJournals } from '@/components/admin-journals';
 import { AdminToday, OperationalRecord } from '@/components/admin-today';
+import { TodayViewsProvider } from '@/components/admin-today-context';
 import { GoogleConnectionCard } from '@/components/google-connection-card';
 import { MiniappPreview } from '@/components/miniapp-preview';
 import { MobilePublishedSchedule } from '@/components/mobile-published-schedule';
@@ -357,7 +358,9 @@ function useRoute(account: string) {
     const today = previousToday.current.account === account ? previousToday.current.href : '/admin';
     const target = href === '/admin' && current !== '/admin' ? today
       : href === '/admin/analytics' && current === '/admin' ? href + '?' + new URLSearchParams({return_to: today}) : href;
-    saveScroll(currentAdminViewKey());
+    const todayReturn = current === '/admin' && adminTodayReturnPath(new URLSearchParams(target.split('?')[1]).get('return_to'));
+    const widget = todayReturn ? new URLSearchParams(todayReturn.split('?')[1]).get('return_widget') : null;
+    saveScroll(currentAdminViewKey(), widget || undefined);
     window.history.pushState(state, '', '/admin' + window.location.search + '#' + target);
     window.scrollTo({ top: 0, behavior: 'instant' });
     window.dispatchEvent(new PopStateEvent('popstate'));
@@ -635,8 +638,9 @@ export default function AdminPage({ embeddedSession, onRoleChange }: { embeddedS
       {schedule ? <div className="admin-role-toolbar">{roleSwitch}</div> : <Header path={path} diagnostic={diagnostic}>{roleSwitch}</Header>}
       {diagnostic && <p role="status" className="admin-panel">Диагностика Codex · только чтение. Личные данные и внешние ссылки скрыты. Пустой список может означать ограничение доступа.</p>}
       {diagnosticLogoutError && <p role="alert">Сервер не подтвердил выход. Повторите выход; сессия также истечёт автоматически.</p>}
-      <AppContent key={diagnostic ? 'diagnostic' : `${embeddedSession?.id ?? session?.id}:${embeddedSession?.identity_id ?? session?.identity_id}`}
-        path={path} search={search} navigate={navigate} session={embeddedSession || session} diagnostic={diagnostic} />
+      <TodayViewsProvider key={diagnostic ? 'diagnostic' : routeAccount}>
+        <AppContent path={path} search={search} navigate={navigate} session={embeddedSession || session} diagnostic={diagnostic} />
+      </TodayViewsProvider>
     </main>
   </div>;
 }

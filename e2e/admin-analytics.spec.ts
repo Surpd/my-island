@@ -40,6 +40,7 @@ test('journal snapshots, work and debt links keep report filters', async ({page}
 
   await page.goto('/admin/analytics?role=admin&report=journals&grade=7&group_marker=A');
   const analytics = page.locator('.admin-analytics');
+  await expect(analytics).toBeVisible({timeout: 30_000});
   await expect(analytics.getByText('Последний успешный снимок')).toBeVisible();
   await expect(analytics.getByText('Ошибка синхронизации')).toBeVisible();
   for (const width of [360, 390, 430, 1366, 1440]) {

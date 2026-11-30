@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
 const day = '2026-11-30';
 const dayEndpoint = '/api/admin/operations/day?day=' + day;
@@ -23,29 +23,40 @@ const definitions = [
   ['journals','Журналы',journalsEndpoint,'compact'],
 ] as const;
 
-test('105 changes stay compact and daily widgets keep meaningful defaults across viewports', async ({page}, testInfo) => {
+async function mockDailyWidgets(page: Page, context = false) {
   await page.route('**/api/admin/operations/day?**', async route => {
     const params = new URL(route.request().url()).searchParams;
     const mode = params.get('compare') || 'template';
-    const items = mode === 'calendar' ? entries.slice(0, 3) : mode === 'revision' ? [] : entries;
-    const record = entries.find(item => item.id === params.get('record'));
-    await route.fulfill({json: record ? {day, publication, record} : {
-      day, publication, timezone:'Europe/Moscow', status:'published', scheduled_count:90, items:entries, change_items:items,
+    const activeDay = params.get('day') || day;
+    const rows = entries.map(item => ({...item, href:item.href.replace(day, activeDay)}));
+    const items = mode === 'calendar' && !context ? rows.slice(0, 3) : mode === 'revision' ? [] : rows;
+    const record = rows.find(item => item.id === params.get('record'));
+    await route.fulfill({json: record ? {day:activeDay, publication, record} : {
+      day:activeDay, publication, timezone:'Europe/Moscow', status:'published', scheduled_count:90, items:rows, change_items:items,
       comparison:{mode,status:mode === 'revision' ? 'unavailable' : 'available'},
       rooms:{catalog_coverage:'unknown',occupied:[]},
       alerts:Array.from({length:20}, (_, index) => ({id:`alert-${index}`,code:'deferred_lesson',activity:`Уточнить занятие ${index + 1}`,
         href:dayEndpoint + '&edition=fixture&record=alert-' + index})),
     }});
   });
-  await page.route('**/api/admin/workspace/layout?**', route => route.fulfill({json:{
-    schema_version:1, revision:1, school_day:day, selected_day:day,
-    widgets:definitions.map(([type,,,size]) => ({type,instance_id:type,size,filters:{}})),
+  await page.route(url => url.pathname === '/api/admin/workspace/layout', route => {
+    const selected = new URL(route.request().url()).searchParams.get('day') || day;
+    const usedWidgets = context ? ['day_changes', 'changes-second', 'journals'] : definitions.map(([type]) => type);
+    return route.fulfill({json:{
+    schema_version:1, revision:1, school_day:day, selected_day:selected,
+    widgets:usedWidgets.map(id => {
+      const type = id === 'changes-second' ? 'day_changes' : id;
+      return {type, instance_id:id, size:context ? 'wide' : definitions.find(row => row[0] === type)?.[3], filters:{}};
+    }),
     catalog:Object.fromEntries(definitions.map(([type,title,endpoint]) => [type,{title,endpoint,description:'',filters:[]}])),
-    requests:{
+    requests:context ? {
+      [dayEndpoint.replace(day, selected)]:['day_changes','changes-second'], [journalsEndpoint]:['journals'],
+    } : {
       [dayEndpoint]:['operational_day','attention','day_changes'], [journalsEndpoint]:['journals','attention'],
       [draftsEndpoint]:['next_week_drafts'],[teachersEndpoint]:['teacher_load'],[classesEndpoint]:['class_load'],
     },
-  }}));
+    }});
+  });
   await page.route('**/api/admin/operations/next-week-drafts?**', route => route.fulfill({json:{
     week_start:'2026-12-07',items:Array.from({length:9},(_, index) => ({id:String(index),name:'План ' + (index + 1),revision:1,
       readiness:index === 0 ? 'blocked' : 'requires_preview',href:'/admin/schedule/constructor?draft=' + index})),
@@ -66,6 +77,10 @@ test('105 changes stay compact and daily widgets keep meaningful defaults across
   await page.route('**/api/admin/analytics/classes?**', route => route.fulfill({json:{start_day:day,end_day:'2026-12-06',
     status:'published',coverage:{weeks:[],published_weeks:1},groups:Array.from({length:8},(_, index) =>
       ({...workload,group_id:String(index),group_name:'Учебная группа ' + (index + 1),change_counts:workload.comparison.change_counts}))}}));
+}
+
+test('105 changes stay compact and daily widgets keep meaningful defaults across viewports', async ({page}, testInfo) => {
+  await mockDailyWidgets(page);
   await page.goto('/admin?role=admin#/admin?day=' + day);
   const desk = page.locator('.admin-today');
   const changes = desk.getByRole('region', {name:'Отличия в расписании'});
@@ -106,3 +121,68 @@ test('105 changes stay compact and daily widgets keep meaningful defaults across
   await expect(desk.getByRole('heading',{name:'Сравнение расписания'})).toBeVisible();
   await expect(desk.getByLabel('Основание сравнения')).toHaveValue('calendar');
 });
+
+for (const width of [1366, 1440]) {
+  test(`returns to the same filtered change and scroll position at ${width}px`, async ({page}) => {
+    await page.setViewportSize({width,height:820});
+    await mockDailyWidgets(page, true);
+    await page.route('**/api/admin/auth/session', route => route.fulfill({json:{user:{id:'admin-a',role:'admin',roles:['admin']}}}));
+    await page.route('**/api/admin/auth/exchange', route => route.fulfill({json:{user:{id:'admin-b',role:'admin',roles:['admin']}}}));
+    await page.route('**/api/admin/auth/logout', route => route.fulfill({json:{ok:true}}));
+    let layoutWrites = 0;
+    page.on('request', request => {
+      if (new URL(request.url()).pathname === '/api/admin/workspace/layout' && request.method() !== 'GET') layoutWrites += 1;
+    });
+    // An unpinned working day uses the same context as its explicit return URL.
+    await page.goto('/admin?role=admin');
+    const first = page.locator('[data-admin-scroll-anchor="widget:day_changes"]');
+    const second = page.locator('[data-admin-scroll-anchor="widget:changes-second"]');
+    const journals = page.getByRole('region', {name:'Журналы',exact:true});
+    await journals.getByRole('button', {name:/Журналы по предметам/}).click();
+    await second.getByRole('combobox', {name:'Основание сравнения'}).selectOption('revision');
+    await expect(second.getByText('Сопоставимая опубликованная редакция отсутствует.')).toBeVisible();
+    await first.getByRole('combobox', {name:'Основание сравнения'}).selectOption('calendar');
+    await first.getByRole('button', {name:/Развернуть изменения/}).click();
+    const filters = [['Вид изменения','moved'], ['Класс','7А'], ['Группа','group-0'], ['Преподаватель','teacher']];
+    for (const [name,value] of filters) await first.getByRole('combobox', {name,exact:true}).selectOption(value);
+    await first.getByRole('button', {name:/Показать ещё/}).click();
+    const rows = (scope: typeof first) => scope.locator('.today-lesson-list > li:visible');
+    await expect(rows(first)).toHaveCount(36);
+    const openRecord = async (scope: typeof first) => {
+      const selected = rows(scope).nth(26).getByRole('link');
+      await selected.evaluate(link => link.scrollIntoView({block:'center'}));
+      const top = await selected.evaluate(link => link.getBoundingClientRect().top);
+      await selected.click();
+      await expect(page.getByRole('heading',{name:'Запись опубликованного дня'})).toBeVisible();
+      await page.getByRole('link',{name:scope === first ? 'К рабочему столу' : 'К отчёту',exact:true}).click();
+      await expect(rows(scope)).toHaveCount(36);
+      for (const [name,value] of filters) await expect(scope.getByRole('combobox',{name,exact:true})).toHaveValue(value);
+      await expect(scope.getByRole('combobox',{name:'Основание сравнения'})).toHaveValue('calendar');
+      await expect.poll(async () => Math.abs(await selected.evaluate(link => link.getBoundingClientRect().top) - top)).toBeLessThan(16);
+    };
+    await openRecord(first);
+    await expect(second.getByRole('combobox',{name:'Основание сравнения'})).toHaveValue('revision');
+    await expect(journals.getByRole('button',{name:'Свернуть',exact:true})).toBeVisible();
+    await first.getByRole('link',{name:'Сравнение расписания'}).click();
+    const report = page.locator('.admin-today .today-panel');
+    await expect(report.getByRole('heading',{name:'Сравнение расписания'})).toBeVisible();
+    await openRecord(report);
+    await page.getByRole('link',{name:'К рабочему столу',exact:true}).click();
+    const date = page.getByLabel('Выбрать день');
+    await date.fill('2026-12-01');
+    await expect(first.getByRole('combobox',{name:'Основание сравнения'})).toHaveValue('template');
+    await expect(rows(first)).toHaveCount(2);
+    await date.fill(day);
+    await expect(rows(first)).toHaveCount(36);
+    if (width === 1440) {
+      await page.locator('.admin-console-sidebar__footer').getByRole('button',{name:'Выйти',exact:true}).click();
+      await page.getByRole('textbox',{name:'Одноразовый код'}).fill('123456');
+      await page.getByRole('button',{name:'Войти безопасно'}).click();
+      await expect(first.getByRole('combobox',{name:'Основание сравнения'})).toHaveValue('template');
+      await expect(rows(first)).toHaveCount(2);
+      await expect(second.getByRole('combobox',{name:'Основание сравнения'})).toHaveValue('template');
+      await expect(journals.getByRole('button',{name:/Журналы по предметам/})).toBeVisible();
+    }
+    expect(layoutWrites).toBe(0);
+  });
+}

@@ -128,10 +128,13 @@ function WithdrawalDialog({target, api, onClose, onWithdrawn, onReload}: {
       <button type="button" aria-label="Закрыть подтверждение отзыва" disabled={busy} onClick={onClose}><X size={20}/></button></header>
     <form onSubmit={event => { event.preventDefault(); void withdraw(); }}>
       <p><strong>{weekPeriod(target.week_start)}</strong> · {revision ? `редакция публикации ${revision}` : 'версия из канонического расписания'}</p>
-      <p className="schedule-withdrawal-edition">{target.effective_week_id}</p>
       <p>Ученики и преподаватели перестанут видеть расписание этой недели. Приложение покажет, что публикация отозвана.</p>
       <p>Черновики, исходные назначения, заметки и опубликованные снимки останутся в истории. Вы сможете опубликовать неделю снова.</p>
       <p>Уже выгруженные таблицы Google Sheets сохранятся.</p>
+      <details className="schedule-withdrawal-edition">
+        <summary>Идентификатор редакции</summary>
+        <code>{target.effective_week_id}</code>
+      </details>
       <label htmlFor="schedule-withdrawal-reason">Причина отзыва</label>
       <textarea id="schedule-withdrawal-reason" value={reason} required maxLength={1000} disabled={busy || conflict}
         onChange={event => { setReason(event.target.value); setOperationId(crypto.randomUUID()); setError(''); }}/>

@@ -1,10 +1,11 @@
 'use client';
 
 import type { MouseEvent, ReactNode } from 'react';
-import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useRef } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { journalPeriodNameWithNumber } from './student-journal-view';
 import type { ClassWorkload, TeacherWorkload } from './admin-analytics-data';
+import { emptyChangeFilters, operationsViewKey, todayRowLimit, useTodayView, type ComparisonMode } from './admin-today-context';
 
 export type TodayApi = <T>(path: string, init?: RequestInit) => Promise<T>;
 export type TodayNavigate = (href: string) => void;
@@ -29,7 +30,6 @@ export type DayAlert = {
   id: string; code: string; resource?: string; occurrence_ids?: string[];
   lesson_id?: string; activity?: string | null; start?: string; end?: string; reasons?: string[]; href: string;
 };
-export type ComparisonMode = 'template' | 'revision' | 'calendar';
 export const comparisonNames: Record<ComparisonMode, string> = {
   template: 'Базовый шаблон', revision: 'Предыдущая редакция этой недели', calendar: 'Предыдущая календарная неделя',
 };
@@ -78,7 +78,6 @@ const dateFormat = new Intl.DateTimeFormat('ru-RU', {day: 'numeric', month: 'sho
 const timestamp = new Intl.DateTimeFormat('ru-RU', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow'});
 export const dayText = (day: string, weekday = false) => (weekday ? weekdayFormat : dateFormat).format(new Date(day + 'T12:00:00Z'));
 const syncedText = (value: string) => timestamp.format(new Date(value));
-const rowLimit = 18;
 
 function Metrics({items}: {items: readonly (readonly [string, number | string | null | undefined])[]}) {
   return <dl className="today-metric-grid">{items.map(([label, value]) => <div key={label}>
@@ -86,11 +85,14 @@ function Metrics({items}: {items: readonly (readonly [string, number | string | 
   </div>)}</dl>;
 }
 
-export function WidgetDetails({ total, shown = 0, resultCount = total - shown, children, expanded = false, label = 'Подробности', preview }: {
-  total: number; resultCount?: number; shown?: number; children: (limit: number) => ReactNode; expanded?: boolean; label?: string; preview?: ReactNode;
+export function WidgetDetails({ list, total, shown = 0, resultCount = total - shown, children, expanded = false, label = 'Подробности', preview }: {
+  list: string; total: number; resultCount?: number; shown?: number; children: (limit: number) => ReactNode; expanded?: boolean; label?: string; preview?: ReactNode;
 }) {
-  const [open, setOpen] = useState(expanded);
-  const [limit, setLimit] = useState(rowLimit);
+  const {key, view, update} = useTodayView();
+  const {open, limit} = view?.disclosures?.[list] || {open: expanded, limit: todayRowLimit};
+  const save = (next: {open: boolean; limit: number}) => update(key, current => ({
+    ...current, disclosures: {...current.disclosures, [list]:next},
+  }));
   const button = useRef<HTMLButtonElement>(null);
   const top = useRef<number | null>(null);
   const id = useId();
@@ -103,20 +105,20 @@ export function WidgetDetails({ total, shown = 0, resultCount = total - shown, c
   if (total <= shown) return preview || null;
   function toggle() {
     top.current = button.current?.getBoundingClientRect().top ?? null;
-    setOpen(value => !value);
+    save({open:!open, limit});
   }
-  return <div className="today-disclosure">
+  return <div className="today-disclosure" data-admin-scroll-detail="" data-admin-scroll-anchor={JSON.stringify([key, list])}>
     <button ref={button} type="button" className="today-link" aria-controls={id} aria-expanded={open} onClick={toggle}>
       <ChevronDown size={15} aria-hidden="true"/>{open ? 'Свернуть' : label}{open ? '' : ` · ещё ${total - shown}`}
     </button>
     <div id={id} hidden={!open} className="today-disclosure-body">
       {open && <>
         {children(limit)}
-        {resultCount > limit && <button type="button" className="today-link" onClick={() => setLimit(value => value + rowLimit)}>
-          Показать ещё {Math.min(rowLimit, resultCount - limit)} из {resultCount - limit}
+        {resultCount > limit && <button type="button" className="today-link" onClick={() => save({open, limit:limit + todayRowLimit})}>
+          Показать ещё {Math.min(todayRowLimit, resultCount - limit)} из {resultCount - limit}
         </button>}
-        {limit > rowLimit && <button type="button" className="today-link" onClick={() => {
-          setOpen(false);
+        {limit > todayRowLimit && <button type="button" className="today-link" onClick={() => {
+          save({open:false, limit});
           button.current?.focus({preventScroll: true});
           button.current?.scrollIntoView({block: 'nearest'});
         }}>Свернуть подробности</button>}
@@ -219,8 +221,11 @@ function venue(lesson: { room?: string | null; delivery_mode?: string }) {
 }
 
 interface LessonLine { id: string; title: string; start?: string | null; end?: string | null; detail: string; href?: string; change?: string; }
-function LessonRows({ items, navigate }: { items: LessonLine[]; navigate: TodayNavigate }) {
-  return <ul className="today-list today-lesson-list">{items.map(item => <li key={item.id}>
+function LessonRows({ items, navigate, list }: { items: LessonLine[]; navigate: TodayNavigate; list?: string }) {
+  const {key} = useTodayView();
+  return <ul className="today-list today-lesson-list">{items.map(item => <li key={item.id}
+    data-admin-scroll-detail={list ? '' : undefined}
+    data-admin-scroll-anchor={list ? JSON.stringify([key, list, item.id]) : undefined}>
     <span className="today-time">{intervalText(item.start, item.end)}</span>
     <div><strong>{item.href ? <Link href={item.href} navigate={navigate} quiet>{item.title}</Link> : item.title}</strong>
       {item.change && <small className="today-change">{item.change}</small>}
@@ -255,7 +260,7 @@ export function ScheduleBody({ data, personal, isPersonal, schoolView, linkView,
       {!!current.length && <><h3>Идёт сейчас</h3><LessonRows items={current} navigate={navigate} /></>}
       {!!upcoming.length && <><h3>Ближайшие занятия</h3><LessonRows items={upcoming} navigate={navigate} /></>}
       {wholeDay && <><h3>Занятия дня</h3><LessonRows items={lines.slice(0, 3)} navigate={navigate} /></>}
-      <WidgetDetails total={lines.length} shown={wholeDay ? 3 : current.length + upcoming.length} resultCount={lines.length} label="Все занятия дня" expanded={expanded}>
+      <WidgetDetails list={own ? 'personal-schedule' : 'school-schedule'} total={lines.length} shown={wholeDay ? 3 : current.length + upcoming.length} resultCount={lines.length} label="Все занятия дня" expanded={expanded}>
         {limit => <LessonRows items={lines.slice(0, limit)} navigate={navigate}/>}
       </WidgetDetails>
     </> : <p className="today-note">На этот день занятий нет.</p>;
@@ -306,11 +311,12 @@ const classOf = (row: Lesson) => [...new Set(groupsOf(row).flatMap(group =>
 const teachersOf = (row: Lesson) => [...row.teachers, ...(row.previous_teachers || []),
   ...(row.responsible_teachers || []), ...(row.previous_responsible_teachers || [])];
 
-export function ChangesBody({ data, navigate, returnTo, selectedDay, comparison, setComparison, expanded, full = false }: {
+export function ChangesBody({ data, navigate, returnTo, reportPath, selectedDay, comparison, setComparison, expanded, full = false }: {
   data: DayReport; navigate: TodayNavigate; returnTo: string; selectedDay?: string; comparison: ComparisonMode;
-  setComparison: (mode: ComparisonMode) => void; expanded?: boolean; full?: boolean;
+  setComparison: (mode: ComparisonMode) => void; expanded?: boolean; full?: boolean; reportPath?: string;
 }) {
-  const [filters, setFilters] = useState({type: '', className: '', group: '', teacher: ''});
+  const {key, view, update} = useTodayView();
+  const filters = view?.filters || emptyChangeFilters;
   const matchingReport = !data.comparison || data.comparison.mode === comparison;
   const rows = matchingReport ? data.change_items || data.items.filter(item => item.change !== 'unchanged') : [];
   const filtered = rows.filter(row => (!filters.type || categoriesOf(row).includes(filters.type))
@@ -322,6 +328,13 @@ export function ChangesBody({ data, navigate, returnTo, selectedDay, comparison,
   const status = data.comparison?.status;
   const basis = data.comparison?.basis;
   const href = '/admin/operations/day?' + new URLSearchParams({day: data.day, view: 'changes', compare: comparison, return_to: returnTo});
+  const recordReturn = reportPath || returnTo;
+  function openReport(path: string) {
+    update(operationsViewKey(data.day, 'changes', returnTo), () => ({filters, disclosures: {
+      changes: {open:true, limit:view?.disclosures?.changes?.limit ?? todayRowLimit},
+    }}));
+    navigate(path);
+  }
   const filterFields = [
     ['type', 'Вид изменения', changeCategories.map(([id, name]) => ({id, name}))],
     ['className', 'Класс', [...new Set(rows.flatMap(classOf))].sort((a, b) => a.localeCompare(b, 'ru', {numeric:true})).map(name => ({id:name, name}))],
@@ -331,7 +344,7 @@ export function ChangesBody({ data, navigate, returnTo, selectedDay, comparison,
   return <>
     {data.day !== selectedDay && <p className="today-note">{dayText(data.day, true)}</p>}
     <label className="today-filter">Основание сравнения<select value={comparison} onChange={event => {
-      setFilters({type: '', className: '', group: '', teacher: ''});
+      update(key, current => ({...current, filters:emptyChangeFilters}));
       setComparison(event.target.value as ComparisonMode);
     }}>{Object.entries(comparisonNames).map(([mode, name]) => <option key={mode} value={mode}>{name}</option>)}</select></label>
     {comparison === 'template' && <p className="today-note">Отличия выбранного дня от шаблона опубликованной недели.</p>}
@@ -347,23 +360,28 @@ export function ChangesBody({ data, navigate, returnTo, selectedDay, comparison,
           <strong>Занятий с отличиями · {rows.length}</strong>
           <Metrics items={changeCategories.map(([type, label]) => [label, rows.filter(row => categoriesOf(row).includes(type)).length])}/>
           <p className="today-note">Одно занятие может попасть в несколько категорий.</p>
-          <WidgetDetails total={rows.length} shown={full ? 0 : Math.min(rows.length, 2)} resultCount={filtered.length}
-            preview={full ? undefined : <LessonRows items={ranked.slice(0, 2).map(row => schoolLine(row, returnTo))} navigate={navigate}/>}
+          <WidgetDetails list="changes" total={rows.length} shown={full ? 0 : Math.min(rows.length, 2)} resultCount={filtered.length}
+            preview={full ? undefined : <LessonRows items={ranked.slice(0, 2).map(row => schoolLine(row, recordReturn))} navigate={navigate} list="changes-preview"/>}
             label="Развернуть изменения" expanded={full || expanded}>
             {limit => <>
               <div className="today-filter-grid">{filterFields.map(([field, label, options]) =>
                 <label key={field}>{label}<select value={filters[field]}
-                  onChange={event => setFilters(current => ({...current, [field]:event.target.value}))}>
-                  <option value="">Все</option>{options.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
+                  onChange={event => {
+                    const value = event.target.value;
+                    update(key, current => ({...current, filters:{...(current.filters || emptyChangeFilters), [field]:value}}));
+                  }}>
+                  <option value="">Все</option>
+                  {filters[field] && !options.some(option => option.id === filters[field]) && <option value={filters[field]}>Нет в текущих данных</option>}
+                  {options.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
                 </select></label>)}</div>
               <p className="today-note">Найдено · {filtered.length}{filtered.length > limit && ` · показано ${limit}`}</p>
-              {filtered.length ? <LessonRows items={ranked.slice(0, limit).map(row => schoolLine(row, returnTo))} navigate={navigate}/>
+              {filtered.length ? <LessonRows items={ranked.slice(0, limit).map(row => schoolLine(row, recordReturn))} navigate={navigate} list="changes-expanded"/>
                 : <p className="today-note">По выбранным фильтрам записей нет.</p>}
             </>}
           </WidgetDetails>
         </> : <p className="today-note">{status === 'partial' ? 'В доступных данных отличия не подтверждены.' : 'Отличий на этот день нет.'}</p>}
       </>}
-    {!full && data.publication.published && <Link href={href} navigate={navigate}>Сравнение расписания <ChevronRight size={15}/></Link>}
+    {!full && data.publication.published && <Link href={href} navigate={openReport}>Сравнение расписания <ChevronRight size={15}/></Link>}
   </>;
 }
 
@@ -429,7 +447,7 @@ export function DayProblems({ data, navigate, returnTo, expanded, full = false }
       </div>
       {group.alerts.length === 1
         ? <Link href={dayRecordPath(primary.href, returnTo)} navigate={navigate}>Разобрать <ChevronRight size={15} /></Link>
-        : <WidgetDetails label="Связанные записи" total={group.alerts.length}>
+        : <WidgetDetails list={`problem:${primary.id}`} label="Связанные записи" total={group.alerts.length}>
           {limit => <ul className="today-list">{group.alerts.slice(0, limit).map(alert => <li key={alert.id}><Link href={dayRecordPath(alert.href, returnTo)} navigate={navigate}>{alertText(alert, lessons)} <ChevronRight size={15}/></Link></li>)}</ul>}
         </WidgetDetails>}
     </li>;
@@ -438,7 +456,7 @@ export function DayProblems({ data, navigate, returnTo, expanded, full = false }
   return <>
     <ul className="today-status-summary">{[...byKind].map(([label, count]) => <li key={label}>{label} · <strong>{count}</strong></li>)}</ul>
     {shown > 0 && render(groups.slice(0, shown))}
-    <WidgetDetails label="Все проблемы расписания" total={groups.length} shown={shown} expanded={full || expanded}>
+    <WidgetDetails list="problems" label="Все проблемы расписания" total={groups.length} shown={shown} expanded={full || expanded}>
       {limit => render(groups.slice(shown, shown + limit))}
     </WidgetDetails>
     {!full && <Link href={'/admin/operations/day?' + new URLSearchParams({day:data.day, view:'problems', return_to:returnTo})}
@@ -477,8 +495,8 @@ export function RecordBody({ record, related, publication, day, returnTo, naviga
   </>;
 }
 
-export function DraftBody({ data, preview, select, navigate, expanded }: { data: DraftReport; preview: Source<DraftReport>;
-  select: (id: string) => void; navigate: TodayNavigate; expanded?: boolean }) {
+export function DraftBody({ data, preview, select, navigate, returnTo, expanded }: { data: DraftReport; preview: Source<DraftReport>;
+  select: (id: string) => void; navigate: TodayNavigate; returnTo: string; expanded?: boolean }) {
   const reviewed = new Map(preview.data?.items.filter(item => item.readiness !== 'requires_preview').map(item => [item.id, item]));
   const drafts = data.items.map(entry => {
     const checked = reviewed.get(entry.id);
@@ -488,24 +506,24 @@ export function DraftBody({ data, preview, select, navigate, expanded }: { data:
         <div><strong>{draft.name}</strong><small>{draft.readiness === 'ready' ? 'Готов к публикации'
           : draft.readiness === 'blocked' ? 'Публикацию блокируют проблемы' : 'Готовность ещё не проверена'}
           {draft.deferred_count ? ` · отложено занятий ${draft.deferred_count}` : ''}</small>
-          {!!draft.blockers?.length && <WidgetDetails total={draft.blockers.length} label="Причины блокировки">
+          {!!draft.blockers?.length && <WidgetDetails list={`blockers:${draft.id}`} total={draft.blockers.length} label="Причины блокировки">
             {limit => <ul className="today-blockers">{draft.blockers?.slice(0, limit).map((blocker, index) => <li key={`${blocker.lesson_id}-${blocker.code}-${index}`}>{blocker.lesson_id
-              ? <Link href={draft.href + '&lesson=' + encodeURIComponent(blocker.lesson_id)} navigate={navigate}>{blocker.message || reasonLabel(blocker.code)}</Link>
+              ? <Link href={draft.href + '&' + new URLSearchParams({lesson:blocker.lesson_id, return_to:returnTo})} navigate={navigate}>{blocker.message || reasonLabel(blocker.code)}</Link>
               : blocker.message || reasonLabel(blocker.code)}</li>)}</ul>}
           </WidgetDetails>}
         </div>
         <div className="today-card-links">
           {draft.readiness === 'requires_preview' && <button className="today-link" onClick={() => select(draft.id)}>Проверить готовность</button>}
-          <Link href={draft.href} navigate={navigate}>В конструктор <ChevronRight size={15}/></Link>
+          <Link href={draft.href + '&' + new URLSearchParams({return_to:returnTo})} navigate={navigate}>В конструктор <ChevronRight size={15}/></Link>
         </div>
       </li>)}</ul>;
   return <>
     <p className="today-note">Неделя с {dayText(data.week_start)}{drafts.length > 0 && ` · вариантов ${drafts.length}`}</p>
     {drafts.length ? <>
       {list(drafts.slice(0, 2))}
-      <WidgetDetails total={drafts.length} shown={2} label="Все черновики" expanded={expanded}>{limit => list(drafts.slice(2, limit + 2))}</WidgetDetails>
+      <WidgetDetails list="drafts" total={drafts.length} shown={2} label="Все черновики" expanded={expanded}>{limit => list(drafts.slice(2, limit + 2))}</WidgetDetails>
     </> : <p className="today-note">Школьных черновиков на эту неделю пока нет.</p>}
-    <Link href={'/admin/schedule/constructor?' + new URLSearchParams({edit_date:data.week_start})} navigate={navigate}>Раздел расписания <ChevronRight size={15}/></Link>
+    <Link href={'/admin/schedule/constructor?' + new URLSearchParams({edit_date:data.week_start, return_to:returnTo})} navigate={navigate}>Раздел расписания <ChevronRight size={15}/></Link>
     {preview.loading && <output className="today-note">Проверяем готовность черновика…</output>}
     {Boolean(preview.error) && <output className="today-source-error">Проверка черновика временно недоступна. Выберите вариант снова.</output>}
   </>;
@@ -561,7 +579,7 @@ export function LoadBody({ data, report, href, navigate, returnTo, expanded }: {
       {!teachers && rows.length > 0 && <p className="today-note">Назначения по классам и группам. У параллельных занятий может быть разный состав.</p>}
       {!rows.length ? <p className="today-note">По выбранным фильтрам записей нет.</p> : <>
         {list(ranked.slice(0, visible))}
-        <WidgetDetails total={ranked.length} shown={visible} resultCount={ranked.length} label="Подробности нагрузки" expanded={expanded}>
+        <WidgetDetails list="load" total={ranked.length} shown={visible} resultCount={ranked.length} label="Подробности нагрузки" expanded={expanded}>
           {limit => list(ranked.slice(0, limit), true)}
         </WidgetDetails>
       </>}
@@ -625,7 +643,7 @@ export function JournalBody({ data, href = '', navigate, returnTo, issuesOnly = 
     </>}
     {issuesOnly && issues.length > 0 && <p className="today-note">Требуют внимания · {issues.length} · ошибок обновления {failures.length}</p>}
     {rows.length ?
-      <WidgetDetails total={rows.length} shown={shown} resultCount={rows.length} label={issuesOnly ? 'Все проблемные журналы' : 'Журналы по предметам'}
+      <WidgetDetails list="journals" total={rows.length} shown={shown} resultCount={rows.length} label={issuesOnly ? 'Все проблемные журналы' : 'Журналы по предметам'}
         expanded={expanded} preview={list(rows.slice(0, shown))}>
         {limit => list(rows.slice(0, limit), true)}
       </WidgetDetails>

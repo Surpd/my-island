@@ -1,6 +1,7 @@
 'use client';
 
-import { adminTodayReturnPath } from './admin-route-view';
+import { adminOperationsReturnPath, adminTodayReturnPath } from './admin-route-view';
+import { operationsViewKey, TodayViewScope, useTodayViews, widgetViewKey, type ComparisonMode } from './admin-today-context';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity, AlertCircle, ArrowDown, ArrowLeft, ArrowUp, BookOpen, CalendarDays,
@@ -11,7 +12,7 @@ import {
   ScheduleBody, SourceView, WidgetDetails, dayText, publishedPath,
   type DayAlert, type DayReport, type DraftReport, type JournalReport, type Lesson,
   type LoadReport, type PersonalReport, type Publication, type Source, type TodayApi,
-  type TodayNavigate, type ComparisonMode,
+  type TodayNavigate,
 } from './admin-today-widgets';
 
 type Kind = 'operational_day' | 'attention' | 'day_changes' | 'next_week_drafts' | 'teacher_load' | 'class_load' | 'journals' | 'occupied_rooms';
@@ -377,9 +378,8 @@ export function AdminToday({api, navigate, search, identityId, isTeacher}: Today
     && (!loaded || saved.revision >= loaded.revision) ? saved : loaded;
   const [notice, setNotice] = useState('');
 
-  const [previewSelection, setPreviewSelection] = useState<Record<string, {id: string; base: string}>>({});
-  const [schoolView, setSchoolView] = useState<Record<string, boolean>>({});
-  const [comparisons, setComparisons] = useState<Record<string, ComparisonMode>>({});
+  const {views, update} = useTodayViews();
+  const keyFor = (widget: Widget) => widgetViewKey(layout?.selected_day || '', widget.instance_id);
   const paths = useMemo(() => {
     const byWidget: Record<string, string[]> = {};
     for (const [href, widgets] of Object.entries(layout?.requests || {})) {
@@ -387,19 +387,26 @@ export function AdminToday({api, navigate, search, identityId, isTeacher}: Today
     }
     return byWidget;
   }, [layout?.requests]);
-  const resolvedPreview = useMemo(() => Object.fromEntries(Object.entries(previewSelection).flatMap(([id, selection]) => {
-    const base = paths[id]?.find(href => href.startsWith('/api/admin/operations/next-week-drafts?'));
-    return base === selection.base ? [[id, base + '&draft_id=' + encodeURIComponent(selection.id)]] : [];
-  })), [paths, previewSelection]);
-  const personalPaths = useMemo(() => Object.fromEntries((layout?.widgets || []).flatMap(widget => {
-    if (!isTeacher || !identityId || widget.type !== 'operational_day' || schoolView[widget.instance_id] || !paths[widget.instance_id]) return [];
-    const day = widget.filters.day || layout?.selected_day;
-    return day ? [[widget.instance_id, '/api/teacher/schedule?start_day=' + encodeURIComponent(day)]] : [];
-  })), [layout, paths, isTeacher, identityId, schoolView]);
-  const comparisonPaths = Object.fromEntries(Object.entries(comparisons).flatMap(([id, mode]) => {
-    const base = paths[id]?.find(href => href.startsWith(dayEndpoint + '?'));
-    return base && mode !== 'template' ? [[id, base + '&compare=' + mode]] : [];
-  }));
+  const resolvedPreview: Record<string, string> = {};
+  const personalPaths: Record<string, string> = {};
+  const comparisonPaths: Record<string, string> = {};
+  for (const widget of layout?.widgets || []) {
+    const id = widget.instance_id;
+    const view = views.get(keyFor(widget));
+    const hrefs = paths[id];
+    if (!hrefs) continue;
+    if (view?.draftPreview && hrefs.includes(view.draftPreview.base)) {
+      resolvedPreview[id] = view.draftPreview.base + '&draft_id=' + encodeURIComponent(view.draftPreview.id);
+    }
+    const selectedDay = widget.filters.day || layout?.selected_day;
+    if (widget.type === 'operational_day' && selectedDay && isTeacher && identityId && !view?.schoolView) {
+      personalPaths[id] = '/api/teacher/schedule?start_day=' + encodeURIComponent(selectedDay);
+    }
+    if (widget.type === 'day_changes' && view?.comparison && view.comparison !== 'template') {
+      const base = hrefs.find(href => href.startsWith(dayEndpoint + '?'));
+      if (base) comparisonPaths[id] = base + '&compare=' + view.comparison;
+    }
+  }
   const sourcePaths = editing ? [] : [...new Set([
     ...Object.keys(layout?.requests || {}), ...Object.values(personalPaths), ...Object.values(resolvedPreview), ...Object.values(comparisonPaths),
   ])];
@@ -408,6 +415,8 @@ export function AdminToday({api, navigate, search, identityId, isTeacher}: Today
   const now = useResume(refresh, dayReport.data?.timezone || 'Europe/Moscow', layout?.school_day);
 
   function body(widget: Widget) {
+    const key = keyFor(widget);
+    const view = views.get(key);
     const hrefs = paths[widget.instance_id] || [];
     const returnTo = '/admin?' + new URLSearchParams({...(layout?.selected_day ? {day:layout.selected_day} : {}), return_widget:widget.instance_id});
     const sourceDay = panelSource<DayReport>(data, hrefs, dayEndpoint);
@@ -416,18 +425,18 @@ export function AdminToday({api, navigate, search, identityId, isTeacher}: Today
     if (layout?.unavailable_instances?.includes(widget.instance_id)) return <p className="today-note">Источник этого виджета временно недоступен.</p>;
     if (widget.type === 'operational_day') return <SourceView source={sourceDay} label="Опубликованное расписание временно недоступно." retry={retry}>{day =>
       <ScheduleBody data={day} personal={data<PersonalReport>(personalPaths[widget.instance_id])} isPersonal={isTeacher}
-        schoolView={Boolean(schoolView[widget.instance_id])}
-        linkView={() => setSchoolView(current => ({...current, [widget.instance_id]: !current[widget.instance_id]}))}
+        schoolView={Boolean(view?.schoolView)}
+        linkView={() => update(key, current => ({...current, schoolView:!current.schoolView}))}
         identityId={identityId} navigate={navigate} returnTo={returnTo} today={layout?.school_day || day.day}
         selectedDay={layout?.selected_day} now={now} refresh={retry} expanded={widget.expanded} />}</SourceView>;
     if (widget.type === 'day_changes') {
-      const comparison = comparisons[widget.instance_id] || 'template';
+      const comparison = view?.comparison || 'template';
       const alternate = comparisonPaths[widget.instance_id];
       const requested = alternate ? data<DayReport>(alternate) : sourceDay;
       return <SourceView source={{...requested, data:requested.data || sourceDay.data}}
         label="Изменения расписания временно недоступны." retry={retry}>{day =>
         <ChangesBody data={day} navigate={navigate} returnTo={returnTo} selectedDay={layout?.selected_day} comparison={comparison}
-          expanded={widget.expanded} setComparison={mode => setComparisons(current => ({...current, [widget.instance_id]:mode}))} />}</SourceView>;
+          expanded={widget.expanded} setComparison={mode => update(key, current => ({...current, comparison:mode}))} />}</SourceView>;
     }
     if (widget.type === 'attention') return <>
       <SourceView source={sourceDay} label="Проверка расписания временно недоступна." retry={retry}>{day =>
@@ -438,9 +447,10 @@ export function AdminToday({api, navigate, search, identityId, isTeacher}: Today
     if (widget.type === 'next_week_drafts') {
       const href = hrefs[0];
       return <SourceView source={data<DraftReport>(href)} label="Черновики следующей недели временно недоступны." retry={retry}>{drafts =>
-        <DraftBody data={drafts} preview={data<DraftReport>(resolvedPreview[widget.instance_id])} navigate={navigate} expanded={widget.expanded} select={id => {
-          if (previewSelection[widget.instance_id]?.id === id) reloadCards();
-          setPreviewSelection(current => ({...current, [widget.instance_id]: {id, base: href}}));
+        <DraftBody data={drafts} preview={data<DraftReport>(resolvedPreview[widget.instance_id])} navigate={navigate}
+          returnTo={returnTo} expanded={widget.expanded} select={id => {
+          if (view?.draftPreview?.id === id) reloadCards();
+          update(key, current => ({...current, draftPreview:{id, base:href}}));
         }} />}</SourceView>;
     }
     if (widget.type === 'journals') return <SourceView source={sourceJournal} label="Журналы временно недоступны." retry={retry}>{journals =>
@@ -449,7 +459,7 @@ export function AdminToday({api, navigate, search, identityId, isTeacher}: Today
       <><p className="today-note">{dayText(day.day, true)}</p>
         <p>{!day.publication.published ? day.publication.origin === 'withdrawn' ? 'Публикация недели отозвана.' : 'Неделя не опубликована.' : day.rooms.occupied.length
           ? `Кабинетов занято · ${day.rooms.occupied.length}` : 'В опубликованном дне кабинеты не назначены.'}</p>
-        <WidgetDetails total={day.rooms.occupied.length} label="Назначенные кабинеты" expanded={widget.expanded}>
+        <WidgetDetails list="rooms" total={day.rooms.occupied.length} label="Назначенные кабинеты" expanded={widget.expanded}>
           {limit => <p>{day.rooms.occupied.slice(0, limit).join(', ')}</p>}
         </WidgetDetails>
         <p className="today-note">Полнота справочника помещений не подтверждена.</p>
@@ -461,7 +471,7 @@ export function AdminToday({api, navigate, search, identityId, isTeacher}: Today
   }
 
   const displayDay = layout?.selected_day || pinnedDay;
-  return <div className="admin-today">
+  return <div className="admin-today" data-admin-today-day={!editing ? layout?.selected_day : undefined}>
     <div className="today-toolbar">
       <div className="today-day-control">
         {displayDay && <span className="today-day-label">{dayText(displayDay, true)}</span>}
@@ -492,13 +502,14 @@ export function AdminToday({api, navigate, search, identityId, isTeacher}: Today
       }} />
       : layout.widgets.length ? <div className="today-grid">{layout.widgets.map(widget => {
         const Icon = icons[widget.type] || LayoutGrid;
-        const title = widget.type === 'operational_day' && isTeacher && !schoolView[widget.instance_id]
+        const key = keyFor(widget);
+        const title = widget.type === 'operational_day' && isTeacher && !views.get(key)?.schoolView
           ? 'Моё расписание' : layout.catalog[widget.type]?.title || 'Виджет временно недоступен';
-        return <section className={`today-panel today-panel--${widget.size}`} key={widget.instance_id} aria-label={title}
+        return <TodayViewScope.Provider key={key} value={key}><section className={`today-panel today-panel--${widget.size}`} aria-label={title}
           data-admin-scroll-anchor={`widget:${widget.instance_id}`}>
           <div className="today-panel-heading"><Icon size={20} aria-hidden="true"/><h2>{title}</h2></div>
           {body(widget)}
-        </section>;
+        </section></TodayViewScope.Provider>;
       })}</div> : <section className="today-empty">
         <h2>Рабочий стол пуст</h2><p>Выберите виджеты, которые хотите видеть при входе.</p>
         <Link href={todayPath(pinnedDay, true)} navigate={navigate}>Добавить виджеты <Plus size={16}/></Link>
@@ -520,7 +531,12 @@ export function OperationalRecord({ api, navigate, search }: Pick<TodayProps, 'a
   const requestedReturn = params.get('return_to');
   const validDay = day && isDay(day) ? day : undefined;
   const analyticsReturn = requestedReturn && /^\/admin\/analytics(?:\?|$)/.test(requestedReturn) ? requestedReturn : undefined;
-  const returnTo = analyticsReturn || (adminTodayReturnPath(requestedReturn) || todayPath(validDay));
+  const reportReturn = adminOperationsReturnPath(requestedReturn);
+  const returnTo = reportReturn || analyticsReturn || adminTodayReturnPath(requestedReturn) || todayPath(validDay);
+  const listView = showChanges ? 'changes' : showProblems ? 'problems' : remarks ? 'remarks' : 'record';
+  const reportParams = new URLSearchParams(search);
+  reportParams.delete('role');
+  const reportPath = adminOperationsReturnPath('/admin/operations/day?' + reportParams);
   const path = validDay && (remarks || showProblems || showChanges || edition && record) ? dayEndpoint + '?' + new URLSearchParams({
     day: validDay, ...(edition ? {edition} : {}), ...(record ? {record} : {}),
     ...(mode || showChanges ? {compare:comparison} : {}),
@@ -533,25 +549,25 @@ export function OperationalRecord({ api, navigate, search }: Pick<TodayProps, 'a
   const remarkSource = sources<DayReport>(path);
   useResume(refresh, 'Europe/Moscow', undefined, Boolean(path));
   const stale = (result.error as WorkspaceError | undefined)?.status === 409;
-  return <div className="admin-today">
-    <Link href={returnTo} navigate={navigate}><ArrowLeft size={16}/> {analyticsReturn ? 'К отчёту' : 'К рабочему столу'}</Link>
+  return <TodayViewScope.Provider value={operationsViewKey(validDay || '', listView, returnTo)}><div className="admin-today">
+    <Link href={returnTo} navigate={navigate}><ArrowLeft size={16}/> {reportReturn || analyticsReturn ? 'К отчёту' : 'К рабочему столу'}</Link>
     <section className="today-panel">
       <h2>{showChanges ? 'Сравнение расписания' : remarks || showProblems ? 'Замечания к опубликованному дню' : 'Запись опубликованного дня'}</h2>
       {stale ? <div className="today-source-error"><output>Состояние публикации изменилось. Откройте день, чтобы увидеть актуальные записи.</output>
-        <Link href={remarks && validDay ? '/admin/operations/day?' + new URLSearchParams({day: validDay, view: 'remarks', return_to: returnTo}) : todayPath(validDay)} navigate={navigate}>
+        <Link href={remarks && validDay ? '/admin/operations/day?' + new URLSearchParams({day: validDay, view: 'remarks', return_to: returnTo}) : reportReturn || todayPath(validDay)} navigate={navigate}>
           Открыть текущую редакцию</Link></div>
         : !path ? <p className="today-note">Выберите запись на рабочем столе.</p>
         : showChanges ? <SourceView source={remarkSource} retry={refresh} label="Сравнение временно недоступно.">{data =>
-          <ChangesBody data={data} navigate={navigate} returnTo={returnTo} full comparison={comparison} setComparison={value => {
+          <ChangesBody data={data} navigate={navigate} returnTo={returnTo} reportPath={reportPath || undefined} full comparison={comparison} setComparison={value => {
             params.set('compare', value);
             navigate('/admin/operations/day?' + params);
           }}/>
         }</SourceView>
         : remarks || showProblems ? <SourceView source={remarkSource} retry={refresh} label="Замечания временно недоступны.">{data =>
           <DayProblems data={remarks ? {...data, alerts: data.alerts.filter(alert => alert.code === 'deferred_lesson')} : data}
-            navigate={navigate} returnTo={returnTo} full />}
+            navigate={navigate} returnTo={reportPath || returnTo} full />}
         </SourceView> : <SourceView source={result} retry={refresh} label="Запись временно недоступна.">{data =>
           <RecordBody record={data.record} publication={data.publication} related={data.related || []} day={data.day} returnTo={returnTo} navigate={navigate} />}</SourceView>}
     </section>
-  </div>;
+  </div></TodayViewScope.Provider>;
 }
