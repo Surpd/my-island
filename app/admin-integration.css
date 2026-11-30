@@ -41,3 +41,9 @@
   .admin-console .campus-mobile-menu { padding-bottom:max(20px,env(safe-area-inset-bottom)); }
   .admin-console :is(input,select,textarea) { scroll-margin-block:20px; }
 }
+
+.constructor-inspector .constructor-inspector-origin-back { display: none; }
+@media (max-width: 900px) {
+  body.constructor-editor-open .constructor-origin-back { display: none; }
+  .constructor-inspector .constructor-inspector-origin-back { display: inline-flex; }
+}

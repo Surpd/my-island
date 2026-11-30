@@ -71,8 +71,8 @@ class JournalRoleViewTests(unittest.TestCase):
             for title, period_status, term_number in (("Math I", "archived", 1), ("Math II", "current", 2)):
                 source_id = self.database.execute(connection, """INSERT INTO journal_sources(
                     spreadsheet_id, spreadsheet_title, grade, subject, sheet_title, academic_year,
-                    term_number, period_status, status)
-                    VALUES ('school-book', 'Grade 9', 9, 'Math', ?, '2026/27', ?, ?, 'ready') RETURNING id""",
+                    term_number, period_status, status, last_synced_at)
+                    VALUES ('school-book', 'Grade 9', 9, 'Math', ?, '2026/27', ?, ?, 'ready', '2026-09-03 08:30:00') RETURNING id""",
                     (title, term_number, period_status)).fetchone()["id"]
                 self.source_ids.append(source_id)
                 assessment_id = self.database.execute(connection, """INSERT INTO journal_assessments(
@@ -228,6 +228,67 @@ class JournalRoleViewTests(unittest.TestCase):
         self.assertEqual(self.client.get(filters_path, headers={"X-Dev-Auth": "teacher-auth"}).status_code, 403)
         options = self.client.get(filters_path, headers=headers).json()["items"]
         self.assertIn((source_id, "Math", "A"), {(row["source_id"], row["subject"], row["group_marker"]) for row in options})
+
+    def test_scope_and_debt_evidence_distinguish_zero_missing_and_unavailable(self):
+        from datetime import date
+
+        self._create_user("scope-admin", "admin", None)
+        headers = {"X-Dev-Auth": "scope-admin"}
+        current_id, archive_id = self.source_ids[1], self.source_ids[0]
+        with self.database.connection() as connection:
+            missing_id = self.database.execute(connection, """INSERT INTO journal_sources
+                (spreadsheet_id,spreadsheet_title,grade,subject,sheet_title,status,academic_year,term_number,period_status)
+                VALUES ('synthetic-without-snapshot','Fixture',9,'Science','Fixture','ready','2026/27',2,'current')
+                RETURNING id""").fetchone()["id"]
+            old_id = self.database.execute(connection, """INSERT INTO journal_sources
+                (spreadsheet_id,spreadsheet_title,grade,subject,sheet_title,status,academic_year,term_number,period_status,last_synced_at)
+                VALUES ('synthetic-historical','Fixture',9,'Science','Fixture','ready','2025/26',2,'current','2026-02-11')
+                RETURNING id""").fetchone()["id"]
+            student = self.database.execute(connection, "SELECT id FROM journal_students WHERE source_id=? AND group_marker='B'",
+                (current_id,)).fetchone()["id"]
+            work = self.database.execute(connection, "SELECT id FROM journal_assessments WHERE source_id=? AND group_marker='B'",
+                (current_id,)).fetchone()["id"]
+            self.database.execute(connection, """INSERT INTO journal_student_summaries
+                (journal_student_id,label,summary_type,numeric_value,source_coordinate)
+                VALUES (?, 'Долги по работам','assessment_debt',0,'F7')""", (student,))
+            for kind, timestamp in (("added", "2026-11-29 15:00:00"), ("changed", "2026-11-08 10:00:00")):
+                self.database.execute(connection, """INSERT INTO journal_cell_events
+                    (source_id,assessment_id,journal_student_id,group_marker,change_kind,observed_at)
+                    VALUES (?,?,?,'B',?,?)""", (current_id, work, student, kind, timestamp))
+        path = "/api/admin/analytics/journals"
+
+        def overview(**filters):
+            response = self.client.get(path, params=filters, headers=headers)
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()
+
+        with patch("backend.services.journal_analytics.school_day", return_value=(date(2026, 11, 30), "Europe/Moscow")):
+            live = overview(period_scope="current")
+            active = {row["id"]: row for row in live["items"]}
+            self.assertEqual(set(active), {current_id, missing_id})
+            self.assertEqual(live["current_academic_year"], "2026/27")
+            self.assertEqual(active[missing_id]["snapshot_state"], "unavailable")
+            self.assertIsNone(active[missing_id]["eligible_cells"])
+            self.assertEqual(active[current_id]["debt_state"], "unavailable")
+            self.assertIsNone(active[current_id]["confirmed_debt_rows"])
+            self.assertEqual(live["summary"]["successful_source_count"], 1)
+            self.assertEqual(live["summary"]["latest_observed_change_at"], "2026-11-08 10:00:00")
+            detected = active[current_id]["latest_observed_changes"]
+            self.assertEqual(detected["work_count"], 1)
+            self.assertEqual(detected["works"][0]["changed_count"], 1)
+            self.assertEqual(detected["works"][0]["removed_count"], 0)
+            self.assertTrue(detected["works"][0]["title"])
+            self.assertIsNone(overview(period_scope="current", group_marker="A")["summary"]["latest_observed_change_at"])
+            measured = overview(period_scope="current", group_marker="B")["items"][0]
+            self.assertEqual((measured["debt_state"], measured["confirmed_debt_rows"]), ("confirmed_zero", 0))
+            archived = {row["id"]: row for row in overview(period_scope="archive")["items"]}
+            self.assertEqual(set(archived), {archive_id, old_id})
+            self.assertEqual(archived[old_id]["effective_period"], "archive")
+            self.assertEqual(archived[archive_id]["debt_state"], "unsupported")
+            self.assertIsNone(archived[archive_id]["confirmed_debt_rows"])
+            empty = self.client.get(path + "/debts", headers=headers, params={"period_scope": "archive"}).json()
+            self.assertEqual(empty["debt_coverage"], {"unsupported": 2})
+            self.assertEqual(empty["total_count"], 0)
 
     def test_admin_snapshot_analytics_respects_period_marker_and_role(self):
         self._create_user("analytics-admin", "admin", None)

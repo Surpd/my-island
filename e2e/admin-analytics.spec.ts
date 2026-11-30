@@ -3,7 +3,7 @@ import { source } from './fixtures/admin-journal';
 
 const snapshot = {
   ...source, snapshot_state: 'last_success', last_synced_at: '2026-11-24T09:30:00Z',
-  last_error_code: 'network', status: 'error', term_number: 2,
+  last_error_code: 'network', status: 'error', term_number: 2, debt_state: 'confirmed_positive', confirmed_debt_rows: 1,
 };
 const totals = {eligible_cells: 3, numeric_results: 1, status_only: 1, empty_cells: 1, numeric_coverage: 1 / 3};
 const work = {id: 3401, title: 'Доли и дроби', assessed_on: '2026-11-19', weight: 1, max_score: 5, group_marker: 'A'};
@@ -137,6 +137,52 @@ test('teacher detail distinguishes measured totals from incomplete coverage', as
   expect(identityWarnings).toEqual([]);
 });
 
+test('journal analytics separates the archive and hides unsupported debt', async ({page}) => {
+  const archived = {...snapshot, id: 204, subject: 'Архивная физика', effective_period: 'archive', confirmed_debt_rows: null, debt_state: 'unsupported'};
+  const current = {...snapshot, subject: 'Текущая математика', effective_period: 'current', confirmed_debt_rows: null, debt_state: 'unsupported'};
+  await page.route('**/api/admin/analytics/journals**', async route => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/debts')) {
+      await route.fulfill({json: {items: [], total_count: 0, coverage: {last_success: 1}, debt_coverage: {unsupported: 1}}});
+      return;
+    }
+    const row = url.searchParams.get('period_scope') === 'archive' ? archived : current;
+    await route.fulfill({json: {current_academic_year: '2026/27', items: [{...row, ...totals, group_markers: ['A'], team_rows: 0, unlinked_individual_rows: 0}]}});
+  });
+  await page.goto('/admin/analytics?role=admin&report=journals');
+  const analytics = page.locator('.admin-analytics');
+  const periodNav = analytics.getByRole('navigation', {name: 'Периоды журналов'});
+  await expect(analytics.getByRole('button', {name: current.subject, exact: true})).toBeVisible();
+  await expect(analytics.getByRole('button', {name: 'Подтверждённые долги'})).toHaveCount(0);
+  await periodNav.getByRole('button', {name: 'Архив', exact: true}).click();
+  await expect(analytics.getByRole('button', {name: archived.subject, exact: true})).toBeVisible();
+  await expect(analytics.getByRole('button', {name: current.subject, exact: true})).toHaveCount(0);
+  await page.goto('/admin/analytics?role=admin&report=journals&period_scope=archive&view=debts');
+  await expect(analytics.getByText('В выбранных журналах нет импортированного поля «Долги по работам».')).toBeVisible();
+});
+
+test('a fully covered cancellation-only class retains the exact cancelled assignment', async ({page}) => {
+  const day = '2026-11-23';
+  const cancelled = {occurrence_id: 'cancelled-1', date: day, activity: 'Синтетический отменённый урок',
+    activity_type: 'lesson', start_time: '09:00', end_time: '09:45', duration_minutes: 45,
+    provenance: {effective_week_id: 'effective-cancelled', sources: [{block_key: 'old-block', assignment_id: 'old-assignment'}]}};
+  await page.route('**/api/admin/analytics/classes?**', route => route.fulfill({json: {
+    coverage: {weeks: [{week_start: day, origin: 'manual_week', published: true, coverage: 'complete'}]},
+    groups: [{group_id: '64', group_name: 'Синтетический класс', group_type: 'class', coverage_status: 'complete',
+      duration_coverage: 'complete', activity_counts: {}, change_counts: {added: 0, changed: 0, cancelled: 1},
+      daily_counts: {[day]: {lessons: 0, activities: 0, cancelled: 1}}, items: [], cancellations: [cancelled]}],
+  }}));
+  await page.goto('/admin/analytics?role=admin&report=classes&start_day=' + day + '&end_day=' + day);
+  const section = page.locator('.admin-analytics');
+  await section.getByRole('button', {name: 'Синтетический класс'}).click();
+  const daily = section.getByRole('table', {name: 'Занятия по дням', exact: true});
+  await expect(daily.getByRole('cell', {name: '0', exact: true})).toHaveCount(2);
+  await expect(daily.getByRole('cell', {name: '1', exact: true})).toBeVisible();
+  const evidence = section.getByRole('table', {name: 'Подтверждённые отмены', exact: true});
+  await expect(evidence.getByRole('rowheader', {name: cancelled.activity})).toBeVisible();
+  await expect(evidence.getByRole('button', {name: 'Открыть в расписании'})).toBeVisible();
+});
+
 test('Today journal widget shows verified signals and returns to the chosen day', async ({page}) => {
   const day = '2026-11-27';
   const endpoint = '/api/admin/analytics/journals?' + new URLSearchParams({
@@ -154,20 +200,21 @@ test('Today journal widget shows verified signals and returns to the chosen day'
     if (path.endsWith('/filters')) return route.fulfill({json: {items: [{...snapshot, source_id: source.id, group_marker: 'A'}]}});
     return route.fulfill({json: {source_count: 1, items: [{
       ...snapshot, ...totals, group_markers: ['A'], team_rows: 1, unlinked_individual_rows: 1, confirmed_debt_rows: 2,
+      effective_period: 'current',
     }]}});
   });
   await page.goto('/admin?role=admin#/admin?day=' + day);
   const today = page.locator('.admin-today');
-  await expect(today.getByText('Подтверждённые записи о долге', {exact: true})).toBeVisible();
-  await expect(today.getByText('2', {exact: true})).toBeVisible();
-  await expect(today.getByText('Строки, требующие сопоставления с учениками · 1')).toBeVisible();
+  await expect(today.getByText('Требуют внимания', {exact: true})).toBeVisible();
+  await expect(today.getByText('Подтверждённые записи о долге', {exact: true})).toHaveCount(0);
+  await expect(today.getByText('Строки без сопоставления · 1')).toBeVisible();
   await expect(today.getByText('Заполнены оценки и статусы')).toHaveCount(0);
-  await today.getByText('Журналы с ошибками обновления · 1', {exact: true}).click();
-  await expect(today.getByText(/Последнее успешное обновление/)).toBeVisible();
+  await expect(today.getByText(/Ошибка обновления · Успешная загрузка/)).toBeVisible();
   await today.getByRole('link', {name: 'Аналитика журналов'}).click();
   const analytics = page.locator('.admin-analytics');
-  await expect(analytics.getByRole('combobox', {name: 'Предмет', exact: true})).toHaveValue(source.subject);
+  await expect(page).toHaveURL(new RegExp('subject=' + encodeURIComponent(source.subject)));
+  await expect(analytics.getByRole('combobox', {name: 'Класс', exact: true})).toHaveValue('7');
   await analytics.getByRole('button', {name: 'К рабочему столу'}).click();
-  await expect(today.getByText('Подтверждённые записи о долге', {exact: true})).toBeVisible();
+  await expect(today.getByText('Требуют внимания', {exact: true})).toBeVisible();
   await expect(page).toHaveURL(new RegExp('day=' + day));
 });

@@ -20,10 +20,12 @@ const changeLabels: Record<string, string> = {
 const weekOrigins: Record<string, string> = {
   manual_week: 'Ручная публикация', approved_materialization: 'Утверждённая неделя',
   missing: 'Нет публикации', broken_head: 'Редакция недоступна', template_only: 'Есть только базовый план',
+  withdrawn: 'Публикация отозвана',
 };
 const timeRange = (start?: string | null, end?: string | null) => start && end ? start.slice(0, 5) + '–' + end.slice(0, 5) : 'Интервал неизвестен';
 const formatText = (value?: string | null) => value ? formatLabels[value] || 'Другой формат' : 'Формат не указан';
 const activityText = (value: string) => activityLabels[value] || 'Другое занятие';
+const classWorkloadExplanation = 'Считаются назначения по классу и его подгруппам. Параллельные занятия могут быть назначены разным ученикам.';
 const coverage = (row: Workload): Coverage => row.coverage_status === 'complete' && row.duration_coverage !== 'complete' ? 'partial' : row.coverage_status;
 
 function WeekCoverage({weeks, status, children, refreshedAt, navigate, params, retry}: {
@@ -31,8 +33,9 @@ function WeekCoverage({weeks, status, children, refreshedAt, navigate, params, r
   navigate: Navigate; params: URLSearchParams; retry: () => void;
 }) {
   const available = weeks.filter(week => week.published).length;
-  const unavailable = weeks.filter(week => !week.published && week.origin !== 'broken_head');
+  const unavailable = weeks.filter(week => !week.published && !['broken_head', 'withdrawn'].includes(week.origin));
   const broken = weeks.filter(week => week.origin === 'broken_head');
+  const withdrawn = weeks.filter(week => week.origin === 'withdrawn');
   const unresolved = weeks.reduce((total, week) => total + (week.unresolved_items || 0), 0);
   const unknown = weeks.some(week => week.published && week.coverage !== 'complete' && week.unresolved_items == null);
   const hasUncertainRecords = status === 'partial' && (unresolved > 0 || unknown);
@@ -45,6 +48,7 @@ function WeekCoverage({weeks, status, children, refreshedAt, navigate, params, r
     {unavailable.length > 0 && <p>{available ? 'Часть выбранного периода ещё не опубликована.'
       : weeks.length === 1 ? 'Неделя ещё не опубликована.' : 'Выбранные недели ещё не опубликованы.'}</p>}
     {broken.length > 0 && <p>Не удалось прочитать подтверждённую редакцию. <button type="button" className="admin-link" onClick={retry}>Повторить загрузку</button></p>}
+    {withdrawn.length > 0 && <p>Отозваны публикации недель с {withdrawn.map(week => dateText(week.week_start)).join(', ')}.</p>}
     {unresolved > 0 && <p>Записи, отложенные до уточнения в выбранном периоде · {count(unresolved)}.</p>}
     {unknown && <p>Архив публикации не позволяет проверить полноту отдельных назначений.</p>}
     {available > 0 && <p>{status === 'complete' ? 'Показаны назначения из опубликованного расписания.'
@@ -60,7 +64,7 @@ function WeekCoverage({weeks, status, children, refreshedAt, navigate, params, r
           <td>
             {(week.published || week.origin === 'broken_head') && <button type="button" className="admin-link" onClick={() => openWeek(week)}>Открыть неделю</button>}
             {!week.published && week.origin !== 'broken_head' && <button type="button" className="admin-link"
-              onClick={() => navigate('/admin/schedule/constructor?' + queryWith({edit_date: week.week_start}))}>Перейти к черновику</button>}
+              onClick={() => navigate('/admin/schedule/constructor?' + queryWith({edit_date: week.week_start, return_to: analyticsUrl(params)}))}>Перейти к черновику</button>}
             {week.unresolved_days?.map(day => <div key={day}><button type="button" className="admin-link"
               onClick={() => navigate('/admin/operations/day?' + queryWith({
                 day, view: 'remarks', return_to: analyticsUrl(params),
@@ -74,10 +78,13 @@ function WeekCoverage({weeks, status, children, refreshedAt, navigate, params, r
 
 function DailyCounts({row, teacher}: {row: Workload; teacher?: boolean}) {
   const days = Object.entries(row.daily_counts ?? row.observed_daily_counts ?? {});
+  const hasCancellation = days.some(([, value]) => value.cancelled);
+  const activeCount = (value: number) => !teacher && !value && row.coverage_status !== 'complete' ? '—' : count(value);
   return <section className="analytics-section admin-panel"><h2>Занятия по дням</h2>
-    {days.length ? <DataTable title="Занятия по дням" headers={['День', 'Уроки', 'Другие занятия', ...(teacher ? ['Ответственность за практикум'] : [])]}>
-      {days.map(([day, value]) => <tr key={day}><th scope="row">{dateText(day)}</th><td>{count(value.lessons)}</td>
-        <td>{count(value.activities)}</td>{teacher && <td>{count(value.responsibilities)}</td>}</tr>)}
+    {days.length ? <DataTable title="Занятия по дням" headers={['День', 'Уроки', 'Другие занятия', ...(teacher ? ['Ответственность за практикум'] : []), ...(hasCancellation ? ['Подтверждённые отмены'] : [])]}>
+      {days.map(([day, value]) => <tr key={day}><th scope="row">{dateText(day)}</th><td>{activeCount(value.lessons)}</td>
+        <td>{activeCount(value.activities)}</td>{teacher && <td>{count(value.responsibilities)}</td>}
+        {hasCancellation && <td>{value.cancelled || '—'}</td>}</tr>)}
     </DataTable> : <Empty>{row.coverage_status === 'complete' ? 'В опубликованном расписании выбранного периода занятий нет.'
       : 'В доступной части периода подтверждённых занятий нет.'}</Empty>}
   </section>;
@@ -96,13 +103,28 @@ function DailyRows({row, teacher}: {row: Workload; teacher?: boolean}) {
   </section>;
 }
 
-function Assignments({row, navigate, returnTo}: {row: Workload; navigate: Navigate; returnTo: string}) {
-  const [limit, setLimit] = useState(20);
+function Assignments({row, navigate, params}: {row: Workload; navigate: Navigate; params: URLSearchParams}) {
   const items = row.items || [];
+  const requestedLimit = Number(params.get('assignments'));
+  const limit = requestedLimit >= 20 && Number.isSafeInteger(requestedLimit) ? Math.min(items.length, requestedLimit) : 20;
+  const returnTo = analyticsUrl(params);
+  function showMore() {
+    const target = new URL(analyticsUrl(params, {assignments: String(limit + 20)}), window.location.origin);
+    const url = new URL(window.location.href);
+    if (url.hash.startsWith('#/admin/')) url.hash = target.pathname + target.search;
+    else {
+      const transport = url.searchParams.get('role');
+      url.pathname = target.pathname;
+      url.search = target.search;
+      if (transport) url.searchParams.set('role', transport);
+    }
+    window.history.replaceState(window.history.state, '', url);
+    window.dispatchEvent(new Event('my-island:admin-view-changed'));
+  }
   return <section className="analytics-section admin-panel"><div className="analytics-section-heading"><h2>Исходные назначения</h2><small>{items.length} наблюдений</small></div>
     {!items.length ? <Empty>В доступной части периода назначения не найдены.</Empty> :
       <DataTable title="Исходные назначения" headers={['Занятие', 'День и время', 'Формат', 'Длительность, мин', 'Источник']}>
-        {items.slice(0, limit).map(item => <tr key={item.id || item.occurrence_id}>
+        {items.slice(0, limit).map(item => <tr key={item.id || item.occurrence_id} data-admin-scroll-anchor={'assignment:' + (item.id || item.occurrence_id)}>
           <th scope="row">{item.activity || activityText(item.activity_type)}
             {!!item.audiences?.length && <small>{item.audiences.join(' · ')}</small>}
             {item.room && <small>Кабинет {item.room}</small>}
@@ -118,6 +140,9 @@ function Assignments({row, navigate, returnTo}: {row: Workload; navigate: Naviga
                 week_start: weekOf(item.date).start_day, day: item.date, block: source.block_key,
                 edition: item.provenance.effective_week_id || '', return_to: returnTo,
               }))}>{index === 0 ? 'Открыть в расписании' : 'Открыть назначение ' + (index + 1)} <ArrowUpRight size={14} /></button>
+              {source.lesson_id && <button type="button" className="admin-link" onClick={() => navigate('/admin/schedule/constructor?' + queryWith({
+                edit_date: item.date, return_to: returnTo,
+              }, {lesson: source.lesson_id}))}>Открыть в конструкторе <ArrowUpRight size={14} /></button>}
             </div>)}
             <details className="analytics-source"><summary>Идентификаторы источника</summary>
               {item.provenance.sources.map(source => <small key={source.block_key + ':' + source.assignment_id}>
@@ -128,7 +153,7 @@ function Assignments({row, navigate, returnTo}: {row: Workload; navigate: Naviga
           </td>
         </tr>)}
       </DataTable>}
-    {items.length > limit && <button type="button" className="admin-button admin-button--quiet" onClick={() => setLimit(limit + 20)}>Показать ещё назначения</button>}
+    {items.length > limit && <button type="button" className="admin-button admin-button--quiet" onClick={showMore}>Показать ещё назначения</button>}
   </section>;
 }
 
@@ -193,14 +218,15 @@ function WorkloadTable<T extends Workload>({rows, title, name, fields, onSelect}
   </DataTable>;
 }
 
-function workloadCounts(row: Workload): Metric[] {
+function workloadCounts(row: Workload, requireCompleteForZero = false): Metric[] {
   const counts = row.activity_counts ?? row.observed_activity_counts;
   const formats = row.format_counts ?? row.observed_format_counts;
   const other = counts && Object.entries(counts).filter(([type]) => type !== 'lesson');
+  const displayZero = !requireCompleteForZero || row.coverage_status === 'complete';
   return [
-    ['Уроки', count(counts && (counts.lesson || 0))],
-    ['Другие занятия', other?.length ? other.map(([type, value]) => <div key={type}>{activityText(type)} · {count(value)}</div>) : other ? '0' : '—'],
-    ['Из них самостоятельная практика', count(formats && (formats.independent_practice || 0))],
+    ['Уроки', counts?.lesson || (counts && displayZero ? '0' : '—')],
+    ['Другие занятия', other?.length ? other.map(([type, value]) => <div key={type}>{activityText(type)} · {count(value)}</div>) : other && displayZero ? '0' : '—'],
+    ['Из них самостоятельная практика', formats?.independent_practice || (formats && displayZero ? '0' : '—')],
   ];
 }
 
@@ -218,10 +244,31 @@ function teacherFields(row: TeacherWorkload): Metric[] {
 function classFields(row: ClassWorkload): Metric[] {
   const changes = row.change_counts;
   return [
-    ...workloadCounts(row),
-    ['Блоки · добавлено / отменено / изменено', changes
-      ? [changes.added, changes.cancelled, changes.changed].map(value => count(value)).join(' / ') : '—'],
+    ...workloadCounts(row, true),
+    ['Блоки · добавлено / изменено', changes ? [changes.added, changes.changed].map(value => count(value)).join(' / ') : '—'],
+    ['Подтверждённые отмены занятий', changes && (changes.cancelled || row.coverage_status === 'complete') ? count(changes.cancelled) : '—'],
   ];
+}
+
+function ClassCancellations({row, params, navigate}: {row: ClassWorkload; params: URLSearchParams; navigate: Navigate}) {
+  const cancellations = row.cancellations || [];
+  if (!cancellations.length) return null;
+  return <section className="analytics-section admin-panel">
+    <h2>Подтверждённые отмены</h2>
+    <DataTable title="Подтверждённые отмены" headers={['Занятие', 'День и запланированное время', 'Публикация']}>
+      {cancellations.map(item => <tr key={item.occurrence_id}>
+        <th scope="row">{item.activity || activityText(item.activity_type)}</th>
+        <td>{dateText(item.date)}<small>{timeRange(item.start_time, item.end_time)}</small></td>
+        <td>{item.provenance.sources.map((source, index) => <div key={source.block_key + ':' + source.assignment_id}>
+          <button type="button" className="admin-link" onClick={() => navigate('/admin/schedule/published?' + queryWith({
+            week_start: weekOf(item.date).start_day, day: item.date, block: source.block_key, return_to: analyticsUrl(params),
+          }, {edition: item.provenance.effective_week_id}))}>
+            {index ? 'Открыть назначение ' + (index + 1) : 'Открыть в расписании'} <ArrowUpRight size={14} />
+          </button>
+        </div>)}</td>
+      </tr>)}
+    </DataTable>
+  </section>;
 }
 
 function durationDetails(row: Workload, teacher?: boolean): Metric[] {
@@ -264,7 +311,7 @@ export function Teachers({request, params, navigate, live}: Props) {
         <section className="analytics-section admin-panel"><h2>{row.teacher_name}</h2><Metrics values={teacherFields(row)} /></section>
         {!!row.unresolved_items && <Empty>С преподавателем связаны отложенные назначения · {count(row.unresolved_items)}. Связь найдена в архиве публикации.</Empty>}
         <WorkloadDetails row={row} teacher /><Comparison row={row} key={'comparison:' + id} />
-        <Assignments row={row} navigate={navigate} returnTo={analyticsUrl(params)} key={id} />
+        <Assignments row={row} navigate={navigate} params={params} key={id} />
       </> : <Empty>Преподаватель не найден в выбранном периоде.</Empty> : <section className="analytics-section admin-panel"><h2>Нагрузка преподавателей</h2>
         <p>Считаются запланированные назначения. Совместное занятие учитывается один раз у каждого ведущего преподавателя. Ответственность за самостоятельную практику показана отдельно.</p>
         {data.coverage_status === 'complete' && data.teachers.length > 0 && data.teachers.every(teacher =>
@@ -297,12 +344,13 @@ export function Classes({request, params, navigate, live}: Props) {
         {!!data.coverage.unknown_parent_items && <p>Историческая принадлежность группы не подтверждена · {count(data.coverage.unknown_parent_items)} назначений.</p>}
       </WeekCoverage>
       {id ? row ? <>
-        <section className="analytics-section admin-panel"><h2>{row.group_name}</h2><Metrics values={classFields(row)} /></section>
+        <section className="analytics-section admin-panel"><h2>{row.group_name}</h2><p>{classWorkloadExplanation}</p><Metrics values={classFields(row)} /></section>
         {!!row.unresolved_items && <Empty>Отложенные назначения, связанные с учениками класса · {count(row.unresolved_items)}.</Empty>}
         <WorkloadDetails row={row} />
-        <Assignments row={row} navigate={navigate} returnTo={analyticsUrl(params)} key={id} />
+        <ClassCancellations row={row} params={params} navigate={navigate} />
+        <Assignments row={row} navigate={navigate} params={params} key={id} />
       </> : <Empty>Группа не найдена с выбранными фильтрами.</Empty> : <section className="analytics-section admin-panel"><h2>Нагрузка классов и групп</h2>
-        <p>Считаются запланированные занятия класса и его подгрупп. Параллельные занятия разных подгрупп входят в общий счёт класса, поэтому индивидуальная нагрузка ученика может отличаться.</p>
+        <p>{classWorkloadExplanation}</p>
         {reportCoverage === 'complete' && data.groups.length > 0 && data.groups.every(group =>
           group.activity_counts && !Object.values(group.activity_counts).some(Boolean)) &&
           <Empty>В опубликованной части выбранного периода занятий по этим фильтрам нет.</Empty>}

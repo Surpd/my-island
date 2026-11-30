@@ -1174,7 +1174,7 @@ def create_effective_week_experiment(database: Database, effective_week_id: str,
         raise ValueError("Effective week version not found")
     if current_only:
         head = publication_head(database, f"week:{row['week_start']}")
-        if not head or str(head["published_id"]) != effective_week_id:
+        if not head or head.get("withdrawn") or str(head["published_id"]) != effective_week_id:
             raise ValueError("Публикация недели обновилась. Откройте список недель заново.")
     kind = "current_publication" if current_only else "effective_week"
     source, _ = _published_source_for_effective(database, dict(row))

@@ -13,6 +13,7 @@ from backend.services import canonical_schedule as canonical
 from backend.services.constructor_publication import (
     initialize_publication_schema, preview_publication, publish_publication,
     PublicationConflict, PublicationBlocked, list_publications, restore_publication, preview_restore,
+    get_published_source, withdraw_week_publication,
 )
 from backend.services.schedule_experiments import create_effective_week_experiment, create_experiment, create_experiment_week, get_experiment, save_experiment
 from backend.services.canonical_weekly_refresh import refresh_current_week
@@ -236,6 +237,146 @@ class ConstructorPublicationTests(unittest.TestCase):
                                      preview_token=preview["preview_token"], confirmed=True)
         draft["revision"] = result["draft_revision"]
         return result
+
+    def test_operational_comparison_reads_the_previous_revision_of_the_same_week(self):
+        from backend.services.operational_day import operational_day
+        week = "2026-10-19"
+        draft = self.draft()
+        self.publish(draft)
+        previous = self.publish(draft, "week", week_start=week)
+        changed = copy.deepcopy(draft["payload"])
+        changed["lessons"][0].update(period=1, room="102", teacherId=str(self.other_teacher["id"]))
+        revised = save_experiment(self.database, draft["id"], expected_revision=draft["revision"], payload=changed)
+        self.publish(revised, "week", week_start=week)
+        report = operational_day(self.database, date.fromisoformat(week), "Europe/Moscow", "revision")
+        self.assertEqual(report["comparison"]["basis"]["effective_week_id"], previous["published_id"])
+        self.assertEqual(len(report["change_items"]), 1)
+        self.assertEqual(report["change_items"][0]["changes"], ["moved", "teacher_replaced", "changed"])
+        self.assertEqual(report["change_items"][0]["previous_fields"]["room"], "101")
+
+    def test_withdraw_keeps_drafts_history_sheet_and_neighbor_and_can_republish(self):
+        from backend.services.class_load_analytics import class_load_analytics
+        from backend.services.teacher_load_analytics import teacher_load_analytics
+        week, neighbor = "2026-10-19", "2026-10-26"
+        draft = self.draft()
+        template = self.publish(draft)
+        self.publish(draft, "week", week_start=neighbor)
+        previous = self.publish(draft, "week", week_start=week)
+        current = self.publish(draft, "week", week_start=week)
+        historical = canonical.previous_published_week(self.database, canonical.resolve_published_week(self.database, week))
+        self.assertEqual(historical.effective["effective_week_id"], previous["published_id"])
+        self.assertTrue(historical.source["records"])
+        saved_draft = get_experiment(self.database, draft["id"])
+        saved_snapshot = get_published_source(self.database, current["publication_id"])
+        saved_blocks = canonical.published_week_view(self.database, week)["items"]
+        with self.database.connection() as connection:
+            connection.execute("""INSERT INTO published_week_sheet_bindings
+                (target_id,week_start,sheet_id,delivered_revision,delivered_fingerprint) VALUES ('test',?,99,2,'sheet-content')""", (week,))
+            connection.execute("""INSERT INTO published_week_sheet_jobs
+                (target_id,publication_id,week_start,head_revision,directory_json,state) VALUES ('test',?,?,2,'{}','delivered')""",
+                (current["publication_id"], week))
+
+        command = dict(week_start=week, expected_head_revision=2, expected_effective_week_id=current["published_id"],
+                       actor_user_id="test-admin", reason=" Review room assignments ", confirmed=True, operation_id="withdraw-week")
+        result = withdraw_week_publication(self.database, **command)
+        self.assertEqual(withdraw_week_publication(self.database, **command), result)
+        self.assertEqual(result["head_revision"], 3)
+        self.assertEqual(result["source_publication_id"], current["publication_id"])
+        self.assertEqual(canonical.publication_head(self.database, "week:" + week)["published_id"], current["published_id"])
+        self.assertEqual(canonical.publication_head(self.database, "template")["published_id"], template["published_id"])
+        self.assertEqual(get_experiment(self.database, draft["id"]), saved_draft)
+        self.assertEqual(get_published_source(self.database, current["publication_id"]), saved_snapshot)
+        self.assertTrue(saved_blocks)
+        self.assertEqual(canonical.published_week_view(self.database, week)["items"], [])
+        self.assertEqual(canonical.effective_blocks(self.database, week)["items"], [])
+        for identity, projection in ((self.student, canonical.project_student_range), (self.teacher, canonical.project_teacher_range)):
+            result = projection(self.database, identity["id"], week)
+            self.assertEqual((result["status"], result["items"]), ("publication_withdrawn", []))
+            self.assertTrue(all(row["date"] >= neighbor for row in projection(self.database, identity["id"], week, neighbor)["items"]))
+            self.assertTrue(projection(self.database, identity["id"], neighbor)["items"])
+        self.assertEqual(canonical.schedule_admin_observability(self.database, week)["blocks"], [])
+        self.assertTrue(canonical.schedule_admin_observability(self.database, effective_week_id=current["published_id"])["blocks"])
+        index = canonical.schedule_admin_observability(self.database, week)
+        self.assertTrue(index["week_heads"]["week:" + week]["withdrawn"])
+        self.assertEqual([(row["actor_user_id"], row["source_head_revision"], row["reason"])
+                          for row in index["week_withdrawals"]], [("test-admin", 2, "Review room assignments")])
+        self.assertEqual(next(row["sheet_delivery_state"] for row in index["week_publications"]
+                             if row["id"] == current["publication_id"]), "delivered")
+        for workload in (class_load_analytics(self.database, week), teacher_load_analytics(self.database, week)):
+            self.assertEqual(workload["coverage"]["weeks"][0]["origin"], "withdrawn")
+            self.assertFalse(workload["coverage"]["weeks"][0]["published"])
+        with self.database.connection() as connection:
+            binding = connection.execute("SELECT * FROM published_week_sheet_bindings WHERE target_id='test'").fetchone()
+            self.assertEqual((binding["delivered_revision"], binding["delivered_fingerprint"]), (2, "sheet-content"))
+
+        replacement = self.publish(draft, "week", week_start=week)
+        self.assertNotEqual(replacement["published_id"], current["published_id"])
+        self.assertEqual(canonical.publication_head(self.database, "week:" + week)["revision"], 4)
+        self.assertTrue(canonical.published_week_view(self.database, week)["published"])
+        with self.assertRaises(PublicationConflict):
+            withdraw_week_publication(self.database, **(command | {"operation_id": "stale-withdraw"}))
+        self.assertEqual(len(canonical.schedule_admin_observability(self.database, week)["week_withdrawals"]), 1)
+
+    def test_withdraw_of_legacy_approved_edition_blocks_later_materialization(self):
+        week = "2026-10-19"
+        draft = self.draft()
+        version = self.publish(draft)["published_id"]
+        legacy = canonical.materialize_effective_week(self.database, version, week, overlay_fingerprint="legacy")
+        self.assertIsNone(canonical.publication_head(self.database, "week:" + week))
+        self.assertTrue(canonical.published_week_view(self.database, week)["published"])
+        command = dict(week_start=week, expected_head_revision=0, expected_effective_week_id=legacy["effective_week_id"],
+                       actor_user_id="test-admin", reason="Check legacy schedule", confirmed=True)
+        def attempt(key):
+            try:
+                return withdraw_week_publication(self.database, **command, operation_id=key)
+            except PublicationConflict:
+                return None
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(attempt, ("legacy-one", "legacy-two")))
+        self.assertEqual(sum(result is not None for result in results), 1)
+        winner = next(result for result in results if result)
+        self.assertIsNone(winner["source_publication_id"])
+        self.assertEqual(winner["head_revision"], 1)
+        canonical.materialize_effective_week(self.database, version, week, overlay_fingerprint="legacy-refresh")
+        self.assertEqual(canonical.resolve_published_week(self.database, week).status, "publication_withdrawn")
+        with self.assertRaises(ValueError):
+            create_effective_week_experiment(self.database, legacy["effective_week_id"], current_only=True)
+        self.assertTrue(create_effective_week_experiment(self.database, legacy["effective_week_id"])["payload"]["lessons"])
+
+    def test_withdraw_route_requires_school_admin_and_restore_can_publish_new_revision(self):
+        from backend.handlers.constructor_publication_api import create_constructor_publication_router
+        from fastapi import HTTPException
+        week = "2026-10-19"
+        draft = self.draft()
+        self.publish(draft)
+        publication = self.publish(draft, "week", week_start=week)
+        def require_admin(token):
+            if token != "test-admin":
+                raise HTTPException(403)
+            return token
+        app = FastAPI()
+        app.include_router(create_constructor_publication_router(lambda: (self.database, self.database), require_admin))
+        client = TestClient(app)
+        path = "/api/admin/schedule/constructor/publication/withdraw"
+        headers = {"X-School-Admin-Session": "test-admin"}
+        body = dict(week_start=week, expected_head_revision=1, expected_effective_week_id=publication["published_id"],
+                    reason="Verified reason", confirmed=True, operation_id="route-withdraw")
+        with patch.dict(os.environ, {"MY_ISLAND_CONSOLIDATED_SCHEDULE": "1"}):
+            self.assertEqual(client.post(path, json=body).status_code, 403)
+            self.assertEqual(client.post(path, headers=headers, json=body | {"confirmed": False}).status_code, 422)
+            self.assertEqual(client.post(path, headers=headers, json=body | {"reason": " "}).status_code, 422)
+            accepted = client.post(path, headers=headers, json=body)
+            self.assertEqual(accepted.status_code, 200, accepted.text)
+            self.assertEqual(accepted.headers["cache-control"], "private, no-store")
+            self.assertEqual(client.post(path, headers=headers, json=body).json(), accepted.json())
+            self.assertEqual(client.post(path, headers=headers, json=body | {"reason": "Different"}).status_code, 409)
+        preview = preview_restore(self.database, publication["publication_id"], expected_head_revision=2)
+        self.assertEqual(preview["diff"]["before_blocks"], 0)
+        restored = restore_publication(self.database, publication["publication_id"], expected_head_revision=2,
+            preview_token=preview["preview_token"], confirmed=True, actor_user_id="test-admin")
+        self.assertNotEqual(restored["published_id"], publication["published_id"])
+        self.assertEqual(canonical.publication_head(self.database, "week:" + week)["revision"], 3)
+        self.assertTrue(canonical.published_week_view(self.database, week)["published"])
 
     def test_recovery_context_is_bound_to_current_school_admin(self):
         from backend.handlers.constructor_publication_api import create_constructor_publication_router

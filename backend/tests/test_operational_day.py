@@ -118,6 +118,37 @@ class OperationalDayTests(TestCase):
         self.assertEqual(moved["change"], "moved")
         self.assertEqual(moved["previous_interval"], {"day": MONDAY.isoformat(), "start": "09:00", "end": "09:45"})
 
+    def test_comparison_keeps_one_row_for_multiple_changes_and_pins_the_prior_week(self):
+        first = date(2026, 12, 21)
+        base = {}
+        for index in range(105):
+            item = block("09:00", "09:45", f"fixture-teacher-{index}", str(index))
+            item["assignments"][0]["metadata"]["constructor_lesson_id"] = f"lesson-{index}"
+            base[f"block-{index}"] = item
+        canonical.import_canonical_artifact(self.db, {"version_id": "large-base",
+            "source_snapshot": {"id": "s", "fingerprint": "f"}, "blocks": base}, status="approved_baseline")
+        previous = canonical.materialize_effective_week(self.db, "large-base", first.isoformat())
+        patches = []
+        for index, (key, item) in enumerate(base.items()):
+            assignment = item["assignments"][0]
+            patches.append({"block_key": key, "change_kind": "replaced", "slot": {"start":"10:00", "end":"10:45"},
+                            "assignments": [{**assignment, "teacher_ids": [f"substitute-{index}"],
+                                             "metadata": {**assignment["metadata"], "room":f"annex-{index}"}}]})
+        canonical.materialize_effective_week(self.db, "large-base", MONDAY.isoformat(), patches)
+        for mode in ("template", "calendar"):
+            report = operational_day(self.db, MONDAY, "Europe/Moscow", mode)
+            self.assertEqual(report["scheduled_count"], 105)
+            self.assertEqual(len(report["change_items"]), 105)
+            self.assertEqual(len({row["id"] for row in report["change_items"]}), 105)
+            self.assertEqual(report["change_items"][0]["changes"], ["moved", "teacher_replaced", "changed"])
+            self.assertIn("room", report["change_items"][0]["previous_fields"])
+        self.assertEqual(report["comparison"]["basis"]["effective_week_id"], previous["effective_week_id"])
+        self.assertIn("basis_edition=", report["change_items"][0]["href"])
+        for mode, selected in (("revision", MONDAY), ("calendar", first)):
+            unavailable = operational_day(self.db, selected, "Europe/Moscow", mode)
+            self.assertEqual(unavailable["comparison"]["status"], "unavailable")
+            self.assertFalse(unavailable["change_items"])
+
     def test_admin_link_is_scoped_to_edition_and_role_and_handles_source_failure(self):
         self.materialize()
         admin = self.db.get_or_create_user(901001, "admin")

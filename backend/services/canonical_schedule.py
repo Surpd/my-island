@@ -1044,6 +1044,8 @@ def _effective_week(database: Database, version_id: str | None, week_start: str)
     # its own canonical base even after another template/source is imported.
     head = publication_head(database, f"week:{week_start}")
     if head:
+        if head.get("withdrawn"):
+            return None
         with database.connection() as connection:
             row = database.execute(connection, """SELECT ew.*,cv.status AS canonical_status,cv.source_snapshot_id,cv.source_fingerprint
                 FROM canonical_effective_weeks ew JOIN canonical_schedule_versions cv ON cv.version_id=ew.version_id
@@ -1072,18 +1074,24 @@ def resolve_published_week(database: Database, day: str) -> PublishedWeek:
                 "revision": None, "coverage": "unknown"}
     with database.connection() as connection:
         tables = {row["name"] for row in database.execute(connection,
-            "SELECT table_name AS name FROM information_schema.tables WHERE table_schema=current_schema() "
-            "AND table_name IN ('schedule_publication_heads','schedule_constructor_publications')"
+            """SELECT table_name AS name FROM information_schema.tables WHERE table_schema=current_schema()
+               AND table_name IN ('schedule_publication_heads','schedule_constructor_publications')
+               UNION ALL SELECT 'withdrawn_flag' FROM information_schema.columns WHERE table_schema=current_schema()
+               AND table_name='schedule_publication_heads' AND column_name='withdrawn'"""
             if database.database_url else
-            "SELECT name FROM sqlite_master WHERE type='table' "
-            "AND name IN ('schedule_publication_heads','schedule_constructor_publications')").fetchall()}
+            """SELECT name FROM sqlite_master WHERE type='table'
+               AND name IN ('schedule_publication_heads','schedule_constructor_publications')
+               UNION ALL SELECT 'withdrawn_flag' FROM pragma_table_info('schedule_publication_heads')
+               WHERE name='withdrawn'""").fetchall()}
         # Read the head and its immutable target in the same SQL snapshot.
         join = ("LEFT JOIN schedule_publication_heads h ON h.scope_key=?"
                 if "schedule_publication_heads" in tables else
                 "LEFT JOIN (SELECT NULL AS published_id, NULL AS version_id, NULL AS revision) h ON 1=0")
         params = (scope, monday) if "schedule_publication_heads" in tables else (monday,)
+        withdrawn = ("h.withdrawn AS head_withdrawn,h.updated_at AS head_updated_at" if "withdrawn_flag" in tables
+                     else "FALSE AS head_withdrawn,NULL AS head_updated_at")
         row = database.execute(connection, f"""
-            SELECT h.published_id AS head_target,h.revision AS head_revision,
+            SELECT h.published_id AS head_target,h.revision AS head_revision,{withdrawn},
                    ew.*,cv.status AS canonical_status,cv.source_snapshot_id,cv.source_fingerprint
             FROM (SELECT 1 AS anchor) anchor {join}
             LEFT JOIN canonical_effective_weeks ew ON ew.week_start=?
@@ -1095,6 +1103,10 @@ def resolve_published_week(database: Database, day: str) -> PublishedWeek:
         effective = dict(row)
         manual = effective.pop("head_target") is not None
         revision = effective.pop("head_revision")
+        withdrawn_at = effective.pop("head_updated_at")
+        if effective.pop("head_withdrawn"):
+            return PublishedWeek({**metadata, "origin": "withdrawn", "revision": revision,
+                                  "withdrawn_at": withdrawn_at}, "publication_withdrawn")
         broken = PublishedWeek({**metadata, "origin": "broken_head", "revision": revision}, "broken_publication")
         if manual and effective["canonical_status"] not in PUBLISHED_STATUSES:
             return broken
@@ -1134,6 +1146,48 @@ def resolve_published_week(database: Database, day: str) -> PublishedWeek:
     return PublishedWeek(metadata, effective["canonical_status"], effective, source, publication_id)
 
 
+def previous_published_week(database: Database, edition: PublishedWeek) -> PublishedWeek | None:
+    """Read the precise same-week predecessor recorded by the current publication."""
+    publication_id = edition.metadata["publication_id"]
+    if not edition.effective or not publication_id:
+        return None
+    monday = edition.metadata["week_start"]
+    scope = f"week:{monday}"
+    with database.connection() as connection:
+        predecessor = database.execute(connection, """SELECT p.previous_published_id,
+                   ew.*,cv.status AS canonical_status,cv.source_snapshot_id,cv.source_fingerprint,
+                   previous.id AS archive_id,previous.metadata AS archive_metadata,
+                   previous.payload_fingerprint AS archive_fingerprint
+            FROM schedule_constructor_publications p
+            JOIN canonical_effective_weeks ew ON ew.effective_week_id=p.previous_published_id AND ew.week_start=?
+            JOIN canonical_schedule_versions cv ON cv.version_id=ew.version_id
+            LEFT JOIN schedule_constructor_publications previous
+              ON previous.published_id=ew.effective_week_id AND previous.scope_key=p.scope_key
+            WHERE p.id=? AND p.scope_key=? AND p.published_id=?
+            ORDER BY previous.created_at DESC,previous.id DESC LIMIT 1""",
+            (monday, publication_id, scope, edition.metadata["effective_week_id"])).fetchone()
+    if not predecessor or predecessor["canonical_status"] not in PUBLISHED_STATUSES:
+        return None
+    effective = dict(predecessor)
+    archive_id = effective.pop("archive_id")
+    archive = effective.pop("archive_metadata")
+    fingerprint = effective.pop("archive_fingerprint")
+    effective.pop("previous_published_id")
+    source = None
+    if archive_id:
+        from backend.services.constructor_publication import _checked_published_source
+        try:
+            source = _checked_published_source(json.loads(archive), fingerprint)
+        except (AttributeError, TypeError, ValueError, KeyError):
+            return None
+    coverage = ("partial" if any(record.get("status") == "unresolved" for record in source["records"])
+                else "complete") if source else "unknown"
+    metadata = {"week_start": monday, "origin": "historical_revision", "published": True,
+                "publication_id": archive_id, "effective_week_id": effective["effective_week_id"],
+                "base_version_id": effective["version_id"], "revision": effective["overlay_fingerprint"], "coverage": coverage}
+    return PublishedWeek(metadata, effective["canonical_status"], effective, source, archive_id)
+
+
 def workload_unresolved_records(edition: PublishedWeek, first: date, last: date) -> list[dict[str, Any]]:
     monday = date.fromisoformat(edition.metadata["week_start"])
     offsets = range((first - monday).days, (last - monday).days + 1)
@@ -1164,7 +1218,7 @@ def effective_status(database: Database, week_start: str | None = None) -> dict[
         publication = resolve_published_week(database, week_start)
         result["publication"] = publication.metadata
         effective = publication.effective
-        if publication.status == "broken_publication":
+        if publication.status in {"broken_publication", "publication_withdrawn"}:
             result["status"] = publication.status
         result["effective_week"] = effective
         if effective:
@@ -1173,41 +1227,64 @@ def effective_status(database: Database, week_start: str | None = None) -> dict[
     return result
 
 
-def _admin_week_history(database: Database) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def _admin_week_history(database: Database) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict, list[dict[str, Any]]]:
     """Read effective-week versions and actual constructor publications separately."""
     with database.connection() as connection:
-        effective = [dict(row) for row in database.execute(connection, """SELECT effective_week_id,version_id,
-            week_start,status,created_at,revision_at,overlay_source_snapshot_id
-            FROM canonical_effective_weeks ORDER BY week_start DESC,created_at DESC,effective_week_id""").fetchall()]
+        effective = [dict(row) for row in database.execute(connection, """SELECT ew.effective_week_id,ew.version_id,
+            ew.week_start,ew.status,ew.created_at,ew.revision_at,ew.overlay_source_snapshot_id,cv.status AS canonical_status
+            FROM canonical_effective_weeks ew LEFT JOIN canonical_schedule_versions cv ON cv.version_id=ew.version_id
+            ORDER BY ew.week_start DESC,
+              CASE WHEN cv.status IN ('authoritative','approved_baseline','approved_with_exceptions') THEN 0 ELSE 1 END,
+              ew.revision_at DESC, ew.created_at DESC, ew.effective_week_id DESC""").fetchall()]
         table_query = ("SELECT table_name FROM information_schema.tables WHERE table_schema=current_schema() "
-                       "AND table_name IN ('schedule_publication_heads','schedule_constructor_publications')"
+                       "AND table_name IN ('schedule_publication_heads','schedule_constructor_publications',"
+                       "'schedule_week_publication_withdrawals','published_week_sheet_jobs')"
                        if database.database_url else
                        "SELECT name AS table_name FROM sqlite_master WHERE type='table' "
-                       "AND name IN ('schedule_publication_heads','schedule_constructor_publications')")
+                       "AND name IN ('schedule_publication_heads','schedule_constructor_publications',"
+                       "'schedule_week_publication_withdrawals','published_week_sheet_jobs')")
         tables = {str(row["table_name"]) for row in database.execute(connection, table_query).fetchall()}
         heads = {}
         if "schedule_publication_heads" in tables:
             heads = {str(row["scope_key"]): dict(row) for row in database.execute(connection,
-                "SELECT scope_key,published_id,version_id,revision,updated_at FROM schedule_publication_heads "
+                "SELECT * FROM schedule_publication_heads "
                 "WHERE scope_key LIKE ?", ("week:%",)).fetchall()}
         publications = []
         if "schedule_constructor_publications" in tables:
             publications = [dict(row) for row in database.execute(connection, """SELECT id,draft_id,draft_revision,
                 scope_key,base_version_id,previous_published_id,published_id,version_id,created_at
                 FROM schedule_constructor_publications WHERE scope_kind='week' ORDER BY created_at DESC,id""").fetchall()]
+        if publications and "published_week_sheet_jobs" in tables:
+            exports = {row["publication_id"]: row["state"] for row in database.execute(connection,
+                "SELECT publication_id,state FROM published_week_sheet_jobs").fetchall()}
+            for publication in publications:
+                publication["sheet_delivery_state"] = exports.get(publication["id"])
+        withdrawals = []
+        if "schedule_week_publication_withdrawals" in tables:
+            withdrawals = [dict(row) for row in database.execute(connection, """SELECT * FROM schedule_week_publication_withdrawals
+                ORDER BY withdrawn_at DESC,scope_key,revision DESC""").fetchall()]
+    examined = set()
     for item in effective:
         head = heads.get(f"week:{item['week_start']}")
-        item["is_current_publication"] = bool(head and str(head["published_id"]) == str(item["effective_week_id"]))
-    return effective, publications
+        approved = item.pop("canonical_status") in PUBLISHED_STATUSES
+        current = bool(approved and head and not head.get("withdrawn")
+                       and str(head["published_id"]) == str(item["effective_week_id"])
+                       and str(head["version_id"]) == str(item["version_id"]))
+        item["is_current_publication"] = current
+        item["is_current_legacy_week"] = bool(approved and not head and item["week_start"] not in examined)
+        item["publication_head_revision"] = int(head["revision"]) if current and head else 0
+        examined.add(item["week_start"])
+    return effective, publications, heads, withdrawals
 
 
 def schedule_admin_observability(database: Database, week_start: str | None = None, *, include_student_projection: bool = True, effective_week_id: str | None = None) -> dict[str, Any]:
     """Return a read-only, human-oriented view of persisted canonical schedule state."""
-    effective_weeks, week_publications = _admin_week_history(database)
+    effective_weeks, week_publications, week_heads, withdrawals = _admin_week_history(database)
+    week_index = {"effective_weeks": effective_weeks, "week_publications": week_publications,
+                  "week_heads": week_heads, "week_withdrawals": withdrawals}
     version = canonical_version(database)
     if not version:
-        return {"status": "canonical_not_imported", "weeks": [], "effective_weeks": effective_weeks,
-                "week_publications": week_publications, "blocks": []}
+        return {"status": "canonical_not_imported", "weeks": [], **week_index, "blocks": []}
     version_id = str(version["version_id"])
     available_weeks = _single_fetchall(
         database,
@@ -1216,7 +1293,13 @@ def schedule_admin_observability(database: Database, week_start: str | None = No
     )
     requested_week = week_start or _week_start(date.today().isoformat())
     available_values = [str(row["week_start"]) for row in available_weeks]
-    selected_week = requested_week if requested_week in available_values else (available_values[0] if available_values else requested_week)
+    requested_withdrawn = week_heads.get(f"week:{requested_week}", {}).get("withdrawn")
+    selected_week = requested_week if requested_withdrawn or requested_week in available_values else (available_values[0] if available_values else requested_week)
+    if week_heads.get(f"week:{selected_week}", {}).get("withdrawn") and not effective_week_id:
+        return {"status": "publication_withdrawn", "selected_week": selected_week, **week_index,
+                "canonical": {"version_id": version_id, "status": version.get("status")},
+                "weeks": [{"week_start": value, "current": value == selected_week, "historical": value != selected_week}
+                          for value in available_values], "effective_week": None, "blocks": []}
     effective = _effective_week(database, version_id, selected_week) or _effective_week(database, None, selected_week)
     if effective_week_id:
         effective = _single_fetchone(database, """SELECT ew.*,cv.status AS canonical_status,
@@ -1409,7 +1492,7 @@ def schedule_admin_observability(database: Database, week_start: str | None = No
     return {
         "status": version.get("status") if effective.get("effective_week_id") else "canonical_not_materialized", "selected_week": selected_week,
         "weeks": [{"week_start": value, "current": value == selected_week, "historical": value != selected_week} for value in available_values],
-        "effective_weeks": effective_weeks, "week_publications": week_publications,
+        **week_index,
         "canonical": {"version_id": version_id, "status": version.get("status"), "authoritative": bool((version.get("metadata") or {}).get("authoritative", False)), "source_snapshot_id": version.get("source_snapshot_id"), "source_fingerprint": version.get("source_fingerprint"), "blocks": len(canonical_blocks), "assignments": sum(len(item.get("assignments") or []) for item in canonical_blocks.values())},
         "effective_week": {"effective_week_id": effective.get("effective_week_id"), "version_id": effective.get("version_id"), "week_start": selected_week, "source_snapshot": snapshot, "overlay_patch_count": sum(value for key, value in diff_counts.items() if key != "UNCHANGED"), "effective_blocks": len(rendered_blocks), "diff_counts": dict(diff_counts)},
         "student_projection": {"active_students": len(active_students), "states": dict(projection_states), "conflicts": sum(1 for item in projection_issues if item.get("code") in {"INCOMPATIBLE_MEMBERSHIP_OVERLAP", "MULTIPLE_ACTIVITY_CLAIMS"}), "unresolved": len(projection_issues), "unresolved_by_reason": dict(Counter(str(item.get("reason") or "") for item in projection_issues)), "issues": projection_issues, "samples": dict(projection_samples), "skipped": not include_student_projection},
@@ -2379,7 +2462,9 @@ def project_teacher_range(database: Database, identity_id: Any, start_day: str, 
 def effective_blocks(database: Database, week_start: str) -> dict[str, Any]:
     effective = _effective_week(database, None, week_start)
     if not effective:
-        return {"status": "canonical_not_materialized", "week_start": week_start, "items": []}
+        head = publication_head(database, f"week:{week_start}")
+        return {"status": "publication_withdrawn" if (head or {}).get("withdrawn") else "canonical_not_materialized",
+                "week_start": week_start, "items": []}
     return {"status": effective["canonical_status"], "week_start": week_start, "effective_week": effective,
             "items": _block_rows(database, effective["effective_week_id"])}
 

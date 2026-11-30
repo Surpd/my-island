@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from backend.services.constructor_publication import (
     PublicationBlocked, PublicationConflict, preview_publication,
     publish_publication, list_publications, restore_publication, preview_restore, publication_receipt,
+    withdraw_week_publication,
 )
 from backend.services.schedule_experiments import ExperimentNotFound, ExperimentConflict
 
@@ -38,6 +39,15 @@ class RestoreBody(RestorePreviewBody):
     confirmed: bool = False
     operation_id: str | None = Field(default=None, min_length=1, max_length=128)
     recovery_owner: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class WithdrawBody(BaseModel):
+    week_start: str
+    expected_head_revision: int = Field(ge=0)
+    expected_effective_week_id: str = Field(min_length=1, max_length=256)
+    reason: str = Field(min_length=1, max_length=1000)
+    operation_id: str = Field(min_length=1, max_length=128)
+    confirmed: bool = False
 
 
 class ResolutionBody(BaseModel):
@@ -213,6 +223,12 @@ def create_constructor_publication_router(
     def restore_preview(body: RestorePreviewBody, x_school_admin_session: str | None = Header(default=None)):
         database, _ = admin(x_school_admin_session)
         return call(preview_restore, database, **body.model_dump())
+
+    @router.post("/publication/withdraw")
+    def withdraw(body: WithdrawBody, response: Response, x_school_admin_session: str | None = Header(default=None)):
+        database, actor = admin(x_school_admin_session)
+        response.headers["Cache-Control"] = "private, no-store"
+        return call(withdraw_week_publication, database, actor_user_id=actor, **body.model_dump())
 
     @router.post("/publication/{publication_id}/sheet-retry")
     def retry_week_sheet(publication_id: str, x_school_admin_session: str | None = Header(default=None)):

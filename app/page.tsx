@@ -15,7 +15,7 @@ import { CampusRoleSwitch, CampusPeriod, dateISO, periodFor, useTelegramBack, ty
 import { campusNavigationForContext, campusNavigationFromHistory, campusNavigationReducer, initialCampusNavigation, type CampusBuilding, type CampusNavigationAction, type CampusNavigationState } from '../components/campus-navigation';
 import { HarborShell, type HarborLesson } from '../components/harbor-shell';
 import { harborWorldForClass, type HarborBuilding, type HarborLocation } from '../components/harbor-map';
-import { StudentRoleJournals, TeacherRoleJournals } from '../components/role-journals';
+import { StudentRoleJournals, TeacherRoleJournals, type JournalView } from '../components/role-journals';
 import { useTelegramLayout } from './telegram-layout';
 
 const ModernAdmin = dynamic(() => import('./admin/page'), { ssr: false });
@@ -221,25 +221,29 @@ async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
   }
   if (activeTelegramInitData && !activeRolePreviewId && !browserToken)
     headers.set('X-Telegram-Init-Data', activeTelegramInitData);
-  let response: Response;
+  const deadline = new AbortController();
+  const abort = () => deadline.abort();
+  const timer = window.setTimeout(abort, 12000);
+  options.signal?.addEventListener('abort', abort, { once: true });
+  if (options.signal?.aborted) abort();
   try {
-    response = await fetch(`${API_BASE}${path}`, { ...options, headers, credentials: 'include' });
-  } catch (error) {
-    if (options.signal?.aborted) throw error;
-    throw new ApiError('network_error', 'Сервис временно недоступен');
-  }
-  const body = (await response.json().catch(() => null)) as {
-    detail?: unknown;
-  } | null;
-  if (!response.ok)
-    throw new ApiError(
+    const response = await fetch(API_BASE + path, { ...options, headers, credentials: 'include', signal: deadline.signal });
+    const body = await response.json().catch(() => null) as { detail?: unknown } | null;
+    if (deadline.signal.aborted) throw new DOMException('Запрос прерван', 'AbortError');
+    if (!response.ok) throw new ApiError(
       response.status === 401 ? 'telegram_rejected' : 'api_error',
-      typeof body?.detail === 'string'
-        ? body.detail
-        : `Запрос не выполнен (${response.status})`,
+      typeof body?.detail === 'string' ? body.detail : 'Запрос не выполнен (' + response.status + ')',
       response.status,
     );
-  return body as T;
+    if (body === null) throw new ApiError('api_error', 'Получен пустой ответ сервера');
+    return body as T;
+  } catch (error) {
+    if (options.signal?.aborted || error instanceof ApiError) throw error;
+    throw new ApiError('network_error', 'Сервис временно недоступен');
+  } finally {
+    window.clearTimeout(timer);
+    options.signal?.removeEventListener('abort', abort);
+  }
 }
 
 const formatDate = (value: string, long = false) =>
@@ -324,7 +328,7 @@ function studentLessonGroup(item: StudentScheduleItem) {
 function ScheduleItemRow({ item, onOpen }: { item: StudentScheduleItem; onOpen: (key: string) => void }) {
   if (item.state === 'no_lesson') return null;
   const notice = item.state === 'conflict' ? item.conflict?.label || 'Расписание уточняется' : undefined;
-  return <CampusLessonRow activity={item} title={studentLessonTitle(item)} start={item.slot.start} end={item.slot.end} group={studentLessonGroup(item)} notice={notice}
+  return <CampusLessonRow activity={item} title={studentLessonTitle(item)} start={item.slot.start} end={item.slot.end} group={studentLessonGroup(item)} notice={notice} recordKey={scheduleDetailKey(item)}
     open={hasCampusLessonDetails(item, item.special_event?.metadata) ? () => onOpen(scheduleDetailKey(item)) : undefined} />;
 }
 
@@ -519,6 +523,7 @@ function daysOfWeek(day: string) {
 
 function scheduleMessage(state: string) {
   if (['not_published', 'canonical_not_materialized', 'draft', 'superseded'].includes(state)) return { code: 'unpublished', title: 'Неделя не опубликована', detail: 'Для этой недели школа ещё не опубликовала расписание.' };
+  if (state === 'publication_withdrawn') return { code: 'unpublished', title: 'Публикация отозвана', detail: 'Расписание за эту неделю появится после новой публикации.' };
   if (state === 'broken_publication') return { code: 'unavailable', title: 'Расписание недоступно', detail: 'Опубликованная версия не загрузилась. Повторите попытку позднее.' };
   if (/unavailable|not_available|missing|not_configured|error|blocked|disabled|not_found/.test(state)) return { code: 'unavailable', title: 'Расписание недоступно', detail: 'Повторите загрузку, когда источник снова будет доступен.' };
   return { code: 'empty', title: 'Занятий нет', detail: 'На этот день нет занятий в опубликованном расписании.' };
@@ -722,7 +727,7 @@ function TeacherSchedule({ schedule, dayModes, selectedDay, onDayChange, detailK
       <span>{item.mode === 'sdep' ? 'Самостоятельная работа по расписанию' : 'Занятия проходят дистанционно'}{item.class_name ? ' · ' + item.class_name : ''}</span>
     </div>)}
     {selected.length ? <div className="lesson-stack">{selected.map(entry => <CampusLessonRow activity={entry} title={entry.subject} start={entry.start_time}
-      end={entry.end_time} group={entry.audience} key={teacherLessonKey(entry)}
+      end={entry.end_time} group={entry.audience} key={teacherLessonKey(entry)} recordKey={teacherLessonKey(entry)}
       open={hasCampusLessonDetails(entry, groups.some(group => entry.audience_group_ids?.includes(String(group.id))))
         ? () => onOpenLesson(teacherLessonKey(entry)) : undefined} />)}</div>
       : !modes.length ? <EmptyState icon={CalendarDays} title={empty.title} detail={empty.detail} /> : null}
@@ -741,7 +746,7 @@ function HomeworkRoom({ items, submissions, detailKey, open, filter, setFilter }
   const visible = items.filter(item => (item.title + ' ' + (item.course_title || '')).toLocaleLowerCase('ru').includes(filter.toLocaleLowerCase('ru')));
   return <>
     {items.length ? <input className="harbor-filter" aria-label="Поиск задания" placeholder="Поиск задания" type="search" value={filter} onChange={event => setFilter(event.target.value)} /> : null}
-    {visible.length ? <div className="harbor-entry-list">{visible.map(item => <button type="button" key={homeworkKey(item)} onClick={() => open(homeworkKey(item))}><span><strong>{item.title}</strong><small>{[item.course_title, formatDue(item.due_at), courseworkStatus(item, submissions)].filter(Boolean).join(' · ')}</small></span><ChevronRight size={17} aria-hidden="true" /></button>)}</div> : <EmptyState icon={BookOpen} title={items.length ? 'Задания не найдены' : 'Нет опубликованных заданий'} detail={items.length ? 'Измените поисковый запрос.' : 'Задания появятся после публикации в Classroom.'} />}
+    {visible.length ? <div className="harbor-entry-list">{visible.map(item => <button type="button" key={homeworkKey(item)} data-harbor-record={homeworkKey(item)} onClick={() => open(homeworkKey(item))}><span><strong>{item.title}</strong><small>{[item.course_title, formatDue(item.due_at), courseworkStatus(item, submissions)].filter(Boolean).join(' · ')}</small></span><ChevronRight size={17} aria-hidden="true" /></button>)}</div> : <EmptyState icon={BookOpen} title={items.length ? 'Задания не найдены' : 'Нет опубликованных заданий'} detail={items.length ? 'Измените поисковый запрос.' : 'Задания появятся после публикации в Classroom.'} />}
   </>;
 }
 
@@ -749,7 +754,7 @@ function InformationRoom({ items, detailKey, open }: { items: Information[]; det
   const newsKey = (item: Information, index: number) => 'news:' + (item.id || index);
   const selected = items.find((item, index) => newsKey(item, index) === detailKey);
   if (selected) return <div className="harbor-entry-detail"><h3>{selected.title}</h3><p>{selected.body || selected.content}</p>{selected.author_name ? <small>{selected.author_name}</small> : null}</div>;
-  return items.length ? <div className="harbor-entry-list">{items.map((item, index) => <button type="button" key={newsKey(item, index)} onClick={() => open(newsKey(item, index))}><span><strong>{item.title}</strong><small>{[item.pinned ? 'Закреплено' : '', item.author_name].filter(Boolean).join(' · ')}</small></span><ChevronRight size={17} aria-hidden="true" /></button>)}</div> :
+  return items.length ? <div className="harbor-entry-list">{items.map((item, index) => <button type="button" key={newsKey(item, index)} data-harbor-record={newsKey(item, index)} onClick={() => open(newsKey(item, index))}><span><strong>{item.title}</strong><small>{[item.pinned ? 'Закреплено' : '', item.author_name].filter(Boolean).join(' · ')}</small></span><ChevronRight size={17} aria-hidden="true" /></button>)}</div> :
     <EmptyState icon={Megaphone} title="Новых сообщений нет" detail="Здесь появятся объявления для вашей аудитории." />;
 }
 
@@ -762,7 +767,7 @@ function CourseRoom({ items, detailKey, open }: { items: Array<Record<string, un
     <p>{[displayValue(selected.group_name), displayValue(selected.section)].filter(Boolean).join(' · ')}</p>
     {selected.description ? <p>{displayValue(selected.description)}</p> : null}
   </div>;
-  return courses.length ? <div className="harbor-entry-list">{courses.map(([id, item]) => <button type="button" key={id} onClick={() => open('course:' + id)}><span><strong>{displayValue(item.title, 'Курс Classroom')}</strong><small>{[displayValue(item.group_name), displayValue(item.section)].filter(Boolean).join(' · ')}</small></span><ChevronRight size={17} aria-hidden="true" /></button>)}</div> :
+  return courses.length ? <div className="harbor-entry-list">{courses.map(([id, item]) => <button type="button" key={id} data-harbor-record={'course:' + id} onClick={() => open('course:' + id)}><span><strong>{displayValue(item.title, 'Курс Classroom')}</strong><small>{[displayValue(item.group_name), displayValue(item.section)].filter(Boolean).join(' · ')}</small></span><ChevronRight size={17} aria-hidden="true" /></button>)}</div> :
     <EmptyState icon={BookOpen} title="Нет назначенных курсов" detail="Курсы Classroom появятся после привязки к вашим группам." />;
 }
 
@@ -790,7 +795,7 @@ function GroupRoom({ groups, courses, detailKey, teachingRevision, open, onAcces
   const student = detail?.students.find((item, index) => studentKey(item, index) === detailKey);
   const work = detail?.assessments.find((item, index) => workKey(item, index) === detailKey);
   if (!selected) return <>{groups.length ? <input className="harbor-filter" type="search" aria-label="Поиск группы" placeholder="Поиск группы" value={search} onChange={event => setSearch(event.target.value)} /> : null}
-    {visibleGroups.length ? <div className="harbor-entry-list">{visibleGroups.map(group => <button type="button" key={group.id} onClick={() => open('group:' + group.id)}><Users size={20} /><span><strong>{groupName(group)}</strong><small>{[group.subject || humanGroupType(group.group_type), group.student_count != null ? group.student_count + ' учеников' : ''].filter(Boolean).join(' · ')}</small></span><ChevronRight size={17} /></button>)}</div> : <EmptyState icon={Users} title={groups.length ? 'Группы не найдены' : 'Нет назначенных групп'} detail={groups.length ? 'Измените поисковый запрос.' : 'Группы появятся после назначения школой.'} />}
+    {visibleGroups.length ? <div className="harbor-entry-list">{visibleGroups.map(group => <button type="button" key={group.id} data-harbor-record={'group:' + group.id} onClick={() => open('group:' + group.id)}><Users size={20} /><span><strong>{groupName(group)}</strong><small>{[group.subject || humanGroupType(group.group_type), group.student_count != null ? group.student_count + ' учеников' : ''].filter(Boolean).join(' · ')}</small></span><ChevronRight size={17} /></button>)}</div> : <EmptyState icon={Users} title={groups.length ? 'Группы не найдены' : 'Нет назначенных групп'} detail={groups.length ? 'Измените поисковый запрос.' : 'Группы появятся после назначения школой.'} />}
   </>;
   if (student) {
     const history = detail?.grade_histories.find(row => Boolean(displayValue(student.identity_id) && displayValue(row.identity_id) === displayValue(student.identity_id)) || Boolean(displayValue(student.id) && displayValue(row.journal_student_id) === displayValue(student.id)));
@@ -810,9 +815,9 @@ function GroupRoom({ groups, courses, detailKey, teachingRevision, open, onAcces
     <div className="subtabs">{groupTabs.map(item => <button type="button" key={item} className={item === tab ? 'is-active' : ''} aria-pressed={item === tab} onClick={() => onTabChange(selectedId, item)}>{tabNames[item]}</button>)}</div>
     <SourceNotice source={groupData} retry={retry} />
     {detail ? tab === 'students' ? <div className="harbor-entry-list">
-      {detail.students.length ? detail.students.map((item, index) => <button type="button" key={studentKey(item, index)} onClick={() => open(studentKey(item, index))}><span><strong>{displayValue(item.display_name)}</strong><small>{displayValue(item.class_name)}</small></span><ChevronRight size={17} /></button>) : <p>Подтверждённого состава нет.</p>}
+      {detail.students.length ? detail.students.map((item, index) => <button type="button" key={studentKey(item, index)} data-harbor-record={studentKey(item, index)} onClick={() => open(studentKey(item, index))}><span><strong>{displayValue(item.display_name)}</strong><small>{displayValue(item.class_name)}</small></span><ChevronRight size={17} /></button>) : <p>Подтверждённого состава нет.</p>}
     </div> : tab === 'journal' ? <div className="harbor-entry-list">
-      {detail.assessments.length ? detail.assessments.map((item, index) => <button type="button" key={workKey(item, index)} onClick={() => open(workKey(item, index))}><span><strong>{displayValue(item.title)}</strong><small>{displayValue(item.date)}</small></span><ChevronRight size={17} /></button>) : <p>Подключённых работ нет.</p>}
+      {detail.assessments.length ? detail.assessments.map((item, index) => <button type="button" key={workKey(item, index)} data-harbor-record={workKey(item, index)} onClick={() => open(workKey(item, index))}><span><strong>{displayValue(item.title)}</strong><small>{displayValue(item.date)}</small></span><ChevronRight size={17} /></button>) : <p>Подключённых работ нет.</p>}
     </div> : tab === 'analytics' ? <dl className="harbor-group-metrics">
       <div><dt>Результатов</dt><dd>{displayValue(detail.analytics.result_count, '—')}</dd></div>
       <div><dt>Числовых результатов</dt><dd>{displayValue(detail.analytics.numeric_count, '—')}</dd></div>
@@ -821,6 +826,29 @@ function GroupRoom({ groups, courses, detailKey, teachingRevision, open, onAcces
       {courses.filter(course => String(course.group_id) === selectedId).map((item, index) => <p key={index}>{displayValue(item.title, 'Курс Classroom')}</p>)}
     </> : null}
   </div>;
+}
+
+type TeacherWorkspace = {
+  tab: 'groups' | 'journals';
+  view: JournalView;
+  sourceKeys: Partial<Record<JournalView, string>>;
+};
+
+function readTeacherWorkspace(key: string): TeacherWorkspace {
+  const fallback: TeacherWorkspace = { tab: 'groups', view: 'current', sourceKeys: {} };
+  try {
+    const saved = JSON.parse(window.sessionStorage.getItem(key) || 'null') as Partial<TeacherWorkspace> | null;
+    if (!saved) return fallback;
+    const sourceKeys: Partial<Record<JournalView, string>> = {};
+    for (const view of ['current', 'archived', 'all'] as const) {
+      const value = saved.sourceKeys?.[view];
+      if (typeof value === 'string' && value.length <= 256) sourceKeys[view] = value;
+    }
+    return { tab: saved.tab === 'journals' ? 'journals' : 'groups',
+      view: saved.view === 'archived' || saved.view === 'all' ? saved.view : 'current', sourceKeys };
+  } catch {
+    return fallback;
+  }
 }
 
 function CampusRoleApp({
@@ -836,7 +864,15 @@ function CampusRoleApp({
   const [groupFilter, setGroupFilter] = useState('');
   const [groupTabsState, setGroupTabs] = useState<Record<string, GroupTab>>({});
   const [journalPeriod, setJournalPeriod] = useState('current');
-  const [teacherWorkTab, setTeacherWorkTab] = useState<'groups' | 'journals'>('groups');
+  const teacherWorkspaceKey = 'my-island:teacher-journals:' + identityKey;
+  const [teacherWorkspace, setTeacherWorkspace] = useState(() => readTeacherWorkspace(teacherWorkspaceKey));
+  const teacherWorkTab = teacherWorkspace.tab;
+  function saveTeacherWorkspace(next: TeacherWorkspace) {
+    setTeacherWorkspace(next);
+    try { window.sessionStorage.setItem(teacherWorkspaceKey, JSON.stringify(next)); } catch { /* Keep this selection in memory. */ }
+  }
+  const setTeacherWorkTab = (tab: TeacherWorkspace['tab']) => saveTeacherWorkspace({ ...teacherWorkspace, tab });
+  const teacherJournalKey = teacherWorkspace.sourceKeys[teacherWorkspace.view] || '';
   const [dismissedWarnings, setDismissedWarnings] = useState<string[]>([]);
   const profile = useCampusRequest<Profile>('/api/' + role + '/profile', revision, onAccessError);
   const schedule = useCampusRequest<SchoolSchedule>('/api/' + role + '/schedule?start_day=' + period.start + '&end_day=' + period.end, revision, onAccessError);
@@ -857,10 +893,12 @@ function CampusRoleApp({
     if (previewLoaded) window.parent.postMessage({ type: 'my-island:preview-loaded' }, window.location.origin);
     else if (profile.status === 'failed') window.parent.postMessage({ type: 'my-island:preview-error', message: 'Не удалось загрузить профиль.' }, window.location.origin);
   }, [embedded, previewLoaded, profile.status]);
-  const scheduleDays = (value?: SchoolSchedule): StudentScheduleDay[] => teacher ? [] : Array.isArray(value?.days) ? value.days : campusStudentDays(value?.items || [], value?.day_modes);
+  const hasPublishedSchedule = scheduleMessage(schedule.value?.state || '').code === 'empty';
+  const scheduleDays = (value?: SchoolSchedule): StudentScheduleDay[] => teacher || scheduleMessage(value?.state || '').code !== 'empty'
+    ? [] : Array.isArray(value?.days) ? value.days : campusStudentDays(value?.items || [], value?.day_modes);
   const studentDays = scheduleDays(schedule.value);
-  const teacherLessons = teacher ? campusLessons(schedule.value?.items) : [];
-  const modes = schedule.value?.day_modes || [];
+  const teacherLessons = teacher && hasPublishedSchedule ? campusLessons(schedule.value?.items) : [];
+  const modes = hasPublishedSchedule ? schedule.value?.day_modes || [] : [];
   const matchingMode = modes.find(item => item.date === day && item.mode === 'sdep') || modes.find(item => item.date === day);
   const studentMode = studentDays.find(item => item.date === day);
   const currentGuide = handbookLessons(studentDays, teacherLessons, day, clock, matchingMode || (studentMode?.special?.kind === 'sdep' ? { date: day, mode: 'sdep' } : undefined), schedule);
@@ -874,7 +912,7 @@ function CampusRoleApp({
   const futureGuide = upcoming.value ? handbookLessons(scheduleDays(upcoming.value), teacher ? campusLessons(upcoming.value.items) : [], day, clock, undefined, upcoming) : null;
   const guide = futureGuide?.lead.date && matchingMode?.mode !== 'sdep' ? futureGuide : currentGuide;
 
-  if (!profile.value) return profile.status === 'failed' ? <PendingState state="api_error" onRetry={onReload} /> : <main className="status-screen"><LoadingState label="Загружаем профиль…" /></main>;
+  if (!profile.value) return profile.status === 'failed' ? <PendingState state="network_error" onRetry={onReload} /> : <main className="status-screen"><LoadingState label="Загружаем профиль…" /></main>;
   if (!profile.value.user) return <PendingState state="unmapped_profile" onRetry={onReload} />;
 
   const homeGroups = teacherHome.value?.groups || [];
@@ -897,6 +935,14 @@ function CampusRoleApp({
   const openDetail = (key: string) => apply({ type: 'open-detail', detailKey: key, detailContext: navigation.building === 'schedule' ? day : null });
   const toggle = () => navigation.level === 'peek' ? apply({ type: 'expand' }) : back();
   const section = navigation.building;
+  const teacherJournalOpen = teacher && (section === 'grades' || section === 'groups' && teacherWorkTab === 'journals');
+  const scrollRoomKey = [section, detailKey, section === 'schedule' || section === 'today' ? day : null,
+    section === 'grades' && !teacher ? journalPeriod : null, section === 'groups' ? teacherWorkTab : null,
+  ].filter(Boolean).join(':');
+  const teacherScrollKey = JSON.stringify([teacherWorkspace.view, teacherJournalKey]);
+  const teacherJournals = <TeacherRoleJournals api={roleApi} revision={revision} view={teacherWorkspace.view} selectedKey={teacherJournalKey}
+    onViewChange={view => saveTeacherWorkspace({ ...teacherWorkspace, view })}
+    onSourceChange={key => saveTeacherWorkspace({ ...teacherWorkspace, sourceKeys: { ...teacherWorkspace.sourceKeys, [teacherWorkspace.view]: key } })} />;
   const settings = detailKey === 'settings';
   const profileSource = <SourceNotice source={profile} retry={onReload} />;
   const profileRoom = <>{profileSource}<ProfilePanel profile={profile.value} roleLabel={teacher ? 'Преподаватель' : 'Ученик'} />
@@ -924,12 +970,12 @@ function CampusRoleApp({
   if (section === 'homework' && !teacher) room = <><SourceNotice source={homework} retry={onReload} />{homework.value ? <HomeworkRoom items={homeworkItems} submissions={homework.value.submissions || []} detailKey={detailKey} open={openDetail} filter={homeworkFilter} setFilter={setHomeworkFilter} /> : null}</>;
   if (section === 'information') room = <><SourceNotice source={teacher ? teacherHome : studentToday} retry={onReload} />{teacherHome.value || studentToday.value ? <InformationRoom items={information} detailKey={detailKey} open={openDetail} /> : null}</>;
   if (section === 'groups' || section === 'homeroom') room = <>
-    {section === 'groups' && !detailKey ? <div className="subtabs">{(['groups', 'journals'] as const).map(tab => <button key={tab} type="button" aria-pressed={teacherWorkTab === tab} className={teacherWorkTab === tab ? 'is-active' : ''} onClick={() => setTeacherWorkTab(tab)}>{tab === 'groups' ? 'Мои группы' : 'Журналы'}</button>)}</div> : null}
-    {section === 'groups' && teacherWorkTab === 'journals' ? <TeacherRoleJournals api={roleApi} revision={revision} /> : <>
+    {section === 'groups' && !detailKey ? <div className="subtabs harbor-teacher-work-tabs" data-harbor-scroll-header>{(['groups', 'journals'] as const).map(tab => <button key={tab} type="button" aria-pressed={teacherWorkTab === tab} className={teacherWorkTab === tab ? 'is-active' : ''} onClick={() => setTeacherWorkTab(tab)}>{tab === 'groups' ? 'Мои группы' : 'Журналы'}</button>)}</div> : null}
+    {section === 'groups' && teacherWorkTab === 'journals' ? teacherJournals : <>
     <SourceNotice source={teacherHome} retry={onReload} />{teacherHome.value ? <GroupRoom groups={section === 'homeroom' ? confirmedHomeroom : assignments} courses={courses.value?.items || []} detailKey={detailKey} teachingRevision={revision} tabs={groupTabsState} onTabChange={(group, tab) => setGroupTabs(previous => ({ ...previous, [group]: tab }))} search={groupFilter} setSearch={setGroupFilter} open={openDetail} onAccessError={onAccessError} retry={onReload} /> : null}</>}
   </>;
   if (section === 'courses' && teacher) room = <><SourceNotice source={courses} retry={onReload} />{courses.value ? <CourseRoom items={courses.value.items || []} detailKey={detailKey} open={openDetail} /> : null}</>;
-  if (section === 'grades') room = teacher ? <TeacherRoleJournals api={roleApi} revision={revision} /> : <StudentRoleJournals api={roleApi} revision={revision} selectedPeriod={journalPeriod} onPeriodChange={setJournalPeriod} selectedKey={detailKey} onOpenDetail={openDetail} onBackFromDetail={back} />;
+  if (section === 'grades') room = teacher ? teacherJournals : <StudentRoleJournals api={roleApi} revision={revision} selectedPeriod={journalPeriod} onPeriodChange={setJournalPeriod} selectedKey={detailKey} onOpenDetail={openDetail} onBackFromDetail={back} />;
   const title = settings ? 'Настройки' : section === 'directory' ? 'Места острова' : section === 'today' ? 'Сегодня' : selected?.title || (section === 'grades' && teacher ? 'Журналы' : '');
   const openLesson = (lesson: HarborLesson) => {
     if (lesson.date && day !== lesson.date) onDayChange(lesson.date);
@@ -944,7 +990,8 @@ function CampusRoleApp({
   return <div className={embedded ? 'preview-runtime' : undefined}>
     {embedded ? <div className="preview-runtime-banner">Предпросмотр · {profile.value.user.display_name} · только чтение <button type="button" onClick={onLogout}>В админку</button></div> : null}
     <HarborShell world={world} identityKey={accountKey} locations={locations} active={selected?.id || null} title={title} level={navigation.level} expanded={navigation.level === 'expanded' || (navigation.level === 'detail' && !navigation.inlineDetail)} settings={settings} directory={section === 'directory'}
-      roomKey={[section, detailKey].filter(Boolean).join(':')} activeDay={formatDate(day, true)} lead={guide.lead} following={guide.following} nextLesson={openLesson}
+      roomKey={teacherJournalOpen ? 'teacher-journal:' + teacherScrollKey : scrollRoomKey}
+      persistentScrollKey={teacherJournalOpen ? teacherWorkspaceKey + ':scroll:' + teacherScrollKey : undefined} activeDay={formatDate(day, true)} lead={guide.lead} following={guide.following} nextLesson={openLesson}
       roleControl={roleControl} onDirectory={() => open('directory')} onBack={back} onClose={close} onToggle={toggle}
       bookNotice={<SourceNotice source={schedule} retry={onReload} />}>
       {room}{room && section !== 'profile' && !detailKey ? <button type="button" className="panel-refresh" onClick={onReload}><RefreshCw size={16} /> Обновить данные</button> : null}

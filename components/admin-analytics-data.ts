@@ -48,7 +48,7 @@ type DaySummary = {
   conflict_minutes?: number | null;
   conflicts?: Array<{start_time: string; end_time: string}>;
 };
-type WorkloadDailyCount = {lessons: number; activities: number; responsibilities?: number};
+type WorkloadDailyCount = {lessons: number; activities: number; responsibilities?: number; cancelled?: number};
 export type Workload = {
   unresolved_items?: number;
   activity_counts?: Record<string, number> | null;
@@ -107,6 +107,7 @@ export type TeacherWorkload = Workload & {
 export type ClassWorkload = Workload & {
   group_id: string; group_name: string; group_type: string; trajectory?: string;
   change_counts?: {added: number; cancelled: number; changed: number} | null;
+  cancellations?: ScheduledItem[];
 };
 export type TeacherReport = {
   teachers: TeacherWorkload[];
@@ -119,6 +120,8 @@ export type ClassReport = {
 };
 
 export type JournalSnapshot = 'current' | 'last_success' | 'unavailable';
+export type JournalPeriodScope = 'current' | 'archive' | 'all';
+export type JournalDebtState = 'confirmed_positive' | 'confirmed_zero' | 'unsupported' | 'unavailable';
 export type JournalSource = {
   id: string | number;
   grade: number;
@@ -130,6 +133,9 @@ export type JournalSource = {
   status?: string;
   last_synced_at: string | null;
   last_error_code: string | null;
+  effective_period?: 'current' | 'archive' | 'unassigned';
+  debt_state?: JournalDebtState;
+  confirmed_debt_rows?: number | null;
 };
 export type JournalCounts = {
   eligible_cells: number | null;
@@ -138,7 +144,7 @@ export type JournalCounts = {
   empty_cells: number | null;
   numeric_coverage: number | null;
 };
-export type JournalOverview = { items: Array<JournalSource & JournalCounts & {
+export type JournalOverview = { current_academic_year?: string | null; items: Array<JournalSource & JournalCounts & {
   group_markers: string[];
   total_rows: number | null;
   team_rows: number | null;
@@ -176,6 +182,7 @@ export type JournalDebts = {
   }>;
   total_count: number;
   coverage: Partial<Record<JournalSnapshot, number>>;
+  debt_coverage?: Partial<Record<JournalDebtState, number>>;
 };
 
 const schoolDate = new Intl.DateTimeFormat('en-CA', {

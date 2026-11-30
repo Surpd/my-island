@@ -1,6 +1,8 @@
 /* oxlint-disable */
 'use client';
 
+import { ArrowLeft } from 'lucide-react';
+import { adminReturnPath, adminViewKey, useAdminRouteScroll } from '@/components/admin-route-view';
 import { ArchitectureCheck } from '../../components/architecture-check';
 import { selectSchoolAdminSession } from '../../components/admin-session';
 import { useEffect, useRef, useState, type ReactNode, type SyntheticEvent } from 'react';
@@ -322,28 +324,43 @@ function Loading() {
   return <div className="admin-loading" role="status"><RefreshCw size={17} className="admin-spin" /> Загружаем раздел…</div>;
 }
 
-function useRoute() {
+function currentAdminViewKey() { return adminViewKey(routeFromLocation(), routeQuery().toString()); }
+
+function useRoute(account: string) {
   const [route, setRoute] = useState({ path: '/admin', search: '' });
+  const previousToday = useRef({ account, href: '/admin' });
+  const saveScroll = useAdminRouteScroll(route.path, route.search, account, currentAdminViewKey);
   useEffect(() => {
     const update = () => {
       const path = routeFromLocation();
       const search = routeQuery().toString();
+      if (previousToday.current.account !== account) previousToday.current = { account, href: '/admin' };
+      if (path === '/admin') {
+        const day = new URLSearchParams(search).get('day');
+        previousToday.current.href = day && /^\d{4}-\d{2}-\d{2}$/.test(day) ? '/admin?day=' + day : '/admin';
+      }
       setRoute(previous => previous.path === path && previous.search === search ? previous : { path, search });
     };
     update();
     window.addEventListener('popstate', update);
     window.addEventListener('hashchange', update);
+    window.addEventListener('my-island:admin-view-changed', update);
     return () => {
       window.removeEventListener('popstate', update);
       window.removeEventListener('hashchange', update);
+      window.removeEventListener('my-island:admin-view-changed', update);
     };
-  }, []);
+  }, [account]);
   const navigate = (href: string, state: Record<string, unknown> = {}) => {
     if ((window as Window & { __scheduleDraftDirty?: boolean }).__scheduleDraftDirty && !window.confirm('Черновик ещё не сохранён на сервере. Всё равно уйти со страницы?')) return;
-    const search = window.location.search;
-    window.history.pushState(state, '', `/admin${search}#${href}`);
-    window.dispatchEvent(new PopStateEvent('popstate'));
+    const current = routeFromLocation();
+    const today = previousToday.current.account === account ? previousToday.current.href : '/admin';
+    const target = href === '/admin' && current !== '/admin' ? today
+      : href === '/admin/analytics' && current === '/admin' ? href + '?' + new URLSearchParams({return_to: today}) : href;
+    saveScroll(currentAdminViewKey());
+    window.history.pushState(state, '', '/admin' + window.location.search + '#' + target);
     window.scrollTo({ top: 0, behavior: 'instant' });
+    window.dispatchEvent(new PopStateEvent('popstate'));
   };
   return { ...route, navigate };
 }
@@ -470,7 +487,9 @@ function System({ request = api, navigate, diagnostic = false }: { request?: Adm
   </div>;
 }
 
-function ResponsiveSchedule({ request = api, diagnostic = false }: { request?: AdminApi; diagnostic?: boolean } = {}) {
+function ResponsiveSchedule({ request = api, diagnostic = false, returnTo, navigate }: {
+  request?: AdminApi; diagnostic?: boolean; returnTo?: string | null; navigate?: (href: string) => void;
+} = {}) {
   const [mobile, setMobile] = useState<boolean | null>(null);
   const [editor, setEditor] = useState(() => {
     const query = routeQuery();
@@ -482,14 +501,21 @@ function ResponsiveSchedule({ request = api, diagnostic = false }: { request?: A
     media.addEventListener('change', update);
     return () => media.removeEventListener('change', update);
   }, []);
+  const origin = returnTo && navigate ? {
+    label: returnTo.startsWith('/admin/operations/') ? 'К записи расписания' : returnTo.startsWith('/admin/analytics') ? 'К отчёту' : 'Назад',
+    onClick: () => navigate(returnTo),
+  } : undefined;
   if (mobile === null) return <Loading />;
   return (
     <div className={mobile ? 'admin-stack responsive-schedule responsive-schedule--mobile' : 'responsive-schedule'}>
+      {origin && <button type="button" className="admin-back constructor-origin-back" onClick={origin.onClick}>
+        <ArrowLeft size={15} /> {origin.label}
+      </button>}
       <button hidden={!mobile || diagnostic} className="admin-button admin-button--quiet" onClick={() => setEditor((value) => !value)}>
         {editor ? 'Просмотр опубликованного расписания' : 'Открыть редактор и разбор проблем'}
       </button>
       <div hidden={mobile && !editor}>
-        <ScheduleConstructor api={request} diagnostic={diagnostic} />
+        <ScheduleConstructor api={request} diagnostic={diagnostic} origin={origin} />
       </div>
       {mobile && !editor ? <MobilePublishedSchedule api={request} /> : null}
     </div>
@@ -516,7 +542,8 @@ function AppContent({ path, search, navigate, session, diagnostic = false }: {
     initialWeekStart={query.get('week_start') || undefined} initialDay={query.get('day') || undefined}
     initialBlock={query.get('block') || undefined} initialEdition={query.get('edition') || undefined}
     returnTo={query.get('return_to') || undefined} navigate={navigate} />;
-  if (path === '/admin/schedule/constructor') return <ResponsiveSchedule request={request} diagnostic={diagnostic} />;
+  if (path === '/admin/schedule/constructor') return <ResponsiveSchedule key={search} request={request} diagnostic={diagnostic}
+    returnTo={adminReturnPath(query.get('return_to'))} navigate={navigate} />;
   if (path === '/admin/schedule') return <ResponsiveSchedule request={request} diagnostic={diagnostic} />;
   if (path === '/admin/journals') return <AdminJournals api={request} apiOrigin={API_BASE} readOnly={diagnostic}
     sourceId={diagnostic ? undefined : query.get('source_id') || undefined} group={query.get('group_marker') || undefined}
@@ -535,8 +562,9 @@ function AppContent({ path, search, navigate, session, diagnostic = false }: {
 export default function AdminPage({ embeddedSession, onRoleChange }: { embeddedSession?: Session; onRoleChange?: (role: CampusRole) => void } = {}) {
   useTelegramLayout();
   const [loginNotice,setLoginNotice] = useState('');
-  const { path, search, navigate } = useRoute();
   const [session, setSession] = useState<Session | null>(embeddedSession || null);
+  const routeAccount = session ? String(session.id) + ':' + (session.identity_id ?? '') : '';
+  const { path, search, navigate } = useRoute(routeAccount);
   const [checking, setChecking] = useState(true);
   const [diagnostic, setDiagnostic] = useState(false);
   const [diagnosticEntry, setDiagnosticEntry] = useState(false);
@@ -575,7 +603,7 @@ export default function AdminPage({ embeddedSession, onRoleChange }: { embeddedS
     void check(); return () => { active = false; };
   }, [embeddedSession]);
   const appReturn = new URLSearchParams(search).get('return_to');
-  const onAdminReturn = appReturn && /^\/admin(?:\/(?:analytics|journals))?(?:\?|$)/.test(appReturn) ? appReturn : '/admin';
+  const onAdminReturn = adminReturnPath(appReturn) || '/admin';
   useTelegramBack(path !== '/admin' || new URLSearchParams(search).get('workspace') === 'edit', () => navigate(onAdminReturn));
   const switchRole = (role: CampusRole) => {
     if (!session?.roles?.includes(role)) return;

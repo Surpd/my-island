@@ -26,6 +26,7 @@ from backend.services.constructor_publication import (
     preview_restore,
     publish_publication,
     restore_publication,
+    withdraw_week_publication,
     _TransactionDatabase, _compile, _persist,
 )
 from backend.services.constructor_resolution import apply_resolution, resolution_preview
@@ -129,6 +130,32 @@ class PartialPublicationPostgresTests(unittest.TestCase):
         with self.assertRaises(PublicationConflict):
             self.confirm(draft, preview, operation_id="different-command")
 
+    def test_withdraw_two_connections_replay_once_and_republish(self):
+        week = "2026-10-19"
+        draft = self.draft([self.lesson("withdrawal")])
+        template = self.confirm(draft, self.preview(draft))
+        draft["revision"] = template["draft_revision"]
+        check = self.preview(draft, "week", week_start=week)
+        publication = self.confirm(draft, check, "week", week_start=week)
+        command = dict(week_start=week, expected_head_revision=1, expected_effective_week_id=publication["published_id"],
+                       reason="PostgreSQL fixture", confirmed=True, operation_id="shared-withdrawal", actor_user_id="synthetic-admin")
+        def confirm():
+            return withdraw_week_publication(self.database, **command)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first, second = list(pool.map(lambda _: confirm(), range(2)))
+        self.assertEqual(first, second)
+        self.assertEqual(first["head_revision"], 2)
+        with self.database.connection() as connection:
+            row = self.database.execute(connection, "SELECT COUNT(*) AS n FROM schedule_week_publication_withdrawals").fetchone()
+            self.assertEqual(row["n"], 1)
+        self.assertEqual(canonical.published_week_view(self.database, week)["items"], [])
+        self.assertEqual(canonical.resolve_published_week(self.database, week).status, "publication_withdrawn")
+        reviewed = self.preview(draft, "week", week_start=week)
+        result = self.confirm(draft, reviewed, "week", week_start=week)
+        self.assertNotEqual(publication["published_id"], result["published_id"])
+        self.assertEqual(canonical.resolve_published_week(self.database, week).metadata["revision"], 3)
+        self.assertFalse(canonical.publication_head(self.database, "week:" + week)["withdrawn"])
+
     def test_admin_week_history_parameterizes_percent_pattern(self):
         from backend.services.canonical_schedule import _admin_week_history
 
@@ -139,7 +166,8 @@ class PartialPublicationPostgresTests(unittest.TestCase):
             self.database.execute(connection, """INSERT INTO schedule_publication_heads
                 (scope_key,published_id,version_id,revision,updated_at) VALUES (?,?,?,?,?)""",
                 (f"template:{self.suffix}", "synthetic-template", "synthetic-version", 1, "2026-11-19T00:00:00Z"))
-        _, _ = _admin_week_history(self.database)
+        _, _, heads, _ = _admin_week_history(self.database)
+        self.assertIn(f"week:2026-11-16-{self.suffix}", heads)
         with self.database.connection() as connection:
             selected = self.database.execute(connection,
                 "SELECT scope_key FROM schedule_publication_heads WHERE scope_key LIKE ?", ("week:%",)).fetchall()
