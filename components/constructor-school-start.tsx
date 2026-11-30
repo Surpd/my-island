@@ -10,9 +10,13 @@ import { groupSelectionProblems, type SelectionProblem } from './template-select
 import './constructor-school-start.css';
 
 export type SchoolDraftSummary = { id: string; name: string; revision: number; lesson_count: number; updated_at?: string; week_start?: string | null; is_primary_template?: boolean; selection_stale?: boolean; selected_revision?: number; has_publications?: boolean; archived_at?: string; has_active_laboratories?: boolean; can_delete?: boolean; draft_kind: string; base_version_id?: string | null; source_template?: { id?: string; revision?: number } | null };
-export type EffectiveWeekSummary = { effective_week_id: string; version_id: string; week_start: string; status: string; created_at: string; revision_at?: string; is_current_publication?: boolean };
-export type WeekPublication = { id: string; draft_id: string; draft_revision: number; scope_key: string; published_id: string; created_at: string };
-export type SchoolWeekIndex = { effective_weeks?: EffectiveWeekSummary[]; week_publications?: WeekPublication[]; canonical?: { version_id: string; status: string }; load_error?: string };
+export type EffectiveWeekSummary = { effective_week_id: string; version_id: string; week_start: string; status: string; created_at: string; revision_at?: string; is_current_publication?: boolean; publication_head_revision?: number };
+export type WeekPublication = { id: string; draft_id: string; draft_revision: number; scope_key: string; published_id: string; created_at: string; sheet_delivery_state?: string | null };
+type WeekWithdrawal = { scope_key: string; revision: number; source_head_revision: number; effective_week_id: string; actor_user_id: string; withdrawn_at: string; reason: string };
+type WeekHead = { revision: number; withdrawn?: boolean; published_id: string };
+export type SchoolWeekIndex = { effective_weeks?: EffectiveWeekSummary[]; week_publications?: WeekPublication[]; week_heads?: Record<string, WeekHead>; week_withdrawals?: WeekWithdrawal[]; canonical?: { version_id: string; status: string }; load_error?: string };
+type WithdrawalReceipt = { week_start: string; head_revision: number; previous_published_id: string };
+const sheetStates: Record<string, string> = { delivered: 'Выгружена', pending: 'В очереди', working: 'Выгружается', retry: 'Ожидает повтора', blocked: 'Требует проверки', superseded: 'Выгрузка остановлена' };
 type WeekHistoryAssignment = { activity?: string; groups?: string[]; teachers?: string[]; room?: string | null };
 type WeekHistoryBlock = { block_key: string; weekday: number; start_time: string; end_time: string; change_kind?: string; grade_scope?: string | null; effective_assignments?: WeekHistoryAssignment[] };
 type Api = <T>(path: string, init?: RequestInit) => Promise<T>;
@@ -87,14 +91,73 @@ function TemplateComparison({ preview, onClose, onReview }: { preview: Selection
   </dialog>;
 }
 
-export function ConstructorSchoolStart({ api, drafts, index, hiddenIds, readOnly, initialSection = 'template', editDate, onOpen, onCopy, onRename, onManage, onRestore, onCreateEmpty, onCreated, onReview, onCompare }: {
+function WithdrawalDialog({target, api, onClose, onWithdrawn, onReload}: {
+  target: EffectiveWeekSummary; api: Api; onClose: () => void;
+  onWithdrawn: (result: WithdrawalReceipt) => void; onReload: () => Promise<void>;
+}) {
+  const [reason, setReason] = useState('');
+  const [operationId, setOperationId] = useState(() => crypto.randomUUID());
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [conflict, setConflict] = useState(false);
+  const revision = target.publication_head_revision || 0;
+
+  async function withdraw() {
+    const trimmed = reason.trim();
+    if (!trimmed || busy || conflict) return;
+    setBusy(true);
+    setError('');
+    try {
+      const result = await api<WithdrawalReceipt>('/api/admin/schedule/constructor/publication/withdraw', {
+        method: 'POST', body: JSON.stringify({week_start: target.week_start, expected_head_revision: revision,
+          expected_effective_week_id: target.effective_week_id, reason: trimmed, operation_id: operationId, confirmed: true}),
+      });
+      onWithdrawn(result);
+    } catch (cause) {
+      const changed = (cause as {status?: number})?.status === 409;
+      setConflict(changed);
+      setError(changed ? 'Действующая версия недели изменилась. Обновите список и проверьте её снова.'
+        : 'Отзыв не подтверждён. Можно повторить запрос с той же причиной.');
+    } finally { setBusy(false); }
+  }
+
+  return <dialog className="constructor-conflict-dialog constructor-week-history schedule-withdrawal"
+    ref={node => { if (node && !node.open) node.showModal(); }} aria-labelledby="schedule-withdrawal-title"
+    onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
+    <header><h2 id="schedule-withdrawal-title">Снять неделю с публикации</h2>
+      <button type="button" aria-label="Закрыть подтверждение отзыва" disabled={busy} onClick={onClose}><X size={20}/></button></header>
+    <form onSubmit={event => { event.preventDefault(); void withdraw(); }}>
+      <p><strong>{weekPeriod(target.week_start)}</strong> · {revision ? `редакция публикации ${revision}` : 'версия из канонического расписания'}</p>
+      <p className="schedule-withdrawal-edition">{target.effective_week_id}</p>
+      <p>Ученики и преподаватели перестанут видеть расписание этой недели. Приложение покажет, что публикация отозвана.</p>
+      <p>Черновики, исходные назначения, заметки и опубликованные снимки останутся в истории. Вы сможете опубликовать неделю снова.</p>
+      <p>Уже выгруженные таблицы Google Sheets сохранятся.</p>
+      <label htmlFor="schedule-withdrawal-reason">Причина отзыва</label>
+      <textarea id="schedule-withdrawal-reason" value={reason} required maxLength={1000} disabled={busy || conflict}
+        onChange={event => { setReason(event.target.value); setOperationId(crypto.randomUUID()); setError(''); }}/>
+      {error && <p className="schedule-start-notice" role="alert">{error}</p>}
+      <footer>
+        <button type="button" className="schedule-start-button" disabled={busy} onClick={onClose}>Отмена</button>
+        {conflict ? <button type="button" className="schedule-start-button is-primary" disabled={busy} onClick={() => {
+          setBusy(true);
+          void onReload().then(onClose).catch(() => setError('Не удалось обновить список недель. Повторите попытку.')).finally(() => setBusy(false));
+        }}>Обновить список недель</button>
+          : <button type="submit" className="schedule-start-button is-primary" disabled={busy || !reason.trim()}>{busy ? 'Снимаем с публикации…' : 'Подтвердить отзыв'}</button>}
+      </footer>
+    </form>
+  </dialog>;
+}
+
+export function ConstructorSchoolStart({ api, drafts, index, hiddenIds, readOnly, withdrawEnabled, onReloadWeeks, initialSection = 'template', editDate, targetLesson, onOpen, onCopy, onRename, onManage, onRestore, onCreateEmpty, onCreated, onReview, onCompare }: {
   api: Api; drafts: SchoolDraftSummary[]; index: SchoolWeekIndex; hiddenIds: string[]; readOnly: boolean;
+  withdrawEnabled?: boolean; onReloadWeeks: () => Promise<void>;
   initialSection?: 'template' | 'weeks';
   editDate?: string;
+  targetLesson?: string;
   onOpen: (id: string) => Promise<void>; onCopy: (draft: SchoolDraftSummary) => void;
   onRename: (item: SchoolDraftSummary) => void;
   onManage: (item: SchoolDraftSummary, action: 'archive' | 'restore' | 'delete') => Promise<void>; onRestore: (id: string) => void; onCreateEmpty: () => void;
-  onCreated: (id: string, weekday?: number) => Promise<void>; onReview: (id: string) => Promise<void>;
+  onCreated: (id: string, weekday?: number, weekStart?: string) => Promise<void>; onReview: (id: string) => Promise<void>;
   onCompare?: (id: string) => Promise<boolean>;
 }) {
   const [section, setSection] = useState<'template' | 'weeks'>(editDate ? 'weeks' : initialSection);
@@ -122,13 +185,22 @@ export function ConstructorSchoolStart({ api, drafts, index, hiddenIds, readOnly
     }, 0);
     return () => window.clearTimeout(timer);
   }, []);
-  const [history, setHistory] = useState<{ title: string; publications?: WeekPublication[]; weeks?: EffectiveWeekSummary[]; drafts?: SchoolDraftSummary[] } | null>(null);
+  const [history, setHistory] = useState<{ title: string; publications?: WeekPublication[]; weeks?: EffectiveWeekSummary[]; drafts?: SchoolDraftSummary[]; withdrawals?: WeekWithdrawal[] } | null>(null);
   const [view, setView] = useState<{ title: string; loading?: boolean; blocks?: WeekHistoryBlock[]; error?: string } | null>(null);
+  const [withdrawTarget, setWithdrawTarget] = useState<EffectiveWeekSummary | null>(null);
+  const [verifiedWithdrawals, setVerifiedWithdrawals] = useState<Record<string, WithdrawalReceipt>>({});
+  const withdrawTrigger = useRef<HTMLButtonElement | null>(null);
+  const weeksHeading = useRef<HTMLHeadingElement | null>(null);
   const primary = drafts.find(item => item.is_primary_template);
   const primaryRevision = primary?.selection_stale ? primary.selected_revision : primary?.revision;
   const publications = index.week_publications || [];
   const effective = index.effective_weeks || [];
-  const currentWeek = (start: string) => effective.find(item => item.week_start === start && item.is_current_publication);
+  const weekWithdrawn = (start: string) => {
+    const head = index.week_heads?.[`week:${start}`];
+    const verified = verifiedWithdrawals[start];
+    return Boolean(head?.withdrawn || (verified && (!head || head.revision <= verified.head_revision)));
+  };
+  const currentWeek = (start: string) => !weekWithdrawn(start) && effective.find(item => item.week_start === start && item.is_current_publication);
   const schoolToday = new Date(`${new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Moscow', dateStyle: 'short' }).format(new Date())}T12:00:00Z`);
   const schoolTomorrow = new Date(schoolToday);
   schoolTomorrow.setUTCDate(schoolTomorrow.getUTCDate() + 1);
@@ -150,6 +222,15 @@ export function ConstructorSchoolStart({ api, drafts, index, hiddenIds, readOnly
     .sort((left, right) => (right.updated_at || '').localeCompare(left.updated_at || '') || right.revision - left.revision);
   const weeks = [...new Set([...effective.map(item => item.week_start), ...publications.map(item => item.scope_key.replace(/^week:/, '')), ...weekDrafts.map(item => item.week_start!)])].sort().reverse();
   const existingDrafts = weekDrafts.filter(item => item.week_start === weekStart);
+  const targetWeek = targetLesson && requestedDate ? weekForDate(requestedDate).weekStart : undefined;
+  const targetDrafts = weekDrafts.filter(item => item.week_start === targetWeek);
+  const targetDraftId = targetDrafts.length === 1 ? targetDrafts[0].id : undefined;
+  const autoOpenedTarget = useRef<string | null>(null);
+  useEffect(() => {
+    if (!targetDraftId || autoOpenedTarget.current === targetDraftId) return;
+    autoOpenedTarget.current = targetDraftId;
+    void onOpen(targetDraftId);
+  }, [targetDraftId, onOpen]);
   const weekExists = existingDrafts.length > 0 || effective.some(item => item.week_start === weekStart) || publications.some(item => item.scope_key === `week:${weekStart}`);
   const showWeek = async (item: EffectiveWeekSummary) => {
     setView({ title: weekPeriod(item.week_start), loading: true });
@@ -158,7 +239,16 @@ export function ConstructorSchoolStart({ api, drafts, index, hiddenIds, readOnly
       setView({ title: weekPeriod(item.week_start), blocks: result.blocks.filter(block => block.change_kind !== 'template_only') });
     } catch (error) { setView({ title: weekPeriod(item.week_start), error: (error as Error).message }); }
   };
-  const showHistory = (week: string) => setHistory({ title: weekPeriod(week), weeks: effective.filter(item => item.week_start === week), publications: publications.filter(item => item.scope_key === `week:${week}`), drafts: drafts.filter(item => item.week_start === week) });
+  const showHistory = (week: string) => {
+    const scope = `week:${week}`;
+    setHistory({title: weekPeriod(week),
+      weeks: effective.filter(item => item.week_start === week).map(item => ({...item,
+        is_current_publication: !weekWithdrawn(week) && item.is_current_publication})),
+      publications: publications.filter(item => item.scope_key === scope),
+      drafts: drafts.filter(item => item.week_start === week),
+      withdrawals: index.week_withdrawals?.filter(item => item.scope_key === scope),
+    });
+  };
   const templateHistory = async () => {
     if (!primary) return;
     try {
@@ -251,7 +341,7 @@ export function ConstructorSchoolStart({ api, drafts, index, hiddenIds, readOnly
     setCreating(true); setMessage('');
     try {
       const result = await api<{ id: string }>(`/api/admin/schedule/experiments/school/${encodeURIComponent(primary.id)}/week`, { method: 'POST', body: JSON.stringify({ expected_revision: primaryRevision, week_start: weekStart }) });
-      await onCreated(result.id);
+      await onCreated(result.id, undefined, weekStart);
     } catch (error) { setMessage((error as Error).message); } finally { setCreating(false); }
   };
   const editHistoricalWeek = async (item: EffectiveWeekSummary, currentOnly = false, weekday?: number) => {
@@ -259,7 +349,7 @@ export function ConstructorSchoolStart({ api, drafts, index, hiddenIds, readOnly
     setCreating(true); setMessage('');
     try {
       const result = await api<{ id: string }>(`/api/admin/schedule/experiments/school/effective-week/${encodeURIComponent(item.effective_week_id)}${currentOnly ? '?current_only=true' : ''}`, { method: 'POST' });
-      await onCreated(result.id, weekday);
+      await onCreated(result.id, weekday, item.week_start);
     } catch (error) { setMessage((error as Error).message); } finally { setCreating(false); }
   };
   const restore = (item: SchoolDraftSummary) => {
@@ -307,6 +397,14 @@ export function ConstructorSchoolStart({ api, drafts, index, hiddenIds, readOnly
       <button aria-current={section === 'weeks' ? 'page' : undefined} onClick={() => { setSection('weeks'); setMessage(''); }}>Недели</button>
     </nav>
     {message ? <p className="schedule-start-notice" role="alert">{message}</p> : null}
+    {targetWeek && <section className="schedule-start-create" aria-label="Черновики для выбранного занятия">
+      <h2>Черновики недели · {weekPeriod(targetWeek)}</h2>
+      {targetDrafts.length > 1 ? <p>Выберите черновик, в котором хотите открыть занятие.</p> : null}
+      {targetDrafts.length ? <div className="schedule-start-list">{targetDrafts.map(item => <article className="schedule-start-row" key={item.id}>
+        <div><h3>{item.name}</h3><p>Ревизия {item.revision}</p></div>
+        <button type="button" className="schedule-start-button" onClick={() => void onOpen(item.id)}>Открыть занятие</button>
+      </article>)}</div> : <p>У этой недели пока нет сохранённых черновиков. Выберите изменение опубликованной недели или создайте черновик.</p>}
+    </section>}
     {!readOnly && (editDate || editDays.some(item => currentWeek(item.weekStart))) ? <section className="schedule-start-create" aria-label="Изменить день опубликованной недели">
       <h2>Изменить опубликованное расписание</h2>
       <p>Откроется нужный день в черновике полной опубликованной недели. После проверки публикуется вся неделя.</p>
@@ -314,7 +412,7 @@ export function ConstructorSchoolStart({ api, drafts, index, hiddenIds, readOnly
         const current = currentWeek(item.weekStart);
         return <button key={item.iso} type="button" className="schedule-start-button" disabled={!current || creating}
           title={current ? weekPeriod(item.weekStart) : 'На эту дату нет действующей публикации недели'}
-          onClick={() => current && void editHistoricalWeek(current, true, item.weekday)}>{item.label}</button>;
+          onClick={() => current && void editHistoricalWeek(current, Boolean(current.publication_head_revision), item.weekday)}>{item.label}</button>;
       })}</div>
       {requestedDate && !currentWeek(weekForDate(requestedDate).weekStart) ? <p>{index.load_error ? 'Сведения о действующей публикации недоступны.' : 'На выбранную дату нет действующей публикации недели.'}</p> : null}
     </section> : null}
@@ -368,23 +466,36 @@ export function ConstructorSchoolStart({ api, drafts, index, hiddenIds, readOnly
           </>}
         </section>
         <section className="schedule-start-section" aria-labelledby="schedule-start-weeks">
-          <h2 id="schedule-start-weeks">Все недели</h2>
+          <h2 id="schedule-start-weeks" ref={weeksHeading} tabIndex={-1}>Все недели</h2>
           <div className="schedule-start-list">{weeks.length ? weeks.map(week => {
             const saved = weekDrafts.filter(item => item.week_start === week);
             const versions = effective.filter(item => item.week_start === week);
-            const current = versions.find(item => item.is_current_publication);
-            const latest = current || versions[0];
-            const publicationCount = publications.filter(item => item.scope_key === `week:${week}`).length;
+            const current = currentWeek(week);
+            const withdrawn = weekWithdrawn(week);
+            const withdrawnVersion = index.week_heads?.[`week:${week}`]?.published_id || verifiedWithdrawals[week]?.previous_published_id;
+            const latest = current || (withdrawn && versions.find(item => item.effective_week_id === withdrawnVersion)) || versions[0];
+            const weekPublications = publications.filter(item => item.scope_key === `week:${week}`);
+            const publicationCount = weekPublications.length;
+            const exported = weekPublications.find(item => item.sheet_delivery_state === 'delivered');
+            const latestExport = weekPublications.find(item => item.published_id === latest?.effective_week_id)?.sheet_delivery_state;
             return <article className="schedule-start-row constructor-week-row" key={week}>
               <div><h3>{weekPeriod(week)}</h3><div className="schedule-start-week-state">
                 {current ? <span className="is-published">Опубликована</span> : null}
+                {!current ? <span>{withdrawn ? 'Публикация отозвана' : 'Не опубликована'}</span> : null}
                 {saved.length ? <span className="is-draft">Черновик{saved.length > 1 ? ` · ${saved.length}` : ''}</span> : null}
                 {!current && (versions.length || publicationCount) ? <span>История публикаций</span> : null}
-              </div></div>
+              </div>
+              {(exported || latestExport) && <p className="schedule-start-muted">{exported
+                ? `Google Sheets · последняя выгрузка редакции от ${changedAt(exported.created_at)}`
+                : `Google Sheets · ${withdrawn ? 'Выгрузка остановлена' : sheetStates[latestExport || ''] || 'Состояние неизвестно'}`}</p>}</div>
               <div className="schedule-start-actions">
                 {saved.length > 1 ? <button className="schedule-start-button" onClick={() => showHistory(week)}>Выбрать черновик</button> : saved.length ? <button className="schedule-start-button" onClick={() => void onOpen(saved[0].id)}>Открыть черновик</button> : null}
-                {latest ? <button className="schedule-start-button" onClick={() => void showWeek(latest)}>{current ? 'Просмотреть публикацию' : 'Просмотреть'}</button> : null}
-                {current && !readOnly ? <button className="schedule-start-button" disabled={creating} onClick={() => void editHistoricalWeek(current, true)}>Изменить опубликованную неделю</button> : null}
+                {latest ? <button className="schedule-start-button" onClick={() => void showWeek(latest)}>{current ? 'Просмотреть публикацию' : 'Просмотреть сохранённую версию'}</button> : null}
+                {current && !readOnly ? <button className="schedule-start-button" disabled={creating} onClick={() => void editHistoricalWeek(current, Boolean(current.publication_head_revision))}>Изменить опубликованную неделю</button> : null}
+                {current && !readOnly && withdrawEnabled ? <button className="schedule-start-button" onClick={event => {
+                  withdrawTrigger.current = event.currentTarget;
+                  setWithdrawTarget(current);
+                }}>Снять с публикации</button> : null}
                 {(latest || publicationCount || saved.length) ? <StartMenu>
                   <StartMenuAction onClick={() => showHistory(week)}>История публикаций и черновики</StartMenuAction>
                   {saved.length === 1 && lifecycleActions(saved[0])}
@@ -401,6 +512,15 @@ export function ConstructorSchoolStart({ api, drafts, index, hiddenIds, readOnly
       <div className="schedule-start-list">{archived.map(draftCard)}</div>
     </details> : null}
     {!readOnly ? <details className="schedule-start-secondary"><summary>Дополнительно</summary><button className="schedule-start-button" onClick={onCreateEmpty}>Создать пустое расписание</button></details> : null}
+    {withdrawTarget && <WithdrawalDialog target={withdrawTarget} api={api} onReload={onReloadWeeks}
+      onClose={() => { setWithdrawTarget(null); window.requestAnimationFrame(() => withdrawTrigger.current?.focus()); }}
+      onWithdrawn={result => {
+        setVerifiedWithdrawals(previous => ({...previous, [result.week_start]: result}));
+        setWithdrawTarget(null);
+        setMessage('Публикация недели отозвана.');
+        window.requestAnimationFrame(() => weeksHeading.current?.focus());
+        void onReloadWeeks().catch(() => setMessage('Публикация недели отозвана. Не удалось загрузить обновлённую историю.'));
+      }}/>}
     {comparisonPreview ? <TemplateComparison preview={comparisonPreview} onReview={() => {
       const id = comparisonPreview.candidate.id;
       setComparisonPreview(null);
@@ -409,7 +529,20 @@ export function ConstructorSchoolStart({ api, drafts, index, hiddenIds, readOnly
       setComparisonPreview(null);
       window.requestAnimationFrame(() => comparisonTrigger.current?.focus());
     }} /> : null}
-    {history ? <div className="constructor-conflict-backdrop"><dialog className="constructor-conflict-dialog constructor-week-history" ref={node => { if (node && !node.open) node.showModal(); }} aria-labelledby="week-history-title" onCancel={() => setHistory(null)}><header><h2 id="week-history-title">История · {history.title}</h2><button aria-label="Закрыть историю" onClick={() => setHistory(null)}><X size={20} /></button></header><h3>Сохранённые черновики</h3>{history.drafts?.length ? history.drafts.flatMap(item => drafts.filter(current => current.id === item.id)).map(draftCard) : <p>Отдельного черновика нет.</p>}<h3>Версии недели</h3>{history.weeks?.length ? history.weeks.map((item, position) => <article className="constructor-draft" key={item.effective_week_id}><div className="constructor-draft-open"><strong>{item.is_current_publication ? 'Действующая публикация' : 'Историческая версия'} · {history.weeks!.length - position}</strong><span>{changedAt(item.revision_at || item.created_at)}</span></div><div className="constructor-draft-actions"><button onClick={() => void showWeek(item)}>Просмотреть</button>{!readOnly ? <button disabled={creating} onClick={() => void editHistoricalWeek(item)}>Создать черновик версии</button> : null}</div></article>) : <p>Сохранённых версий недели нет.</p>}<h3>Публикации</h3>{history.publications?.length ? history.publications.map(item => <p key={item.id}>{changedAt(item.created_at)} · ревизия черновика {item.draft_revision}</p>) : <p>Записей публикации нет.</p>}</dialog></div> : null}
+    {history ? <div className="constructor-conflict-backdrop"><dialog className="constructor-conflict-dialog constructor-week-history" ref={node => { if (node && !node.open) node.showModal(); }} aria-labelledby="week-history-title" onCancel={() => setHistory(null)}><header><h2 id="week-history-title">История · {history.title}</h2><button aria-label="Закрыть историю" onClick={() => setHistory(null)}><X size={20} /></button></header>
+      <h3>Сохранённые черновики</h3>{history.drafts?.length ? history.drafts.flatMap(item => drafts.filter(current => current.id === item.id)).map(draftCard) : <p>Отдельного черновика нет.</p>}
+      <h3>Версии недели</h3>{history.weeks?.length ? history.weeks.map((item, position) => <article className="constructor-draft" key={item.effective_week_id}>
+        <div className="constructor-draft-open"><strong>{item.is_current_publication ? 'Действующая публикация' : 'Историческая версия'} · {history.weeks!.length - position}</strong><span>{changedAt(item.revision_at || item.created_at)}</span></div>
+        <div className="constructor-draft-actions"><button onClick={() => void showWeek(item)}>Просмотреть</button>{!readOnly ? <button disabled={creating} onClick={() => void editHistoricalWeek(item)}>Создать черновик версии</button> : null}</div>
+      </article>) : <p>Сохранённых версий недели нет.</p>}
+      <h3>Публикации</h3>{history.publications?.length ? history.publications.map(item => <p key={item.id}>{changedAt(item.created_at)} · ревизия черновика {item.draft_revision}
+        {item.sheet_delivery_state && ` · Google Sheets · ${sheetStates[item.sheet_delivery_state] || 'Состояние неизвестно'}`}</p>) : <p>Записей публикации нет.</p>}
+      {Boolean(history.withdrawals?.length) && <><h3>Отзывы публикации</h3>{history.withdrawals?.map(item => <article className="schedule-start-withdrawal-record" key={item.revision}>
+        <strong>{changedAt(item.withdrawn_at)} · администратор {item.actor_user_id}</strong>
+        <p>{item.source_head_revision > 0 ? `Редакция публикации ${item.source_head_revision}` : 'Версия из канонического расписания'} · {item.effective_week_id}</p>
+        <p>{item.reason}</p>
+      </article>)}</>}
+    </dialog></div> : null}
     {view ? <div className="constructor-conflict-backdrop"><dialog className="constructor-conflict-dialog constructor-week-history" ref={node => { if (node && !node.open) node.showModal(); }} aria-labelledby="week-view-title" onCancel={() => setView(null)}><header><div><small>Только просмотр сохранённой версии</small><h2 id="week-view-title">{view.title}</h2></div><button aria-label="Закрыть просмотр недели" onClick={() => setView(null)}><X size={20} /></button></header>{view.loading ? <p>Загружаем занятия…</p> : view.error ? <p role="alert">{view.error}</p> : view.blocks?.map((block, position) => <article className="constructor-history-lesson" key={`${block.block_key}:${position}`}><strong>{SHORT_WEEKDAYS[block.weekday]} · {formatLessonTimeRange(block.start_time, block.end_time)}</strong>{block.change_kind === 'cancelled' ? <p>Занятие отменено в этой версии</p> : (block.effective_assignments || []).map((item, i) => <p key={i}>{item.activity} · {item.groups?.join(', ') || `${block.grade_scope || ''} параллель`} · {item.teachers?.join(', ') || 'Преподаватель не указан'}{item.room ? ` · ${normalizeRoomDisplay(item.room)}` : ''}</p>)}</article>)}</dialog></div> : null}
     {selectionPreview ? <TemplateSelectionDialog
       preview={selectionPreview}

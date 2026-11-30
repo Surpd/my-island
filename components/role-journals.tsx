@@ -115,7 +115,7 @@ function valueText(score: number | null, status?: string | null): string {
   return score === null || score === undefined ? display(status) : display(score);
 }
 
-type JournalView = 'current' | 'archived' | 'all';
+export type JournalView = 'current' | 'archived' | 'all';
 
 function periodMatches(status: string | undefined, view: JournalView): boolean {
   if (view === 'all') return true;
@@ -222,7 +222,7 @@ export function StudentRoleJournals({ api, revision = 0, selectedPeriod, onPerio
     previousDetailKey.current = selectedKey;
     if (!isControlled || !previousKey || selectedKey) return;
     requestAnimationFrame(() => {
-      scrollContainer()?.scrollTo({ top: listScrollTop.current });
+      if (!sectionRef.current?.closest('.harbor-room-content')) scrollContainer()?.scrollTo({ top: listScrollTop.current });
       Array.from(sectionRef.current?.querySelectorAll<HTMLButtonElement>('.student-subject-row') || [])
         .find(button => button.dataset.journalKey === previousKey)?.focus({ preventScroll: true });
     });
@@ -310,7 +310,7 @@ export function StudentRoleJournals({ api, revision = 0, selectedPeriod, onPerio
         <ol className="student-journal-assessments" aria-label="Работы: сначала последние">{works.slice(0, workLimit).map(({ assessment, result }) => {
           const presentation = studentResultDisplay(result, assessment.max_score);
           const maximum = assessment.max_score != null && assessment.max_score > 0 ? journalValue(assessment.max_score) : '';
-          return <li className={`student-assessment is-${presentation.kind}`} key={assessment.id}>
+          return <li className={`student-assessment is-${presentation.kind}`} key={assessment.id} data-harbor-record={'student-work:' + assessment.id}>
             <div><strong>{assessment.title}</strong><div className="student-assessment-date"><small>{[formatDate(assessment.assessed_on), journalCategoryLabel(assessment.category), assessment.weight != null ? `Вес ${journalValue(assessment.weight)}` : ''].filter(Boolean).join(' · ')}</small>
               {maximum ? <details className="student-assessment-meta"><summary aria-label="Максимальный балл" title="Максимальный балл"><Info size={13} aria-hidden="true" /></summary><span>Максимум {maximum}</span></details> : null}
             </div></div>
@@ -329,7 +329,7 @@ export function StudentRoleJournals({ api, revision = 0, selectedPeriod, onPerio
           const context = disambiguation(item);
           const results = recentStudentResults(item).slice(0, 3);
           const statuses = recentStudentStatuses(item);
-          return <button type="button" className="student-subject-row" key={journalKey(item)} data-journal-key={journalKey(item)} aria-label={`Открыть журнал: ${item.source.subject}`} onClick={() => openJournal(item)}>
+          return <button type="button" className="student-subject-row" key={journalKey(item)} data-journal-key={journalKey(item)} data-harbor-record={journalKey(item)} aria-label={`Открыть журнал: ${item.source.subject}`} onClick={() => openJournal(item)}>
             <span className="student-subject-copy"><strong title={item.source.subject}>{item.source.subject}</strong>{context ? <small>{context}</small> : null}{journalFreshness(item.source) ? <small>{journalFreshness(item.source)}</small> : null}{studentSummaryPreview(item).map(summary => <small key={summary.label}>Итог · {journalValue(summary.numeric_value ?? summary.text_value)}</small>)}</span>
             <span className="student-subject-results" aria-label={results.length ? 'Последние оценки' : 'Нет оценок'}>{results.length ? results.map(({ assessment, result }) => { const presentation = studentResultDisplay(result, assessment.max_score); return <b className={`is-${presentation.kind}`} key={assessment.id}>{presentation.value}</b>; }) : <span>—</span>}{statuses.length ? <small className="student-subject-status">{statuses.map(({ status }) => status).join(' · ')}</small> : null}</span>
             <ChevronRight size={17} aria-hidden="true" />
@@ -340,13 +340,14 @@ export function StudentRoleJournals({ api, revision = 0, selectedPeriod, onPerio
   </section>;
 }
 
-export function TeacherRoleJournals({ api, revision = 0 }: { api: RoleJournalsApi; revision?: number }) {
+export function TeacherRoleJournals({ api, revision = 0, view, selectedKey, onViewChange, onSourceChange }: {
+  api: RoleJournalsApi; revision?: number; view: JournalView; selectedKey: string;
+  onViewChange: (view: JournalView) => void; onSourceChange: (key: string) => void;
+}) {
   const [sources, setSources] = useState<TeacherJournalSource[] | null>(null);
-  const [selectedKey, setSelectedKey] = useState('');
   const [detail, setDetail] = useState<TeacherJournalDetail | null>(null);
   const [sourceError, setSourceError] = useState('');
   const [detailError, setDetailError] = useState('');
-  const [view, setView] = useState<JournalView>('current');
   const [sourceReload, setSourceReload] = useState(0);
   const [detailReload, setDetailReload] = useState(0);
 
@@ -409,10 +410,10 @@ export function TeacherRoleJournals({ api, revision = 0 }: { api: RoleJournalsAp
       {sourceError ? <p className="sync-summary sync-summary--empty" role="alert">{sources ? 'Последний успешный список журналов. ' : ''}{sourceError} <button className="panel-refresh" onClick={() => setSourceReload((value) => value + 1)}><RefreshCw size={15} /> Повторить</button></p> : null}
       {sources === null && !sourceError ? <div className="loading-state"><LoaderCircle size={17} className="spin" /> Загружаем доступные журналы</div> : null}
       {sources !== null ? <>
-          <div className="journal-detail-nav"><PeriodViewControl view={view} onChange={next => { setDetailError(''); setView(next); }} /></div>
+          <div className="journal-detail-nav"><PeriodViewControl view={view} onChange={next => { setDetailError(''); onViewChange(next); }} /></div>
           {!visibleSources.length ? <p className="sync-summary sync-summary--empty">{sources.length === 0 ? 'Подтверждённых назначений на группы журнала пока нет.' : view === 'archived' ? 'Для архивных журналов назначений нет.' : view === 'current' && sources.some((item) => item.period_status === 'unassigned') ? 'В текущем периоде назначений нет. Журналы без назначенного периода доступны в выборе «Все периоды».' : view === 'current' && archivedAvailable ? 'В текущем периоде назначений нет. Архивные журналы доступны в выборе периода.' : 'Подтверждённых назначений на группы журнала пока нет.'}</p> : <>
           <div className="journal-detail-nav"><label>Источник и группа
-            <select value={selected ? `${selected.source_id}:${selected.group_marker}` : ''} onChange={(event) => { setDetailError(''); setSelectedKey(event.target.value); }}>
+            <select value={selected ? `${selected.source_id}:${selected.group_marker}` : ''} onChange={(event) => { setDetailError(''); onSourceChange(event.target.value); }}>
               {visibleSources.map((source) => {
                 const key = `${source.source_id}:${source.group_marker}`;
                 return <option key={key} value={key}>{source.grade} класс · {source.subject} · группа {source.group_marker} · {termLabel(source)}</option>;
@@ -426,7 +427,7 @@ export function TeacherRoleJournals({ api, revision = 0 }: { api: RoleJournalsAp
             <>
               {detail.assessments.length ? <div className="assessment-list">
                 {detail.assessments.map((assessment) => (
-                  <article className="profile-section" key={assessment.id}>
+                  <article className="profile-section" key={assessment.id} data-harbor-record={'teacher-work:' + assessment.id}>
                     <div className="assessment-card">
                       <div><strong>{assessment.title}</strong><small>{formatDate(assessment.date)} · вес {display(assessment.weight)} · максимум {display(assessment.max_score)}</small></div>
                       <span className="count-badge">{assessment.results.length} оценок</span>

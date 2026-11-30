@@ -201,3 +201,11 @@
   .schedule-start .schedule-start-section { margin-top: 12px; }
   .schedule-start .schedule-start-create { padding: 12px; }
 }
+.constructor-week-history.schedule-withdrawal { inset: 0; margin: auto; width: min(520px, calc(100% - 24px)); max-height: calc(100dvh - 24px); }
+.schedule-withdrawal form { display: grid; gap: 12px; }
+.schedule-withdrawal form > * { margin: 0; }
+.schedule-withdrawal textarea { width: 100%; min-height: 88px; border: 1px solid var(--admin-line, #d8dbe1); border-radius: 7px; padding: 9px; font: inherit; resize: vertical; }
+.schedule-withdrawal footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.schedule-withdrawal-edition, .schedule-start-withdrawal-record { overflow-wrap: anywhere; }
+.schedule-withdrawal-edition { color: var(--admin-muted, #596071); font-size: 12px; }
+.schedule-start-withdrawal-record { padding-block: 9px; border-top: 1px solid var(--admin-line, #d8dbe1); }

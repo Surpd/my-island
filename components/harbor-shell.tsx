@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProp
 import { ArrowLeft, ArrowUpRight, ChevronRight, List, Maximize2, Minimize2, X } from 'lucide-react';
 import { HarborMap, type HarborBuilding, type HarborLocation, type HarborTheme, type HarborWorld } from './harbor-map';
 import { worlds } from './harbor-worlds';
+import { captureHarborScroll, readHarborScroll, restoreHarborScroll, type HarborScrollAnchor } from './harbor-scroll';
 import './harbor-fonts.css';
 import './harbor.css';
 
@@ -74,7 +75,7 @@ export function HarborSettings({
 }
 
 export function HarborShell({
-  world, identityKey, locations, active, title, level, expanded, roomKey, settings, directory, activeDay, lead, following,
+  world, identityKey, locations, active, title, level, expanded, roomKey, persistentScrollKey, settings, directory, activeDay, lead, following,
   nextLesson, roleControl, children, onDirectory, onBack, onClose, onToggle, onRetry, bookNotice,
 }: {
   world: HarborWorld | null;
@@ -84,6 +85,7 @@ export function HarborShell({
   title: string;
   level: 'closed' | 'peek' | 'expanded' | 'detail';
   roomKey: string;
+  persistentScrollKey?: string;
   settings: boolean;
   directory: boolean;
   activeDay: string;
@@ -110,9 +112,10 @@ export function HarborShell({
   const area = useRef<HTMLDivElement>(null);
   const sheet = useRef<HTMLDialogElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-  const inlineScroll = useRef<{ room: string; top: number } | null>(null);
   const trigger = useRef<HTMLElement | null>(null);
-  const scrollByRoute = useRef(new Map<string, number>());
+  const scrollByRoute = useRef(new Map<string, HarborScrollAnchor>());
+  const pendingRestore = useRef(false);
+  const pointerPosition = useRef<{ roomKey: string; anchor: HarborScrollAnchor } | null>(null);
   const dragY = useRef<number | null>(null);
   const suppressClick = useRef(false);
 
@@ -160,34 +163,72 @@ export function HarborShell({
     const dialog = sheet.current;
     if (!dialog) return;
     const wasFull = dialog.matches(':modal');
-    if (dialog.open && shown && expanded && !wasFull && area.current) {
-      inlineScroll.current = { room: roomKey, top: area.current.scrollTop };
-    }
     if (dialog.open && (!shown || wasFull !== expanded)) dialog.close();
     if (shown && !dialog.open) {
       if (!trigger.current && document.activeElement instanceof HTMLElement) trigger.current = document.activeElement;
       if (expanded) dialog.showModal();
-      else {
-        dialog.show();
-        if (wasFull && inlineScroll.current?.room === roomKey && area.current) {
-          area.current.scrollTop = inlineScroll.current.top;
-        }
-      }
+      else dialog.show();
     }
     if (level === 'closed' && trigger.current) {
       trigger.current.focus({ preventScroll: true });
       trigger.current = null;
     }
-  }, [shown, level, expanded, roomKey]);
+  }, [shown, level, expanded]);
+
+  const storePosition = useCallback((anchor: HarborScrollAnchor) => {
+    scrollByRoute.current.set(roomKey, anchor);
+    if (persistentScrollKey) {
+      try { window.sessionStorage.setItem(persistentScrollKey, JSON.stringify(anchor)); } catch { /* Keep this position in memory. */ }
+    }
+  }, [roomKey, persistentScrollKey]);
+
+  const rememberPosition = () => {
+    if (area.current && shown && !pendingRestore.current) storePosition(captureHarborScroll(area.current));
+  };
 
   useLayoutEffect(() => {
-    if (!shown) return;
-    if (area.current) area.current.scrollTop = scrollByRoute.current.get(roomKey) || 0;
+    const container = area.current;
+    if (!shown || !container) return;
+    const previous = scrollByRoute.current.get(roomKey) || (persistentScrollKey && readHarborScroll(persistentScrollKey));
     heading.current?.focus({ preventScroll: true });
-  }, [shown, roomKey]);
+    if (!previous) {
+      container.scrollTop = 0;
+      return;
+    }
+    if (restoreHarborScroll(container, previous)) return;
+
+    // A restored journal or assignment can load after the new room is mounted.
+    container.scrollTop = previous.top;
+    pendingRestore.current = true;
+    const stop = () => {
+      pendingRestore.current = false;
+      mutations.disconnect();
+      layout.disconnect();
+      window.clearTimeout(fallback);
+    };
+    const restore = () => { if (pendingRestore.current && restoreHarborScroll(container, previous)) stop(); };
+    const mutations = new MutationObserver(restore);
+    const layout = new ResizeObserver(restore);
+    mutations.observe(container, { childList: true, subtree: true });
+    layout.observe(container);
+    const fallback = window.setTimeout(() => {
+      if (pendingRestore.current) container.scrollTop = previous.top;
+      stop();
+    }, 8000);
+    container.addEventListener('wheel', stop, { passive: true });
+    container.addEventListener('touchmove', stop, { passive: true });
+    container.addEventListener('keydown', stop);
+    return () => {
+      stop();
+      container.removeEventListener('wheel', stop);
+      container.removeEventListener('touchmove', stop);
+      container.removeEventListener('keydown', stop);
+    };
+  }, [shown, roomKey, expanded, persistentScrollKey]);
 
   function openLocation(location: HarborLocation) {
     if (!trigger.current && document.activeElement instanceof HTMLElement) trigger.current = document.activeElement;
+    rememberPosition();
     setFrozenTheme(lighting.theme);
     location.open();
   }
@@ -218,11 +259,11 @@ export function HarborShell({
         </ol></section> : null}
       </aside>}
     <dialog ref={sheet} className={'harbor-room context-sheet' + (expanded ? ' is-full' : ' is-partial') + (active === 'results' ? ' student-journal-sheet' : '')} aria-labelledby="harbor-room-title" data-expanded={expanded || undefined}
-      onCancel={event => { event.preventDefault(); onBack(); }}>
+      onCancel={event => { event.preventDefault(); rememberPosition(); onBack(); }}>
       <header className="harbor-room-head">
         {!expanded && level === 'peek' && !directory
-          ? <button type="button" aria-label="Все места" title="Все места" onClick={onDirectory}><List size={20} /></button>
-          : <button type="button" aria-label="Назад" onClick={onBack}><ArrowLeft size={20} /></button>}
+          ? <button type="button" aria-label="Все места" title="Все места" onClick={() => { rememberPosition(); onDirectory(); }}><List size={20} /></button>
+          : <button type="button" aria-label="Назад" onClick={() => { rememberPosition(); onBack(); }}><ArrowLeft size={20} /></button>}
         <h2 ref={heading} tabIndex={-1} id="harbor-room-title">{title}</h2>
         {!settings && !directory && level !== 'detail' ? <button type="button" className="sheet-grabber" aria-controls="harbor-room-content" aria-expanded={expanded} aria-label={expanded ? 'Свернуть раздел' : 'Развернуть раздел'}
           onPointerDown={event => { dragY.current = event.clientY; suppressClick.current = false; event.currentTarget.setPointerCapture(event.pointerId); }}
@@ -230,16 +271,28 @@ export function HarborShell({
             const dy = dragY.current === null ? 0 : event.clientY - dragY.current;
             if (Math.abs(dy) > 28) {
               suppressClick.current = true;
-              if (expanded ? dy > 0 : dy < 0) onToggle();
+              if (expanded ? dy > 0 : dy < 0) { rememberPosition(); onToggle(); }
             }
           }}
-          onClick={event => { if (!suppressClick.current || event.detail === 0) onToggle(); suppressClick.current = false; }}>
+          onClick={event => { if (!suppressClick.current || event.detail === 0) { rememberPosition(); onToggle(); } suppressClick.current = false; }}>
           {expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
           <span aria-hidden="true">{expanded ? 'Свернуть' : 'Развернуть'}</span>
         </button> : null}
-        <button type="button" aria-label="Вернуться на остров" onClick={onClose}><X size={20} /></button>
+        <button type="button" aria-label="Вернуться на остров" onClick={() => { rememberPosition(); onClose(); }}><X size={20} /></button>
       </header>
-      <div ref={area} className="harbor-room-content" id="harbor-room-content" onScroll={event => scrollByRoute.current.set(roomKey, event.currentTarget.scrollTop)}>
+      <div ref={area} className="harbor-room-content" id="harbor-room-content" onScroll={rememberPosition}
+        onPointerDownCapture={event => {
+          pointerPosition.current = null;
+          if (event.target instanceof Element && event.target.closest('button, a') && !pendingRestore.current) {
+            pointerPosition.current = { roomKey, anchor: captureHarborScroll(event.currentTarget) };
+          }
+        }}
+        onClickCapture={event => {
+          const previous = pointerPosition.current;
+          pointerPosition.current = null;
+          if (event.detail !== 0 && previous?.roomKey === roomKey) storePosition(previous.anchor);
+          else rememberPosition();
+        }}>
         {directory ? <div className="harbor-directory">
           {locations.map(location => {
             const sites = world ? worlds[world].sites as Partial<Record<HarborBuilding, string>> : {};

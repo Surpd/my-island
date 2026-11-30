@@ -24,7 +24,7 @@ for (const width of [1440, 1366, 430, 390, 360]) {
     await page.setViewportSize({ width, height: width === 1920 ? 1080 : width === 1366 ? 768 : 844 });
     await page.goto('/admin?role=admin');
     await expect(page.getByLabel('Выбрать день')).toHaveValue(data.school_day, { timeout: 30_000 });
-    for (const title of ['Требует внимания', 'Изменения сегодня', 'Следующая неделя', 'Журналы']) {
+    for (const title of ['Требует внимания', 'Отличия в расписании', 'Следующая неделя', 'Журналы']) {
       await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);

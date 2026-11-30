@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 
 // The simulated phone's clock drives lighting independently of the CI host.
 test.use({ timezoneId: 'Europe/Moscow' });
@@ -19,6 +19,7 @@ type Fixture = {
   failSchedule?: boolean;
   subject?: string;
   lessons?: Array<Record<string, unknown>>;
+  homeworkCount?: number;
 };
 
 async function installCampus(page: Page, fixture: Fixture) {
@@ -57,11 +58,33 @@ async function installCampus(page: Page, fixture: Fixture) {
         json = { announcements: [{ id: 'notice', title: 'Библиотека', body: 'В среду библиотека откроется позже.' }] };
         break;
       case '/api/student/homework':
-        json = { items: [{ external_course_id: 'math', external_coursework_id: 'zero', title: 'Задача с нулём', state: 'PUBLISHED' }],
+        json = { items: fixture.homeworkCount ? Array.from({length: fixture.homeworkCount}, (_, index) => ({
+          external_course_id: 'math', external_coursework_id: String(index + 1), title: 'Домашнее задание ' + (index + 1),
+          course_title: 'Математика', due_at: '2026-11-30T09:00:00Z', state: 'PUBLISHED', description: 'Решите задачу и опишите ход решения.',
+        })) : [{ external_course_id: 'math', external_coursework_id: 'zero', title: 'Задача с нулём', state: 'PUBLISHED' }],
           submissions: [{ external_course_id: 'math', external_coursework_id: 'zero', assigned_grade: 0, state: 'RETURNED' }] };
         break;
-      default:
-        json = { items: [] };
+      case '/api/teacher/journals': {
+        const base = { spreadsheet_title: 'Математика', grade: 7, subject: 'Математика', sheet_title: 'Работы', academic_year: '2026/27', term_number: 1 };
+        json = { items: [
+          {...base, source_id: 'current', group_marker: 'all', period_status: 'current'},
+          {...base, source_id: 'archive', group_marker: 'A', period_status: 'archived'},
+          {...base, source_id: 'archive', group_marker: 'B', period_status: 'archived'},
+        ] };
+        break;
+      }
+      default: {
+        const journal = url.pathname.match(/^\/api\/teacher\/journals\/([^/]+)\/([^/]+)$/);
+        json = journal ? {
+          source_id: journal[1], group_marker: journal[2],
+          source: {grade: 7, subject: 'Математика', sheet_title: 'Работы', academic_year: '2026/27', term_number: 1, period_status: 'archived'},
+          students: [],
+          assessments: Array.from({length: 22}, (_, index) => ({
+            id: 'work-' + index, title: 'Контрольная ' + (index + 1), date: '2026-11-18', weight: 1, max_score: 10,
+            results: [{student_name: 'Ученик E2E', score: index % 10}],
+          })),
+        } : { items: [] };
+      }
     }
     await route.fulfill({ json });
   });
@@ -363,4 +386,127 @@ test('compact teacher opens the group list under the island and retains the sele
   await expect(room(page)).toContainText('Журналы по назначениям');
   await page.getByRole('button', { name: 'Свернуть раздел' }).click();
   await expect(room(page).getByRole('button', { name: 'Журналы', exact: true })).toHaveAttribute('aria-pressed', 'true');
+});
+
+
+async function clickVisibleHarborControl(page: Page, control: Locator) {
+  const hit = await control.evaluate(element => {
+    const rect = element.getBoundingClientRect();
+    const area = element.closest('.harbor-room-content')?.getBoundingClientRect();
+    const top = Math.max(rect.top, area?.top ?? 0);
+    const bottom = Math.min(rect.bottom, area?.bottom ?? innerHeight);
+    const x = rect.left + rect.width / 2, y = (top + bottom) / 2;
+    return { x, y, visible: bottom > top && element.contains(document.elementFromPoint(x, y)) };
+  });
+  expect(hit.visible).toBe(true);
+  await page.mouse.click(hit.x, hit.y);
+}
+
+async function placeHarborRow(page: Page, id: string) {
+  const locator = page.locator('[data-harbor-record="' + id + '"]');
+  await expect(locator).toBeVisible();
+  await locator.evaluate(element => {
+    const scroller = element.closest<HTMLElement>('.harbor-room-content');
+    if (scroller) scroller.scrollTop += element.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 58;
+  });
+}
+
+async function harborRowOffset(page: Page, id: string) {
+  return page.locator('[data-harbor-record="' + id + '"]').evaluate(element =>
+    Math.round(element.getBoundingClientRect().top - (element.closest<HTMLElement>('.harbor-room-content')?.getBoundingClientRect().top || 0)));
+}
+
+for (const [width, height] of [[360, 760], [390, 490], [430, 850]]) {
+  test('homework keeps its visible record through resize and details at ' + width + '×' + height, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await installCampus(page, { className: '8Б', homeworkCount: 23 });
+    await page.goto('/?role=student&date=' + day);
+    await marker(page, 'work').click();
+    await expect(page.getByRole('complementary', { name: 'Учебный день' })).toHaveCount(0);
+    await expand(page);
+    const anchor = 'homework:math:12';
+    await placeHarborRow(page, anchor);
+    const offset = await harborRowOffset(page, anchor);
+    await page.getByRole('button', { name: 'Свернуть раздел' }).click();
+    await expect.poll(() => harborRowOffset(page, anchor)).toBe(offset);
+    await clickVisibleHarborControl(page, page.getByRole('button', { name: /^Домашнее задание 12 / }));
+    await expect(room(page)).toContainText('Решите задачу и опишите ход решения.');
+    await room(page).getByRole('button', { name: 'Назад', exact: true }).click();
+    await expect.poll(() => harborRowOffset(page, anchor)).toBe(offset);
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    await page.screenshot({path: testInfo.outputPath('campus-assignment-return-' + width + 'x' + height + '.png')});
+  });
+}
+
+test('teacher journal period, source subgroup and visible work survive tabs and rooms only for the same account', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const fixture: Fixture = { account: 'teacher-first', role: 'teacher' };
+  await installCampus(page, fixture);
+  await page.goto('/?role=teacher&date=' + day);
+  const openWork = () => marker(page, 'work').click();
+  await openWork();
+  const journalTab = room(page).getByRole('button', { name: 'Журналы', exact: true });
+  await journalTab.click();
+  await room(page).getByLabel('Период').selectOption('archived');
+  await room(page).getByLabel('Источник и группа').selectOption('archive:B');
+  await expand(page);
+  const anchor = 'teacher-work:work-9';
+  await placeHarborRow(page, anchor);
+  const offset = await harborRowOffset(page, anchor);
+  await clickVisibleHarborControl(page, room(page).getByRole('button', { name: 'Мои группы' }));
+  await journalTab.click();
+  await expect(room(page).getByLabel('Период')).toHaveValue('archived');
+  await expect(room(page).getByLabel('Источник и группа')).toHaveValue('archive:B');
+  await expect.poll(() => harborRowOffset(page, anchor)).toBe(offset);
+  await closeRoom(page);
+  await marker(page, 'schedule').click();
+  await closeRoom(page);
+  await marker(page, 'profile').click();
+  await room(page).getByRole('button', { name: 'Настройки' }).click();
+  await closeRoom(page);
+  await openWork();
+  await expect(room(page).getByLabel('Источник и группа')).toHaveValue('archive:B');
+  await expect.poll(() => harborRowOffset(page, anchor)).toBe(offset);
+  await page.screenshot({path: testInfo.outputPath('campus-teacher-journal-return-390.png')});
+  await page.reload();
+  await expect(room(page).getByLabel('Источник и группа')).toHaveValue('archive:B');
+  await expect.poll(async () => Math.abs(await harborRowOffset(page, anchor) - offset)).toBeLessThanOrEqual(1);
+  fixture.account = 'teacher-second';
+  await page.reload();
+  await openWork();
+  await journalTab.click();
+  await expect(room(page).getByLabel('Период')).toHaveValue('current');
+  await expect(room(page).getByLabel('Источник и группа')).toHaveValue('current:all');
+});
+
+test('a stalled student profile ends in a retryable overview error', async ({ page }) => {
+  await installCampus(page, { className: '8Б' });
+  await page.clock.install({ time: moscowStart });
+  let releaseStall: (() => void) | undefined;
+  const wait = new Promise<void>(resolve => { releaseStall = resolve; });
+  await page.route('**/api/student/profile', async route => {
+    await wait;
+    await route.abort().catch(() => undefined);
+  });
+  const requested = page.waitForRequest('**/api/student/profile');
+  await page.goto('/?role=student&date=' + day);
+  await requested;
+  await page.clock.runFor(12050);
+  await expect(page.getByRole('heading', {name: 'Сервер недоступен'})).toBeVisible();
+  releaseStall?.();
+  await page.unroute('**/api/student/profile');
+  await page.getByRole('button', {name: 'Повторить'}).click();
+  await expect(page.locator('.harbor[data-world="middle"]')).toBeVisible();
+});
+
+
+test('a withdrawn schedule never shows a former lesson even if the source sends it', async ({ page }) => {
+  await installCampus(page, { className: '8Б', scheduleState: 'publication_withdrawn' });
+  await page.goto('/?role=student&date=' + day);
+  await expect(page.locator('.harbor-lead')).toContainText('Публикация отозвана');
+  await marker(page, 'schedule').click();
+  await expect(room(page)).toContainText('Публикация отозвана');
+  await expect(room(page).getByText(longSubject)).toHaveCount(0);
 });

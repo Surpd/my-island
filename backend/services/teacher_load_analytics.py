@@ -8,6 +8,7 @@ from typing import Any
 from backend.database import Database
 from backend.services import canonical_schedule as canonical
 from backend.services.canonical_schedule import resolve_published_week
+from backend.services.schedule_occurrence_lineage import pair_occurrences
 from backend.services.workload_intervals import format_minute, interval_summary, overlapping_intervals
 
 
@@ -83,35 +84,8 @@ def _occurrences(monday, blocks, assignments, groups):
     return list(occurrences.values())
 
 
-def _pair_occurrences(before, after):
-    pending_before = {item["id"]: item for item in before}
-    pending_after = {item["id"]: item for item in after}
-    pairs = []
-    for priority in range(3):
-        left, right = defaultdict(set), defaultdict(set)
-        for item in pending_before.values():
-            for key in item["lineage"][priority]:
-                left[key].add(item["id"])
-        for item in pending_after.values():
-            for key in item["lineage"][priority]:
-                right[key].add(item["id"])
-        candidates = defaultdict(set)
-        reverse = defaultdict(set)
-        for key in left.keys() & right.keys():
-            if len(left[key]) == len(right[key]) == 1:
-                first, second = next(iter(left[key])), next(iter(right[key]))
-                candidates[first].add(second)
-                reverse[second].add(first)
-        for first, matches in candidates.items():
-            if len(matches) == 1:
-                second = next(iter(matches))
-                if len(reverse[second]) == 1:
-                    pairs.append((pending_before.pop(first), pending_after.pop(second)))
-    return pairs, list(pending_before.values()), list(pending_after.values())
-
-
 def _change_rows(before, after, cancelled, added):
-    pairs, unpaired_before, unpaired_after = _pair_occurrences(before, after)
+    pairs, unpaired_before, unpaired_after = pair_occurrences(before, after)
     changes = []
     for first, second in pairs:
         kinds = []

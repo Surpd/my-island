@@ -1,5 +1,6 @@
 'use client';
 
+import { adminReturnPath } from './admin-route-view';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ArrowLeft, ChevronLeft, ChevronRight, Clock3, MapPin, RefreshCw, Users } from 'lucide-react';
 import { formatLessonTimeRange } from './lesson-time';
@@ -146,7 +147,9 @@ export function MobilePublishedSchedule({ api, initialWeekStart, initialDay, ini
     return () => controller.abort();
   }, [load, refresh]);
 
-  const statusText = response?.published === false
+  const statusText = response?.status === 'publication_withdrawn'
+    ? 'Публикация отозвана. На выбранную неделю нет действующего расписания.'
+    : response?.published === false
     ? 'На выбранную неделю нет действующей публикации расписания.'
     : stateMessage(response?.status, overview);
   const blocks = useMemo(() => (response?.items || []).filter((block) => block && typeof block === 'object')
@@ -177,7 +180,7 @@ export function MobilePublishedSchedule({ api, initialWeekStart, initialDay, ini
   const refreshNow = () => { setLoading(true); setError(''); setOverview(null); setResponse(null); setRefresh((value) => value + 1); };
 
   return <section className="mobile-published-schedule campus-panel" aria-labelledby="mobile-published-schedule-title">
-    {navigate && returnTo && /^\/admin\/analytics(?:\?|$)/.test(returnTo) && <button className="admin-back" type="button" onClick={() => navigate(returnTo)}><ArrowLeft size={15} /> К отчёту</button>}
+    {navigate && returnTo && adminReturnPath(returnTo) && <button className="admin-back" type="button" onClick={() => navigate(returnTo)}><ArrowLeft size={15} /> {returnTo.startsWith('/admin/analytics') ? 'К отчёту' : returnTo.startsWith('/admin/operations/') ? 'К записи расписания' : 'К рабочему столу'}</button>}
     <header className="mobile-published-schedule__header">
       <div><p className="campus-eyebrow">ШКОЛЬНОЕ РАСПИСАНИЕ</p><h2 id="mobile-published-schedule-title">Опубликованная неделя</h2></div>
       <button className="mobile-published-schedule__refresh" type="button" aria-label="Обновить расписание" onClick={refreshNow} disabled={loading}><RefreshCw size={16} className={loading ? 'is-spinning' : ''} /></button>
@@ -188,7 +191,7 @@ export function MobilePublishedSchedule({ api, initialWeekStart, initialDay, ini
       <label>Неделя с<input aria-label="Выбрать неделю" type="date" value={weekStart} onChange={(event) => { if (event.target.value) { setLoading(true); setError(''); setOverview(null); setResponse(null); setWeekStart(mondayOf(event.target.value)); } }} /></label>
       <button type="button" aria-label="Следующая неделя" onClick={() => moveWeek(1)}><ChevronRight size={18} /></button>
     </div>
-    <p className="mobile-published-schedule__range"><span>Опубликованная неделя</span>{dateLabel(weekStart)} — {dateLabel(dateForWeekday(weekStart, 6))}</p>
+    <p className="mobile-published-schedule__range"><span>{response?.status === 'publication_withdrawn' ? 'Публикация отозвана' : response?.published === false ? 'Не опубликована' : 'Опубликованная неделя'}</span>{dateLabel(weekStart)} — {dateLabel(dateForWeekday(weekStart, 6))}</p>
 
     {loading ? <p className="mobile-published-schedule__state" aria-live="polite">Загружаем опубликованное расписание…</p> : null}
     {!loading && error ? <div className="mobile-published-schedule__state mobile-published-schedule__state--error" role="alert"><AlertCircle size={17} /><span>{error}</span><button type="button" onClick={refreshNow}>Повторить</button></div> : null}

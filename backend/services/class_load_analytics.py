@@ -18,7 +18,7 @@ def _day_summary(day, items, pauses):
     return {"date": day, **interval_summary(intervals, pauses)}
 
 
-def _group_summary(group, trajectory, occurrences, pauses, *, compact=False):
+def _group_summary(group, trajectory, occurrences, cancellations, pauses, *, compact=False):
     # Optional clubs have a separate denominator and cannot stretch a compulsory day.
     lessons = sorted(occurrences, key=lambda x: (x["date"], x["start_minute"] is None, x["start_minute"] or 0, x["occurrence_id"]))
     required = [x for x in lessons if x["activity_type"] != "club"]
@@ -29,6 +29,7 @@ def _group_summary(group, trajectory, occurrences, pauses, *, compact=False):
     all_by_day = defaultdict(list)
     for item in lessons:
         all_by_day[item["date"]].append(item)
+    cancelled_by_day = Counter(item["date"] for item in cancellations)
     days = [_day_summary(day, items, pauses.get(day, [])) for day, items in sorted(by_day.items())]
     valid = [x for x in required if x["duration_minutes"] is not None]
     subject, formats, activities = Counter(), Counter(), Counter()
@@ -41,9 +42,10 @@ def _group_summary(group, trajectory, occurrences, pauses, *, compact=False):
             "group_type": group["group_type"], "trajectory": trajectory, "days": list(sorted(by_day)),
             "lesson_count": len(required), "activity_counts": dict(Counter(x["activity_type"] for x in lessons)),
             "format_counts": dict(Counter(x["activity_format"] for x in lessons if x["activity_format"] == "independent_practice")),
-            "daily_counts": {day: {"lessons": sum(x["activity_type"] == "lesson" for x in entries),
-                                   "activities": sum(x["activity_type"] != "lesson" for x in entries)}
-                             for day, entries in sorted(all_by_day.items())},
+            "daily_counts": {day: {"lessons": sum(x["activity_type"] == "lesson" for x in all_by_day[day]),
+                                   "activities": sum(x["activity_type"] != "lesson" for x in all_by_day[day]),
+                                   **({"cancelled": cancelled_by_day[day]} if cancelled_by_day[day] else {})}
+                             for day in sorted(all_by_day.keys() | cancelled_by_day.keys())},
             "scheduled_minutes": (sum(x["occupied_minutes"] or 0 for x in days)
                                                                   if valid or not required else None),
             "assignment_minutes": minutes if valid or not required else None, "known_duration_count": len(valid),
@@ -60,6 +62,8 @@ def _group_summary(group, trajectory, occurrences, pauses, *, compact=False):
     else:
         result["day_summaries"] = days
         result["items"] = [{k: v for k, v in item.items() if k not in {"start_minute", "end_minute"}} for item in lessons]
+        result["cancellations"] = [{k: v for k, v in item.items() if k not in {"start_minute", "end_minute"}}
+            for item in sorted(cancellations, key=lambda item: (item["date"], item["start_time"] or "", item["occurrence_id"]))]
     return result
 
 
@@ -130,7 +134,7 @@ def class_load_analytics(database: Database, start_day: str, end_day: str | None
         raise ValueError("Select between 1 and 366 calendar days")
     groups = _directory(database)
     dated_memberships = _dated_memberships(database, first, last)
-    items, pauses = defaultdict(dict), defaultdict(lambda: defaultdict(list))
+    items, cancellations, pauses = defaultdict(dict), defaultdict(dict), defaultdict(lambda: defaultdict(list))
     weeks, unknown_audience, unknown_parent = [], 0, 0
     affected_classes = Counter()
     changed_blocks = defaultdict(lambda: defaultdict(set))
@@ -150,20 +154,23 @@ def class_load_analytics(database: Database, start_day: str, end_day: str | None
                                      and groups.get(str(row["group_id"]), {}).get("group_type") == "class"})
         blocks = canonical._block_rows(database, edition.metadata["effective_week_id"]) if edition.effective else []
         assigned = list(_published_assignments(database, blocks, monday))
-        explicit = defaultdict(set)
+        explicit, cancelled_explicit = defaultdict(set), defaultdict(set)
         for block, _, _, _, _, rule, direct in assigned:
-            if block["change_kind"] == "cancelled":
-                continue
             class_id = str(rule.get("class_group_id") or "")
             if groups.get(class_id, {}).get("group_type") == "class":
+                parents_from_assignments = cancelled_explicit if block["change_kind"] == "cancelled" else explicit
                 for target_group in direct.intersection(groups):
                     if groups[target_group]["group_type"] != "class":
-                        explicit[target_group].add(class_id)
+                        parents_from_assignments[target_group].add(class_id)
         assigned = [row for row in assigned if start_day <= row[1] <= end_day]
         context = {day: _parent_context(day, dated_memberships, groups, explicit)
                    for day in {row[1] for row in assigned}}
+        cancelled_context = {day: _parent_context(day, dated_memberships, groups, cancelled_explicit | explicit)
+                             for day in {row[1] for row in assigned if row[0]["change_kind"] == "cancelled"}}
         for block, day, ordinal, assignment, meta, rule, direct in assigned:
-            parents, children, measured_classes = context[day]
+            change = block["change_kind"]
+            cancelled = change == "cancelled"
+            parents, children, measured_classes = (cancelled_context if cancelled else context)[day]
             kind, mark = meta.get("activity_type") or "lesson", meta.get("special_mark")
             partial = rule.get("kind") in {"remaining", "available_slot", "students"}
             scope = direct.intersection(groups)
@@ -182,22 +189,19 @@ def class_load_analytics(database: Database, start_day: str, end_day: str | None
                 if groups[gid]["group_type"] == "class":
                     if not partial and (not verified_class or gid != class_id):
                         scope.update(children[gid])
-                elif gid in parents and not pause:
+                elif gid in parents and not pause and not (cancelled and verified_class):
                     scope.add(parents[gid])
-                elif not pause and not verified_class and block["change_kind"] != "cancelled":
+                elif not pause and not verified_class and not cancelled:
                     unknown_parent += 1
             if rule.get("kind") == "whole_grade":
                 for gid in tuple(scope):
                     scope.update(children[gid])
-            change = block["change_kind"]
-            change_category = {"added": "added", "weekly_only": "added", "cancelled": "cancelled",
+            change_category = {"added": "added", "weekly_only": "added",
                                "replaced": "changed", "moved": "changed", "metadata": "changed"}.get(change)
             if change_category and not pause:
                 for gid in scope:
                     changed_blocks[gid][change_category].add((monday, block["block_key"]))
-            if change == "cancelled":
-                continue
-            if audience_incomplete or not scope:
+            if not cancelled and (audience_incomplete or not scope):
                 unknown_audience += 1
             if not scope:
                 continue
@@ -205,7 +209,7 @@ def class_load_analytics(database: Database, start_day: str, end_day: str | None
             a, b = canonical._clock_minutes(start), canonical._clock_minutes(end)
             duration = b - a if a is not None and b is not None and b > a else None
             if pause:
-                if duration is not None:
+                if not cancelled and duration is not None:
                     for gid in scope:
                         pauses[gid][day].append((a, b))
                 continue
@@ -216,11 +220,12 @@ def class_load_analytics(database: Database, start_day: str, end_day: str | None
             occurrence = canonical._hash([edition.metadata["effective_week_id"], *identity])
             origin = {"block_key": block["block_key"], "assignment_id": assignment_id,
                       "lesson_id": meta.get("constructor_lesson_id")}
+            target = cancellations if cancelled else items
             for gid in scope:
-                if occurrence in items[gid]:
-                    items[gid][occurrence]["provenance"]["sources"].append(origin)
+                if occurrence in target[gid]:
+                    target[gid][occurrence]["provenance"]["sources"].append(origin)
                     continue
-                items[gid][occurrence] = {"occurrence_id": occurrence, "date": day, "start_time": start, "end_time": end,
+                target[gid][occurrence] = {"occurrence_id": occurrence, "date": day, "start_time": start, "end_time": end,
                     "start_minute": a, "end_minute": b, "duration_minutes": duration, "activity": assignment.get("activity"),
                     "activity_type": kind, "activity_format": meta.get("activity_format"),
                     "delivery_mode": meta.get("day_plan_mode") or "normal", "joint_activity_id": joint,
@@ -237,7 +242,7 @@ def class_load_analytics(database: Database, start_day: str, end_day: str | None
     result = []
     # A specific existing group's empty interval is measurable in an approved
     # week. An unpublished range carries its coverage without a synthetic zero.
-    candidates = set(items)
+    candidates = items.keys() | cancellations.keys()
     if group_id in groups:
         candidates.add(group_id)
     for gid in candidates:
@@ -245,13 +250,14 @@ def class_load_analytics(database: Database, start_day: str, end_day: str | None
         path = "/".join(str(group[k]) for k in ("base_class_name","subject","subject_subgroup","exam_track") if group[k])
         if (group_id and gid != group_id) or (group_type and group["group_type"] != group_type) or (trajectory and trajectory != path):
             continue
-        summary = _group_summary(group, path, items[gid].values(), pauses[gid], compact=compact)
+        summary = _group_summary(group, path, items[gid].values(), cancellations[gid].values(), pauses[gid], compact=compact)
         coverage_status = ("unavailable" if not published else "partial"
                            if published < len(weeks) or partial_weeks or unknown_audience
                            or (group["group_type"] == "class" and unknown_parent) else "complete")
         summary["coverage_status"] = coverage_status
         summary["unresolved_items"] = affected_classes[gid]
-        summary["change_counts"] = ({key: len(changed_blocks[gid][key]) for key in ("added", "cancelled", "changed")}
+        summary["change_counts"] = ({"added": len(changed_blocks[gid]["added"]), "changed": len(changed_blocks[gid]["changed"]),
+                                     "cancelled": len(cancellations[gid])}
                                     if published else None)
         summary["duration_coverage"] = "unavailable" if not published else "partial" if summary["unknown_duration_items"] else "complete"
         for field in ("lesson_count", "activity_counts", "daily_counts", "format_counts", "scheduled_minutes", "assignment_minutes", "mean_lesson_minutes",

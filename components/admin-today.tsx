@@ -1,5 +1,6 @@
 'use client';
 
+import { adminTodayReturnPath } from './admin-route-view';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity, AlertCircle, ArrowDown, ArrowLeft, ArrowUp, BookOpen, CalendarDays,
@@ -7,14 +8,14 @@ import {
 } from 'lucide-react';
 import {
   ChangesBody, DayProblems, DraftBody, JournalBody, Link, LoadBody, RecordBody,
-  ScheduleBody, SourceView, dayText, publishedPath,
+  ScheduleBody, SourceView, WidgetDetails, dayText, publishedPath,
   type DayAlert, type DayReport, type DraftReport, type JournalReport, type Lesson,
   type LoadReport, type PersonalReport, type Publication, type Source, type TodayApi,
-  type TodayNavigate,
+  type TodayNavigate, type ComparisonMode,
 } from './admin-today-widgets';
 
 type Kind = 'operational_day' | 'attention' | 'day_changes' | 'next_week_drafts' | 'teacher_load' | 'class_load' | 'journals' | 'occupied_rooms';
-type Widget = { instance_id: string; type: Kind; size: 'compact' | 'wide'; filters: Record<string, string> };
+type Widget = { instance_id: string; type: Kind; size: 'compact' | 'wide'; filters: Record<string, string>; expanded?: boolean };
 type Definition = { endpoint: string; title: string; description: string; filters: string[] };
 type Layout = {
   schema_version: number; revision: number; widgets: Widget[]; catalog: Partial<Record<Kind, Definition>>;
@@ -36,11 +37,13 @@ const labels: Record<string, string> = {
   activity_type: 'Вид занятия', activity_format: 'Формат занятия', trajectory: 'Учебная траектория',
   grade: 'Параллель', subject: 'Предмет', academic_year: 'Учебный год', term_number: 'Период',
   group_marker: 'Группа в журнале', start: 'Работы с даты', end: 'Работы по дату',
+  period_scope: 'Действующие и архивные журналы',
 };
 const dateFilters = new Set(['day', 'start_day', 'end_day', 'start', 'end']);
 const predefined: Record<string, FieldOption[]> = {
   grade: Array.from({length: 11}, (_, index) => ({id: index + 1, label: String(index + 1)})),
   term_number: Array.from({length: 4}, (_, index) => ({id: index + 1, label: String(index + 1)})),
+  period_scope: [{id: 'current', label: 'Действующие'}, {id: 'archive', label: 'Архивные'}, {id:'all', label:'Все'}],
   group_type: [{id: 'class', label: 'Базовый класс'}, {id: 'instructional', label: 'Учебная группа'},
     {id: 'exam_track', label: 'Экзаменационная группа'}],
   activity_type: [{id: 'lesson', label: 'Урок'}, {id: 'consultation', label: 'Консультация'},
@@ -187,12 +190,12 @@ function Settings({ layout, edit, update, busy, problem, save, accept, api }: {
   const foldOptions = useMemo(() => new Set(edit.widgets.flatMap(widget => layout.catalog[widget.type]?.filters || [])), [edit.widgets, layout.catalog]);
   const teachersHref = foldOptions.has('teacher_id') ? '/api/admin/people?kind=teacher' : undefined;
   const groupsHref = foldOptions.has('group_id') ? '/api/admin/people/filters' : undefined;
-  const journalOptions = foldOptions.has('group_marker') ? journalsEndpoint : undefined;
+  const journalOptions = foldOptions.has('group_marker') ? journalsEndpoint + '/filters' : undefined;
   const source = useSources(api, [teachersHref, groupsHref, journalOptions].filter((url): url is string => Boolean(url)), 0);
   const teachers = source<{items: Array<{id: string; display_name: string}>}>(teachersHref);
   const groups = source<{groups: Array<{id: string; name: string; display_name?: string | null}>}>(groupsHref);
   const journals = source<{items: Array<{
-    subject?: string | null; academic_year?: string | null; group_markers?: string[] | null;
+    subject?: string | null; academic_year?: string | null; group_marker?: string | null;
   }> }>(journalOptions);
   const options: Record<string, FieldOption[] | undefined> = {
     ...predefined,
@@ -200,7 +203,7 @@ function Settings({ layout, edit, update, busy, problem, save, accept, api }: {
     group_id: groups.data?.groups.map(item => ({id: item.id, label: item.display_name || item.name})),
   };
   for (const field of ['subject', 'academic_year', 'group_marker'] as const) {
-    const values = journals.data?.items.flatMap(item => field === 'group_marker' ? item.group_markers || [] : item[field] || []);
+    const values = journals.data?.items.flatMap(item => item[field] || []);
     if (values?.length) options[field] = [...new Set(values)].sort((a,b) => a.localeCompare(b, 'ru')).map(value => ({id: value, label: value}));
   }
   function move(index: number, direction: number) {
@@ -256,6 +259,10 @@ function Settings({ layout, edit, update, busy, problem, save, accept, api }: {
               const size = event.target.value as Widget['size'];
               change(widget.instance_id, item => ({...item, size}));
             }}><option value="compact">Компактный</option><option value="wide">Широкий</option></select></label>
+            <label>Подробности при входе<select value={widget.expanded ? 'open' : 'closed'} onChange={event => {
+              const expanded = event.target.value === 'open';
+              change(widget.instance_id, item => ({...item, expanded}));
+            }}><option value="closed">Свёрнуты</option><option value="open">Развёрнуты</option></select></label>
             {definition?.filters.map(field => {
               const current = widget.filters[field] || '';
               const available = options[field];
@@ -268,7 +275,7 @@ function Settings({ layout, edit, update, busy, problem, save, accept, api }: {
                 return {...item, filters};
               });
               return <label key={field}>{labels[field] || field}{available ? <select name={name} value={current} onChange={event => onChange(event.target.value)}>
-                <option value="">Любой</option>
+                <option value="">{field === 'period_scope' ? 'По умолчанию' : 'Любой'}</option>
                 {current && !available.some(option => String(option.id) === current) && <option value={current}>Текущее значение · {current}</option>}
                 {available.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
               </select> : <input name={name} type={dateFilters.has(field) ? 'date' : 'text'}
@@ -370,9 +377,9 @@ export function AdminToday({api, navigate, search, identityId, isTeacher}: Today
     && (!loaded || saved.revision >= loaded.revision) ? saved : loaded;
   const [notice, setNotice] = useState('');
 
-  const journalReturnTo = todayPath(layout?.selected_day || pinnedDay);
   const [previewSelection, setPreviewSelection] = useState<Record<string, {id: string; base: string}>>({});
   const [schoolView, setSchoolView] = useState<Record<string, boolean>>({});
+  const [comparisons, setComparisons] = useState<Record<string, ComparisonMode>>({});
   const paths = useMemo(() => {
     const byWidget: Record<string, string[]> = {};
     for (const [href, widgets] of Object.entries(layout?.requests || {})) {
@@ -389,8 +396,12 @@ export function AdminToday({api, navigate, search, identityId, isTeacher}: Today
     const day = widget.filters.day || layout?.selected_day;
     return day ? [[widget.instance_id, '/api/teacher/schedule?start_day=' + encodeURIComponent(day)]] : [];
   })), [layout, paths, isTeacher, identityId, schoolView]);
+  const comparisonPaths = Object.fromEntries(Object.entries(comparisons).flatMap(([id, mode]) => {
+    const base = paths[id]?.find(href => href.startsWith(dayEndpoint + '?'));
+    return base && mode !== 'template' ? [[id, base + '&compare=' + mode]] : [];
+  }));
   const sourcePaths = editing ? [] : [...new Set([
-    ...Object.keys(layout?.requests || {}), ...Object.values(personalPaths), ...Object.values(resolvedPreview),
+    ...Object.keys(layout?.requests || {}), ...Object.values(personalPaths), ...Object.values(resolvedPreview), ...Object.values(comparisonPaths),
   ])];
   const data = useSources(api, sourcePaths, dashboardRevision);
   const dayReport = data<DayReport>(sourcePaths.find(href => href === withDay(dayEndpoint, layout?.selected_day)));
@@ -398,6 +409,7 @@ export function AdminToday({api, navigate, search, identityId, isTeacher}: Today
 
   function body(widget: Widget) {
     const hrefs = paths[widget.instance_id] || [];
+    const returnTo = '/admin?' + new URLSearchParams({...(layout?.selected_day ? {day:layout.selected_day} : {}), return_widget:widget.instance_id});
     const sourceDay = panelSource<DayReport>(data, hrefs, dayEndpoint);
     const sourceJournal = panelSource<JournalReport>(data, hrefs, journalsEndpoint);
     const retry = reloadCards;
@@ -407,34 +419,45 @@ export function AdminToday({api, navigate, search, identityId, isTeacher}: Today
         schoolView={Boolean(schoolView[widget.instance_id])}
         linkView={() => setSchoolView(current => ({...current, [widget.instance_id]: !current[widget.instance_id]}))}
         identityId={identityId} navigate={navigate} returnTo={returnTo} today={layout?.school_day || day.day}
-        selectedDay={layout?.selected_day} now={now} refresh={retry} />}</SourceView>;
-    if (widget.type === 'day_changes') return <SourceView source={sourceDay} label="Изменения расписания временно недоступны." retry={retry}>{day =>
-      <ChangesBody data={day} navigate={navigate} returnTo={returnTo} selectedDay={layout?.selected_day} />}</SourceView>;
+        selectedDay={layout?.selected_day} now={now} refresh={retry} expanded={widget.expanded} />}</SourceView>;
+    if (widget.type === 'day_changes') {
+      const comparison = comparisons[widget.instance_id] || 'template';
+      const alternate = comparisonPaths[widget.instance_id];
+      const requested = alternate ? data<DayReport>(alternate) : sourceDay;
+      return <SourceView source={{...requested, data:requested.data || sourceDay.data}}
+        label="Изменения расписания временно недоступны." retry={retry}>{day =>
+        <ChangesBody data={day} navigate={navigate} returnTo={returnTo} selectedDay={layout?.selected_day} comparison={comparison}
+          expanded={widget.expanded} setComparison={mode => setComparisons(current => ({...current, [widget.instance_id]:mode}))} />}</SourceView>;
+    }
     if (widget.type === 'attention') return <>
       <SourceView source={sourceDay} label="Проверка расписания временно недоступна." retry={retry}>{day =>
-        <>{day.day !== layout?.selected_day && <p className="today-note">{dayText(day.day, true)}</p>}<DayProblems data={day} navigate={navigate} returnTo={returnTo} /></>}</SourceView>
-      {hrefs.includes(journalsEndpoint) && <SourceView source={sourceJournal} label="Состояние журналов временно недоступно." retry={retry}>{journals =>
-        <JournalBody data={journals} navigate={navigate} returnTo={journalReturnTo} issuesOnly />}</SourceView>}
+        <>{day.day !== layout?.selected_day && <p className="today-note">{dayText(day.day, true)}</p>}<DayProblems data={day} navigate={navigate} returnTo={returnTo} expanded={widget.expanded} /></>}</SourceView>
+      {hrefs.some(href => href.split('?')[0] === journalsEndpoint) && <SourceView source={sourceJournal} label="Состояние журналов временно недоступно." retry={retry}>{journals =>
+        <JournalBody data={journals} href={hrefs.find(href => href.split('?')[0] === journalsEndpoint)} navigate={navigate} returnTo={returnTo} issuesOnly expanded={widget.expanded} />}</SourceView>}
     </>;
     if (widget.type === 'next_week_drafts') {
       const href = hrefs[0];
       return <SourceView source={data<DraftReport>(href)} label="Черновики следующей недели временно недоступны." retry={retry}>{drafts =>
-        <DraftBody data={drafts} preview={data<DraftReport>(resolvedPreview[widget.instance_id])} navigate={navigate} select={id => {
+        <DraftBody data={drafts} preview={data<DraftReport>(resolvedPreview[widget.instance_id])} navigate={navigate} expanded={widget.expanded} select={id => {
           if (previewSelection[widget.instance_id]?.id === id) reloadCards();
           setPreviewSelection(current => ({...current, [widget.instance_id]: {id, base: href}}));
         }} />}</SourceView>;
     }
     if (widget.type === 'journals') return <SourceView source={sourceJournal} label="Журналы временно недоступны." retry={retry}>{journals =>
-      <JournalBody data={journals} href={hrefs[0]} navigate={navigate} returnTo={journalReturnTo} />}</SourceView>;
+      <JournalBody data={journals} href={hrefs[0]} navigate={navigate} returnTo={returnTo} expanded={widget.expanded} settings={todayPath(pinnedDay, true)} />}</SourceView>;
     if (widget.type === 'occupied_rooms') return <SourceView source={sourceDay} label="Сведения о кабинетах временно недоступны." retry={retry}>{day =>
       <><p className="today-note">{dayText(day.day, true)}</p>
-        <p>{!day.publication.published ? 'Неделя не опубликована.' : day.rooms.occupied.length
-          ? day.rooms.occupied.join(', ') : 'В опубликованном дне кабинеты не назначены.'}</p>
+        <p>{!day.publication.published ? day.publication.origin === 'withdrawn' ? 'Публикация недели отозвана.' : 'Неделя не опубликована.' : day.rooms.occupied.length
+          ? `Кабинетов занято · ${day.rooms.occupied.length}` : 'В опубликованном дне кабинеты не назначены.'}</p>
+        <WidgetDetails total={day.rooms.occupied.length} label="Назначенные кабинеты" expanded={widget.expanded}>
+          {limit => <p>{day.rooms.occupied.slice(0, limit).join(', ')}</p>}
+        </WidgetDetails>
         <p className="today-note">Полнота справочника помещений не подтверждена.</p>
         {day.publication.published && <Link href={publishedPath(day.publication, day.day, undefined, returnTo)} navigate={navigate}>Открыть расписание</Link>}
       </>}</SourceView>;
     return <SourceView source={data<LoadReport>(hrefs[0])} label="Нагрузка временно недоступна." retry={retry}>{load =>
-      <LoadBody data={load} href={hrefs[0]} report={widget.type === 'teacher_load' ? 'teachers' : 'classes'} navigate={navigate} />}</SourceView>;
+      <LoadBody data={load} href={hrefs[0]} report={widget.type === 'teacher_load' ? 'teachers' : 'classes'} navigate={navigate}
+        returnTo={returnTo} expanded={widget.expanded} />}</SourceView>;
   }
 
   const displayDay = layout?.selected_day || pinnedDay;
@@ -471,7 +494,8 @@ export function AdminToday({api, navigate, search, identityId, isTeacher}: Today
         const Icon = icons[widget.type] || LayoutGrid;
         const title = widget.type === 'operational_day' && isTeacher && !schoolView[widget.instance_id]
           ? 'Моё расписание' : layout.catalog[widget.type]?.title || 'Виджет временно недоступен';
-        return <section className={`today-panel today-panel--${widget.size}`} key={widget.instance_id} aria-label={title}>
+        return <section className={`today-panel today-panel--${widget.size}`} key={widget.instance_id} aria-label={title}
+          data-admin-scroll-anchor={`widget:${widget.instance_id}`}>
           <div className="today-panel-heading"><Icon size={20} aria-hidden="true"/><h2>{title}</h2></div>
           {body(widget)}
         </section>;
@@ -489,12 +513,18 @@ export function OperationalRecord({ api, navigate, search }: Pick<TodayProps, 'a
   const edition = params.get('edition');
   const record = params.get('record');
   const remarks = params.get('view') === 'remarks';
+  const showProblems = params.get('view') === 'problems';
+  const showChanges = params.get('view') === 'changes';
+  const mode = params.get('compare');
+  const comparison: ComparisonMode = mode === 'revision' || mode === 'calendar' ? mode : 'template';
   const requestedReturn = params.get('return_to');
   const validDay = day && isDay(day) ? day : undefined;
   const analyticsReturn = requestedReturn && /^\/admin\/analytics(?:\?|$)/.test(requestedReturn) ? requestedReturn : undefined;
-  const returnTo = analyticsReturn || (requestedReturn && /^\/admin(?:\?day=\d{4}-\d{2}-\d{2})?$/.test(requestedReturn) ? requestedReturn : todayPath(validDay));
-  const path = validDay && (remarks || edition && record) ? dayEndpoint + '?' + new URLSearchParams({
+  const returnTo = analyticsReturn || (adminTodayReturnPath(requestedReturn) || todayPath(validDay));
+  const path = validDay && (remarks || showProblems || showChanges || edition && record) ? dayEndpoint + '?' + new URLSearchParams({
     day: validDay, ...(edition ? {edition} : {}), ...(record ? {record} : {}),
+    ...(mode || showChanges ? {compare:comparison} : {}),
+    ...(params.get('basis_edition') ? {basis_edition:params.get('basis_edition')!} : {}),
   }) : undefined;
   const [revision, setRevision] = useState(0);
   const refresh = () => setRevision(current => current + 1);
@@ -506,13 +536,20 @@ export function OperationalRecord({ api, navigate, search }: Pick<TodayProps, 'a
   return <div className="admin-today">
     <Link href={returnTo} navigate={navigate}><ArrowLeft size={16}/> {analyticsReturn ? 'К отчёту' : 'К рабочему столу'}</Link>
     <section className="today-panel">
-      <h2>{remarks ? 'Замечания к опубликованному дню' : 'Запись опубликованного дня'}</h2>
-      {stale ? <div className="today-source-error"><output>Опубликована новая редакция недели. Откройте день, чтобы увидеть актуальные записи.</output>
+      <h2>{showChanges ? 'Сравнение расписания' : remarks || showProblems ? 'Замечания к опубликованному дню' : 'Запись опубликованного дня'}</h2>
+      {stale ? <div className="today-source-error"><output>Состояние публикации изменилось. Откройте день, чтобы увидеть актуальные записи.</output>
         <Link href={remarks && validDay ? '/admin/operations/day?' + new URLSearchParams({day: validDay, view: 'remarks', return_to: returnTo}) : todayPath(validDay)} navigate={navigate}>
           Открыть текущую редакцию</Link></div>
         : !path ? <p className="today-note">Выберите запись на рабочем столе.</p>
-        : remarks ? <SourceView source={remarkSource} retry={refresh} label="Замечания временно недоступны.">{data =>
-          <DayProblems data={{...data, alerts: data.alerts.filter(alert => alert.code === 'deferred_lesson')}} navigate={navigate} returnTo={returnTo} />}
+        : showChanges ? <SourceView source={remarkSource} retry={refresh} label="Сравнение временно недоступно.">{data =>
+          <ChangesBody data={data} navigate={navigate} returnTo={returnTo} full comparison={comparison} setComparison={value => {
+            params.set('compare', value);
+            navigate('/admin/operations/day?' + params);
+          }}/>
+        }</SourceView>
+        : remarks || showProblems ? <SourceView source={remarkSource} retry={refresh} label="Замечания временно недоступны.">{data =>
+          <DayProblems data={remarks ? {...data, alerts: data.alerts.filter(alert => alert.code === 'deferred_lesson')} : data}
+            navigate={navigate} returnTo={returnTo} full />}
         </SourceView> : <SourceView source={result} retry={refresh} label="Запись временно недоступна.">{data =>
           <RecordBody record={data.record} publication={data.publication} related={data.related || []} day={data.day} returnTo={returnTo} navigate={navigate} />}</SourceView>}
     </section>

@@ -79,7 +79,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(layout["selected_day"], "2026-12-30")
         requests = layout["requests"]
         self.assertEqual(requests["/api/admin/operations/day?day=2026-12-30"], ["today", "attention", "changes"])
-        self.assertEqual(requests["/api/admin/analytics/journals"], ["attention", "journals"])
+        self.assertEqual(requests["/api/admin/analytics/journals?period_scope=current"], ["attention", "journals"])
         self.assertEqual(requests["/api/admin/operations/next-week-drafts?day=2026-12-30"], ["next-week"])
         workload = "/api/admin/analytics/teachers?compact=true&end_day=2027-01-03&start_day=2026-12-28"
         self.assertEqual(requests[workload], ["teachers"])
@@ -88,7 +88,8 @@ class WorkspaceTests(unittest.TestCase):
         headers = {"X-Dev-Auth": "1"}
         widgets = [
             {"instance_id": "class", "type": "class_load", "filters": {"group_id": "class-7"}},
-            {"instance_id": "first", "type": "journals", "filters": {"grade": "07", "subject": "Информатика"}},
+            {"instance_id": "first", "type": "journals", "expanded": True,
+             "filters": {"grade": "07", "subject": "Информатика", "period_scope": "archive"}},
             {"instance_id": "second", "type": "journals", "filters": {"grade": "8", "subject": "Информатика"}},
         ]
         for kind, filters in (("class_load", {"end_day": "2026-11-29"}),
@@ -102,6 +103,9 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         layout = response.json()
         self.assertEqual(layout["widgets"][1]["filters"]["grade"], "7")
+        saved = self.client.get(self.path, headers=headers).json()["widgets"][1]
+        self.assertIs(saved["expanded"], True)
+        self.assertEqual(saved["filters"]["period_scope"], "archive")
         self.assertEqual(list(layout["requests"].values()), [["class"], ["first"], ["second"]])
         with patch.dict("os.environ", {"SCHEDULE_BACKEND": "canonical"}):
             for request in layout["requests"]:

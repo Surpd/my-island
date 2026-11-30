@@ -70,6 +70,37 @@ class ClassLoadTests(TestCase):
             large_roster_calls = execute.call_count
         self.assertLessEqual(large_roster_calls, small_roster_calls + 1)
 
+    def test_cancelled_only_group_survives_day_week_and_partial_range(self):
+        artifact = self.artifact()
+        group_id = str(self.math_group["id"])
+        class_id = str(self.base_group["id"])
+        artifact["blocks"][self.block_key]["assignments"][0]["metadata"] = {
+            "audience_rule": {"kind": "groups", "class_group_id": class_id},
+        }
+        import_canonical_artifact(self.database, artifact)
+        patches = [{"block_key": self.block_key, "change_kind": "cancelled"}]
+        materialize_effective_week(self.database, self.version_id, "2026-09-07", patches)
+        materialize_effective_week(self.database, self.version_id, "2026-09-14", patches)
+
+        def find(result, key=group_id):
+            return next(group for group in result["groups"] if group["group_id"] == key)
+
+        one_day = self.known_report("2026-09-07")
+        one_week = self.known_report("2026-09-07", "2026-09-13", compact=True)
+        span = self.known_report("2026-09-07", "2026-09-20")
+        partial = self.known_report("2026-09-07", "2026-09-27")
+        for report, cancelled_count in ((one_day, 1), (one_week, 1), (span, 2)):
+            group = find(report)
+            self.assertEqual((group["coverage_status"], group["lesson_count"], group["scheduled_minutes"]), ("complete", 0, 0))
+            self.assertEqual(group["change_counts"]["cancelled"], cancelled_count)
+        self.assertEqual(find(one_day, class_id)["change_counts"]["cancelled"], 1)
+        self.assertEqual(find(one_day)["daily_counts"], {"2026-09-07": {"lessons": 0, "activities": 0, "cancelled": 1}})
+        self.assertEqual(find(span)["items"], [])
+        self.assertEqual([item["date"] for item in find(span)["cancellations"]], ["2026-09-07", "2026-09-14"])
+        self.assertEqual(find(span)["cancellations"][0]["provenance"]["sources"][0]["block_key"], self.block_key)
+        self.assertIsNone(find(partial)["lesson_count"])
+        self.assertEqual(find(partial)["change_counts"]["cancelled"], 2)
+
     def test_three_parallel_groups_common_period_pause_optional_and_unstaffed_lessons(self):
         klass = str(self.base_group["id"])
         tracks = [str(self.database.create_group(f"Track {i}", "instructional", base_class_name="9A",
@@ -122,7 +153,7 @@ class ClassLoadTests(TestCase):
         materialize_effective_week(self.database,self.version_id,"2026-12-28")
         materialize_effective_week(self.database,self.version_id,"2027-01-04")
         with self.database.connection() as conn:
-            conn.execute("INSERT INTO schedule_publication_heads VALUES(?,?,?,?,?)",
+            conn.execute("INSERT INTO schedule_publication_heads(scope_key,published_id,version_id,revision,updated_at) VALUES(?,?,?,?,?)",
                          ("week:2027-01-04","broken",self.version_id,1,"2027-01-04"))
         result = class_load_analytics(self.database,"2026-12-28","2027-01-17")
         self.assertEqual(result["status"],"partial")

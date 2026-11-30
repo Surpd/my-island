@@ -7,6 +7,7 @@ import { activityLabels, analyticsUrl, formatLabels, groupLabel, groupTypes, per
 import { Teachers, Classes } from './admin-analytics-schedule';
 import { Journals } from './admin-analytics-journals';
 import { journalPeriodNameWithNumber, journalPeriodNumbers } from './student-journal-view';
+import { adminTodayReturnPath } from './admin-route-view';
 import './admin-analytics.css';
 
 type Props = {request: AnalyticsApi; navigate: Navigate; search: string; active?: boolean};
@@ -20,6 +21,7 @@ type JournalFilterRow = {source_id: string | number; grade: number; subject: str
 type FilterOptions = {groups: Option[]; groupTypes: Option[]; trajectories: Option[]; journals?: JournalFilterRow[]};
 const reports: Record<Report, string> = {teachers: 'Преподаватели', classes: 'Классы и группы', journals: 'Журналы'};
 const optionsFrom = (labels: Record<string, string>) => Object.entries(labels).map(([value, label]) => ({value, label}));
+const returnContext = (params: URLSearchParams) => selectQuery(params, ['return_to', 'return_widget']);
 
 function FilterSelect({name, label, current, options, empty, currentLabel}: {
   name: string; label: string; current: string | null; options: Option[]; empty: string; currentLabel?: string;
@@ -45,7 +47,7 @@ function ReportFilters({report, params, options, navigate}: {
   const end = params.get(report === 'journals' ? 'end' : 'end_day');
   const grade = params.get('grade');
   const availableGroups = options.journals?.filter(row => !source || String(row.source_id) === source);
-  function journalOptions(field: 'subject' | 'academic_year' | 'group_marker', labelFor: (value: string) => string = value => value) {
+  function journalOptions(field: 'academic_year' | 'group_marker', labelFor: (value: string) => string = value => value) {
     const rows = field === 'group_marker' ? availableGroups : options.journals;
     return [...new Set(rows?.map(item => item[field]))].filter((value): value is string => Boolean(value))
       .sort((a, b) => a.localeCompare(b, 'ru', {numeric: true})).map(value => ({value, label: labelFor(value)}));
@@ -59,6 +61,12 @@ function ReportFilters({report, params, options, navigate}: {
       else next.delete(name);
     }
     next.delete('offset');
+    if (report === 'journals' && !source && options.journals?.length && next.get('subject') &&
+      ['grade', 'term_number', 'academic_year'].some(key => next.get(key) !== params.get(key)) &&
+      !options.journals.some(row => row.subject === next.get('subject') &&
+        (!next.get('grade') || String(row.grade) === next.get('grade')) &&
+        (!next.get('academic_year') || row.academic_year === next.get('academic_year')) &&
+        (!next.get('term_number') || String(row.term_number) === next.get('term_number')))) next.delete('subject');
     const first = next.get(report === 'journals' ? 'start' : 'start_day');
     const last = next.get(report === 'journals' ? 'end' : 'end_day');
     if (first && last && (first > last || report !== 'journals' && Date.parse(last) - Date.parse(first) >= 366 * 86400000)) {
@@ -68,11 +76,11 @@ function ReportFilters({report, params, options, navigate}: {
     setValidation('');
     if (analyticsUrl(next) !== analyticsUrl(params)) navigate(analyticsUrl(next));
   }
-  return <form className="analytics-filters" onSubmit={submit}>
+  return <form className="analytics-filters" action="/admin/analytics" method="get" onSubmit={submit}>
+    <input type="hidden" name="report" value={report} />
     {report === 'journals' ? <>
       {!source && <>
         <FilterSelect name="grade" label="Класс" current={grade} options={Array.from({length: 11}, (_, i) => ({value: String(i + 1), label: String(i + 1) + ' класс'}))} empty="Все классы" />
-        <FilterSelect name="subject" label="Предмет" current={params.get('subject')} options={journalOptions('subject')} empty="Все предметы" />
         <FilterSelect name="academic_year" label="Учебный год" current={params.get('academic_year')} options={journalOptions('academic_year')} empty="Все учебные годы" />
         <FilterSelect name="term_number" label="Учебный период" current={params.get('term_number')} options={(grade ? journalPeriodNumbers(Number(grade)) : [1, 2, 3]).map(value => ({value: String(value), label: grade ? journalPeriodNameWithNumber(Number(grade), value) : 'Период ' + value}))} empty="Все периоды" />
       </>}
@@ -91,7 +99,7 @@ function ReportFilters({report, params, options, navigate}: {
       </>}
     </>}
     <button className="admin-button admin-button--primary analytics-apply" type="submit">Применить</button>
-    <button className="admin-button admin-button--quiet analytics-apply" type="button" onClick={() => navigate(analyticsUrl({report}))}><RefreshCw size={14} /> Сбросить</button>
+    <button className="admin-button admin-button--quiet analytics-apply" type="button" onClick={() => navigate(analyticsUrl({report, ...returnContext(params)}))}><RefreshCw size={14} /> Сбросить</button>
     {validation && <p role="alert" className="analytics-validation">{validation}</p>}
   </form>;
 }
@@ -105,14 +113,19 @@ export function AdminAnalytics({request, navigate, search, active = true}: Props
   const params = useMemo(() => {
     const values = new URLSearchParams(query);
     values.set('report', report);
-    if (report !== 'journals') {
+    if (report === 'journals') {
+      const scope = values.get('period_scope');
+      if (scope !== 'current' && scope !== 'archive' && scope !== 'all')
+        values.set('period_scope', values.has('academic_year') || values.has('term_number') ? 'all' : 'current');
+    } else {
       if (!values.get('start_day')) values.set('start_day', week.start_day);
       if (!values.get('end_day')) values.set('end_day', query.get('start_day') || week.end_day);
     }
     return values;
   }, [query, report, week.start_day, week.end_day]);
   const groupData = useAnalyticsRequest<{items: Group[]}>(request, report === 'journals' ? null : '/api/admin/groups?include_archived=true', false);
-  const journalData = useAnalyticsRequest<{items: JournalFilterRow[]}>(request, report === 'journals' ? '/api/admin/analytics/journals/filters' : null, false);
+  const journalData = useAnalyticsRequest<{items: JournalFilterRow[]; current_academic_year?: string | null}>(request,
+    report === 'journals' ? '/api/admin/analytics/journals/filters?period_scope=' + (params.get('source_id') ? 'all' : params.get('period_scope')) : null, false);
   const groups = groupData.data?.items || [];
   const options = {
     journals: journalData.data?.items,
@@ -123,7 +136,7 @@ export function AdminAnalytics({request, navigate, search, active = true}: Props
       .filter(Boolean).map(value => ({value, label: value.split('/').join(' · ')})),
   };
   const debts = params.get('view') === 'debts';
-  const todayReturn = params.get('return_to');
+  const todayReturn = adminTodayReturnPath(params.get('return_to'));
   const returnField = report === 'journals' ? params.get('source_id') && 'source_id' : report === 'teachers' ? params.get('teacher_id') && 'teacher_id' : params.get('group_id') && 'group_id';
   const returnLabel = {teachers: 'К списку преподавателей', classes: 'К списку классов и групп', journals: 'К общему отчёту журналов'}[report];
   const start = params.get(report === 'journals' ? 'start' : 'start_day');
@@ -141,12 +154,12 @@ export function AdminAnalytics({request, navigate, search, active = true}: Props
         if (report === key) return;
         const dates = key !== 'journals' && report !== 'journals' ? selectQuery(params, ['start_day', 'end_day']) : {};
         setFiltersOpen(false);
-        navigate(analyticsUrl({report: key, ...dates}));
+        navigate(analyticsUrl({report: key, ...dates, ...returnContext(params)}));
       }} key={key}>{label}</button>
     )}</nav>
     {returnField && <button type="button" className="admin-back" onClick={() => navigate(analyticsUrl(params, {[returnField]: null, offset: null}))}>
       <ArrowLeft size={15} /> {returnLabel}</button>}
-    {todayReturn && /^\/admin(?:\?day=\d{4}-\d{2}-\d{2})?$/.test(todayReturn) && <button type="button" className="admin-back" onClick={() => navigate(todayReturn)}>
+    {todayReturn && <button type="button" className="admin-back" onClick={() => navigate(todayReturn)}>
       <ArrowLeft size={15} /> К рабочему столу</button>}
     <section className="analytics-section admin-panel">
       <div className="analytics-section-heading analytics-filter-heading"><h2>Фильтры</h2>
@@ -154,7 +167,8 @@ export function AdminAnalytics({request, navigate, search, active = true}: Props
           aria-expanded={filtersOpen} onClick={() => setFiltersOpen(value => !value)}>
           {filtersOpen ? 'Свернуть фильтры' : 'Настроить фильтры'} <ChevronDown size={15} />
         </button>
-        <small>{debts ? 'Итог за учебный период' : periodText(start, end)}</small></div>
+        <small>{debts ? 'Итог за учебный период' : report === 'journals' && params.get('period_scope') === 'current' && !start && !end
+          ? ['Текущие учебные периоды', journalData.data?.current_academic_year].filter(Boolean).join(' · ') : periodText(start, end)}</small></div>
       {activeFilters.some(Boolean) && <p className="analytics-filter-current">{activeFilters.filter(Boolean).join(' · ')}</p>}
       {report === 'journals' && !params.get('source_id') && <search className="analytics-subject-quick" aria-label="Фильтр по предмету">
         <label htmlFor="analytics-quick-subject">Предмет</label><select id="analytics-quick-subject" name="subject" value={params.get('subject') || ''} onChange={event => navigate(analyticsUrl(params, {subject: event.target.value, offset: null}))}>

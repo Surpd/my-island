@@ -41,7 +41,7 @@ PUBLICATION_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS schedule_publication_heads (
         scope_key TEXT PRIMARY KEY, published_id TEXT NOT NULL,
         version_id TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision > 0),
-        updated_at TEXT NOT NULL)""",
+        updated_at TEXT NOT NULL, withdrawn BOOLEAN NOT NULL DEFAULT FALSE)""",
     """CREATE TABLE IF NOT EXISTS schedule_constructor_publications (
         id TEXT PRIMARY KEY, draft_id TEXT NOT NULL, draft_revision INTEGER NOT NULL,
         scope_kind TEXT NOT NULL CHECK(scope_kind IN ('template','week')),
@@ -52,6 +52,12 @@ PUBLICATION_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS schedule_publication_receipts (
         operation_id TEXT PRIMARY KEY, actor_key TEXT NOT NULL, request_hash TEXT NOT NULL,
         result_json TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS schedule_week_publication_withdrawals (
+        scope_key TEXT NOT NULL REFERENCES schedule_publication_heads(scope_key),
+        revision BIGINT NOT NULL CHECK(revision > 0), source_head_revision BIGINT NOT NULL CHECK(source_head_revision >= 0),
+        source_publication_id TEXT REFERENCES schedule_constructor_publications(id), effective_week_id TEXT NOT NULL,
+        version_id TEXT NOT NULL, actor_user_id TEXT NOT NULL, withdrawn_at TEXT NOT NULL, reason TEXT NOT NULL,
+        PRIMARY KEY (scope_key, revision))""",
     "CREATE INDEX IF NOT EXISTS constructor_publications_scope_idx ON schedule_constructor_publications(scope_key,created_at)",
 )
 
@@ -99,6 +105,9 @@ def initialize_publication_schema(database: Any) -> None:
         for statement in (*PUBLICATION_SCHEMA, *sheet_schema):
             database.execute(connection, statement)
         if not database.database_url:
+            head_columns = database.execute(connection, "PRAGMA table_info(schedule_publication_heads)").fetchall()
+            if not any(row["name"] == "withdrawn" for row in head_columns):
+                database.execute(connection, "ALTER TABLE schedule_publication_heads ADD COLUMN withdrawn BOOLEAN NOT NULL DEFAULT FALSE")
             columns = database.execute(connection, "PRAGMA table_info(published_week_sheet_bindings)").fetchall()
             if not any(row["name"] == "delivered_fingerprint" for row in columns):
                 database.execute(connection, "ALTER TABLE published_week_sheet_bindings ADD COLUMN delivered_fingerprint TEXT")
@@ -1151,7 +1160,7 @@ def _build_publication_preview(database: Any, draft_id: str, scope_kind: str, ex
         if entry.get("exclusion_scope") == "cascade":
             entry["reason"] = f"Связанное занятие требует проверки. {entry['reason']}"
     blockers = [issue for issue in diagnostics if issue["severity"] == "critical"]
-    before = (base or {}).get("blocks") or {}
+    before = {} if (head or {}).get("withdrawn") else (base or {}).get("blocks") or {}
     if scope_kind == "week" and effective:
         before = {row["block_key"]: {**row, "assignments": canonical._assignments(database, row.get("canonical_block_id"), row.get("patch") or {})}
                   for row in canonical._block_rows(database, effective["effective_week_id"]) if row.get("change_kind") != "cancelled"}
@@ -1221,7 +1230,9 @@ def _build_publication_preview(database: Any, draft_id: str, scope_kind: str, ex
     result = {"draft_id": draft_id, "draft_revision": draft["revision"], "scope_kind": scope_kind,
               "scope_key": scope_key, "week_start": week_start if scope_kind == "week" else None,
               "base_version_id": base_id or None, "effective_week_id": (effective or {}).get("effective_week_id"),
-              "head_revision": (head or {}).get("revision", 0), "previous_published_id": (head or {}).get("published_id"),
+              "head_revision": (head or {}).get("revision", 0), "previous_withdrawn": bool((head or {}).get("withdrawn")),
+              "previous_published_id": ((head or {}).get("published_id") or
+                  (effective["effective_week_id"] if effective and effective["canonical_status"] in canonical.PUBLISHED_STATUSES else None)),
               "payload_fingerprint": published_source["payload_fingerprint"], "directory_fingerprint": directory.fingerprint,
               "can_publish": not blockers, "blockers": blockers, "deferred": deferred, "diff": diff,
               "diagnostics": diagnostics, "summary": summary, "published_source": published_source,
@@ -1240,12 +1251,14 @@ def _build_publication_preview(database: Any, draft_id: str, scope_kind: str, ex
     return result, blocks, draft
 
 
-def _write_head(database: Any, scope: str, published_id: str, version_id: str, now: str) -> None:
+def _write_head(database: Any, scope: str, published_id: str, version_id: str, now: str, *, clear_withdrawal=False) -> None:
     with database.connection() as connection:
         database.execute(connection, """INSERT INTO schedule_publication_heads(scope_key,published_id,version_id,revision,updated_at)
             VALUES (?,?,?,1,?) ON CONFLICT(scope_key) DO UPDATE SET published_id=excluded.published_id,
             version_id=excluded.version_id,revision=schedule_publication_heads.revision+1,updated_at=excluded.updated_at""",
             (scope, published_id, version_id, now))
+        if clear_withdrawal:
+            database.execute(connection, "UPDATE schedule_publication_heads SET withdrawn=FALSE WHERE scope_key=?", (scope,))
 
 
 def _persist(database: Any, preview: dict[str, Any], blocks: Mapping[str, Any], actor: Any,
@@ -1273,7 +1286,8 @@ def _persist(database: Any, preview: dict[str, Any], blocks: Mapping[str, Any], 
         effective = canonical.materialize_effective_week(database, version_id, preview["week_start"], patches,
             overlay_fingerprint=_hash([publication_id, preview["payload_fingerprint"]]), overlay_observed_at=now)
         published_id = effective["effective_week_id"]
-    _write_head(database, preview["scope_key"], published_id, version_id, now)
+    _write_head(database, preview["scope_key"], published_id, version_id, now,
+                clear_withdrawal=preview.get("previous_withdrawn", False))
     if preview["scope_kind"] == "template":
         readback = canonical.read_canonical_template(database)
         actual = readback["blocks"] if readback else {}
@@ -1383,6 +1397,57 @@ def _run_command(database, operation_id, actor, request, execute):
                 if existing is not None:
                     return existing
         raise
+
+
+def withdraw_week_publication(database: Any, *, week_start: str, expected_head_revision: int,
+                              expected_effective_week_id: str, reason: str, confirmed: bool,
+                              operation_id: str, actor_user_id: Any) -> dict[str, Any]:
+    """Withdraw the matching current edition while keeping its source and export intact."""
+    scope = _scope("week", week_start)
+    week = scope.removeprefix("week:")
+    reason = reason.strip()
+    if not confirmed or not reason or len(reason) > 1000 or not operation_id or actor_user_id is None:
+        raise ValueError("Подтвердите отзыв недели и укажите причину.")
+    request = ("withdraw-week", week, expected_head_revision, expected_effective_week_id, reason)
+
+    def execute(bound):
+        current = canonical.resolve_published_week(bound, week)
+        head = canonical.publication_head(bound, scope)
+        revision = int(head["revision"]) if head else 0
+        if (revision != expected_head_revision or not current.effective
+                or str(current.effective["effective_week_id"]) != expected_effective_week_id):
+            raise PublicationConflict("Действующая версия недели изменилась. Обновите список перед отзывом.")
+        version_id = current.effective["version_id"]
+        now = datetime.now(timezone.utc).isoformat()
+        with bound.connection() as connection:
+            if head:
+                updated = bound.execute(connection, """UPDATE schedule_publication_heads
+                    SET withdrawn=TRUE,revision=revision+1,updated_at=?
+                    WHERE scope_key=? AND revision=? AND published_id=? AND withdrawn IS FALSE
+                    RETURNING revision""", (now, scope, revision, expected_effective_week_id)).fetchone()
+            else:
+                updated = bound.execute(connection, """INSERT INTO schedule_publication_heads
+                    (scope_key,published_id,version_id,revision,updated_at,withdrawn) VALUES (?,?,?,1,?,TRUE)
+                    ON CONFLICT(scope_key) DO NOTHING RETURNING revision""",
+                    (scope, expected_effective_week_id, version_id, now)).fetchone()
+            if updated is None:
+                raise PublicationConflict("Действующая версия недели изменилась. Обновите список перед отзывом.")
+            next_revision = int(updated["revision"])
+            publication_id = current.metadata["publication_id"]
+            bound.execute(connection, """INSERT INTO schedule_week_publication_withdrawals
+                (scope_key,revision,source_head_revision,source_publication_id,effective_week_id,version_id,actor_user_id,
+                 withdrawn_at,reason) VALUES (?,?,?,?,?,?,?,?,?)""",
+                (scope, next_revision, revision, publication_id, expected_effective_week_id, version_id,
+                 str(actor_user_id), now, reason))
+        runtime = canonical.resolve_published_week(bound, week)
+        if runtime.status != "publication_withdrawn" or runtime.effective:
+            raise RuntimeError("Withdrawal readback failed; transaction rolled back")
+        return {"status": runtime.status, "scope_key": scope, "week_start": week, "head_revision": next_revision,
+                "source_head_revision": revision, "source_publication_id": publication_id,
+                "previous_published_id": expected_effective_week_id, "withdrawn_at": now,
+                "runtime_readback": {"verified": True, "block_count": 0, "assignment_count": 0}}
+
+    return _run_command(database, operation_id, actor_user_id, request, execute)
 
 
 def publish_publication(database: Any, draft_id: str, *, scope_kind: str, expected_revision: int,
@@ -1515,9 +1580,11 @@ def preview_restore(database: Any, publication_id: str, *, expected_head_revisio
     target = metadata["blocks"]
     if item["scope_kind"] == "template":
         current = canonical.read_canonical_template(database, head["version_id"])["blocks"]
-    else:
+    elif not head.get("withdrawn"):
         current = {b["block_key"]: {**b, "assignments": canonical._assignments(database, b.get("canonical_block_id"), b.get("patch") or {})}
                    for b in canonical._block_rows(database, head["published_id"]) if b.get("change_kind") != "cancelled"}
+    else:
+        current = {}
     blockers = []
     try:
         archived_source = _checked_published_source(metadata, item["payload_fingerprint"])
@@ -1610,7 +1677,8 @@ def restore_publication(database: Any, publication_id: str, *, expected_head_rev
             raise PublicationConflict("Publication head changed; review before restoring")
         metadata = json.loads(item["metadata"])
         preview = metadata["preview"]
-        preview.update(previous_published_id=head["published_id"], head_revision=head["revision"])
+        preview.update(previous_published_id=head["published_id"], head_revision=head["revision"],
+                       previous_withdrawn=bool(head.get("withdrawn")))
         if item["scope_kind"] == "template":
             preview["base_version_id"] = head["version_id"]
         return _persist(bound, preview, metadata["blocks"], actor_user_id, restored_from=publication_id)

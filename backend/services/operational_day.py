@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from backend.database import Database
 from backend.services import canonical_schedule as canonical
 from backend.services.constructor_publication import preview_publication
+from backend.services.schedule_occurrence_lineage import pair_occurrences
 from backend.services.schedule_rooms import display_room, room_key
 
 
@@ -29,7 +30,7 @@ def _occurrence(assignment, block, index):
     mode = meta.get("day_plan_mode") or "normal"
     activity = assignment.get("activity")
     kind = meta.get("activity_type") or "lesson"
-    if activity == "NO_LESSON" or kind == "lunch" or meta.get("special_mark") in {"no_lesson", "lunch"}:
+    if activity == "NO_LESSON" or kind in {"lunch", "break"} or meta.get("special_mark") in {"no_lesson", "lunch", "break"}:
         return None
     room = display_room(meta.get("room"))
     if mode in {"sdep", "online"} or room_key(room) in {"online", "онлайн"}:
@@ -75,8 +76,8 @@ def _overlaps(occurrences):
 
 
 def _decorate_directory(database, occurrences):
-    groups = sorted({key for row in occurrences for key in row.get("group_ids", [])})
-    teacher_fields = ("teacher_ids", "responsible_teacher_ids", "previous_teacher_ids")
+    groups = sorted({key for row in occurrences for field in ("group_ids", "previous_group_ids") for key in row.get(field, [])})
+    teacher_fields = ("teacher_ids", "responsible_teacher_ids", "previous_teacher_ids", "previous_responsible_teacher_ids")
     teachers = sorted({key for row in occurrences for field in teacher_fields for key in row.get(field, [])})
     labels = {}
     with database.connection() as connection:
@@ -93,6 +94,8 @@ def _decorate_directory(database, occurrences):
                 labels[table].update({row["id"]: dict(row) for row in rows})
     for row in occurrences:
         row["groups"] = [dict(labels["groups"].get(key, {"id": key, "name": None})) for key in row.get("group_ids", [])]
+        if "previous_group_ids" in row:
+            row["previous_groups"] = [dict(labels["groups"].get(key, {"id": key, "name": None})) for key in row["previous_group_ids"]]
         for field in teacher_fields:
             if field in row:
                 row[field.replace("teacher_ids", "teachers")] = [
@@ -110,7 +113,7 @@ def _cross_block_moves(database, blocks, monday):
     """Pair explicit lesson lineage when the overlay cancels and adds different block keys."""
     changed = {"cancelled": defaultdict(list), "added": defaultdict(list)}
     for block in blocks:
-        change = block["change_kind"]
+        change = "added" if block["change_kind"] == "weekly_only" else block["change_kind"]
         if change not in changed or block.get("weekday") is None:
             continue
         patch = block.get("patch") if change == "added" else None
@@ -119,16 +122,114 @@ def _cross_block_moves(database, blocks, monday):
             if item and item["lesson_id"]:
                 interval = {"day": (monday + timedelta(days=block["weekday"])).isoformat(),
                             "start": item["start"], "end": item["end"]}
-                changed[change][item["lesson_id"]].append(interval)
+                changed[change][item["lesson_id"]].append((interval, block["block_key"]))
     pairs = {}
     for lesson_id, previous in changed["cancelled"].items():
         current = changed["added"].get(lesson_id, [])
-        if len(previous) == len(current) == 1 and previous[0] != current[0]:
-            pairs[lesson_id] = previous[0], current[0]
+        if len(previous) == len(current) == 1 and previous[0][0] != current[0][0]:
+            pairs[lesson_id] = previous[0][0], current[0][0], current[0][1]
     return pairs
 
 
-def operational_day(database: Database, selected: date, zone: str) -> dict:
+def _compare_fields(item, previous, interval_changed):
+    changes = []
+    if interval_changed:
+        changes.append("moved")
+        item["previous_interval"] = {key: previous[key] for key in ("day", "start", "end")}
+    if previous["teacher_ids"] != item["teacher_ids"]:
+        changes.append("teacher_replaced")
+        item["previous_teacher_ids"] = previous["teacher_ids"]
+    fields = ("activity", "activity_type", "delivery_mode", "activity_format", "room",
+              "grade_scope", "group_ids", "responsible_teacher_ids")
+    details = [key for key in fields if previous[key] != item[key]]
+    if details:
+        changes.append("changed")
+        item["previous_fields"] = {key: previous[key] for key in details}
+        for field in ("group_ids", "responsible_teacher_ids"):
+            if field in details:
+                item["previous_" + field] = previous[field]
+    if changes:
+        item.update(change=changes[0], changes=changes)
+    return changes
+
+
+def _comparison_snapshot(database, edition):
+    monday = date.fromisoformat(edition.metadata["week_start"])
+    occurrences = {}
+    for block in canonical._block_rows(database, edition.metadata["effective_week_id"]):
+        weekday = block.get("weekday")
+        if weekday not in range(7):
+            continue
+        cancelled = block["change_kind"] == "cancelled"
+        assignments = canonical._assignments(database, block["canonical_block_id"],
+                                               None if cancelled else block.get("patch"))
+        for index, assignment in enumerate(assignments):
+            item = _occurrence(assignment, block, index)
+            if not item:
+                continue
+            item.update(weekday=weekday, day=(monday + timedelta(days=weekday)).isoformat(),
+                        cancelled=cancelled, block_change=block["change_kind"])
+            key = (weekday, item["id"])
+            row = occurrences.setdefault(key, {**item, "lineage": (set(), set(), set())})
+            row["id"] = _record_id("comparison", *key)
+            if item["lesson_id"]:
+                row["lineage"][0].add(("lesson", str(item["lesson_id"])))
+            if item["joint_activity_id"]:
+                row["lineage"][0].add(("joint", str(item["joint_activity_id"])))
+            if assignment.get("id") is not None:
+                row["lineage"][1].add(str(assignment["id"]))
+            cells = frozenset(str(cell.get("coordinate") or cell.get("cell") or "") if isinstance(cell, dict)
+                              else str(cell) for cell in assignment.get("source_cells") or []) - {""}
+            if cells and item["group_ids"]:
+                row["lineage"][2].add((cells, frozenset(item["group_ids"])))
+            for field in ("block_keys", "teacher_ids", "responsible_teacher_ids", "group_ids", "lesson_ids"):
+                row[field] = sorted(set(row[field]) | set(item[field]))
+    return list(occurrences.values())
+
+
+def _publication_comparison(database, current, previous, selected, metadata):
+    if not previous or not previous.effective:
+        metadata.update(status="unavailable", reason="no_comparable_publication")
+        return []
+    metadata["basis"] = previous.metadata
+    before, after = (_comparison_snapshot(database, edition) for edition in (previous, current))
+    active = lambda rows: [row for row in rows if not row["cancelled"]]
+    cancelled = lambda rows: [row for row in rows if row["cancelled"]]
+    pairs, removed, added = pair_occurrences(active(before), active(after))
+    removals, unknown_before, _ = pair_occurrences(removed, cancelled(after))
+    additions, _, unknown_after = pair_occurrences(cancelled(before), added)
+    rows = []
+    weekday = selected.weekday()
+    for left, right in pairs:
+        if weekday not in (left["weekday"], right["weekday"]):
+            continue
+        interval_changed = any(left[key] != right[key] for key in ("weekday", "start", "end"))
+        if _compare_fields(right, left, interval_changed):
+            rows.append(right)
+    for kind, linked, candidates in (("cancelled", removals, unknown_before), ("added", additions, unknown_after)):
+        for _, right in linked:
+            if right["weekday"] == weekday:
+                rows.append({**right, "change": kind, "changes": [kind]})
+        # A new week-specific block carries explicit evidence of addition.
+        # A similarly named lesson elsewhere is not evidence of a match.
+        if kind == "added":
+            for right in list(candidates):
+                if right["block_change"] in {"added", "weekly_only"} and not unknown_before:
+                    candidates.remove(right)
+                    if right["weekday"] == weekday:
+                        rows.append({**right, "change": kind, "changes": [kind]})
+    unmatched = sum(item["weekday"] == weekday for item in (*unknown_before, *unknown_after))
+    metadata["unmatched_count"] = unmatched
+    if unmatched or any(edition.metadata["coverage"] != "complete" for edition in (current, previous)):
+        metadata.update(status="partial", reason="unmatched_or_incomplete")
+    for row in rows:
+        for field in ("lineage", "weekday", "cancelled", "block_change"):
+            del row[field]
+    _decorate_directory(database, rows)
+    return rows
+
+
+def operational_day(database: Database, selected: date, zone: str, compare: str = "template") -> dict:
     edition = canonical.resolve_published_week(database, selected.isoformat())
     monday = date.fromisoformat(edition.metadata["week_start"])
     edition_id = edition.metadata["effective_week_id"]
@@ -142,15 +243,16 @@ def operational_day(database: Database, selected: date, zone: str) -> dict:
         for block in blocks:
             if block.get("weekday") != selected.weekday():
                 continue
-            change = block["change_kind"]
+            change = "added" if block["change_kind"] == "weekly_only" else block["change_kind"]
             assignments = canonical._assignments(database, block["canonical_block_id"],
                                                    None if change == "cancelled" else block.get("patch"))
-            baseline = canonical._assignments(database, block["canonical_block_id"]) if change == "replaced" else []
+            compare_base = change in {"replaced", "moved", "metadata"}
+            baseline = canonical._assignments(database, block["canonical_block_id"]) if compare_base else []
             for index, assignment in enumerate(assignments):
                 item = _occurrence(assignment, block, index)
                 if not item:
                     continue
-                if change == "replaced":
+                if compare_base:
                     matches = [a for a in baseline if item["lesson_id"] and (a.get("metadata") or {}).get("constructor_lesson_id") == item["lesson_id"]]
                     if not matches and len(baseline) == len(assignments) == 1:
                         matches = baseline
@@ -161,26 +263,17 @@ def operational_day(database: Database, selected: date, zone: str) -> dict:
                     if previous is None:
                         item["change"] = "unmatched"
                     else:
-                        changes = []
-                        if (base_block["weekday"], previous["start"], previous["end"]) != (block["weekday"], item["start"], item["end"]):
-                            changes.append("moved")
-                            item["previous_interval"] = {
-                                "day": (monday + timedelta(days=base_block["weekday"])).isoformat(),
-                                "start": previous["start"], "end": previous["end"]}
-                        if previous["teacher_ids"] != item["teacher_ids"]:
-                            changes.append("teacher_replaced")
-                            item["previous_teacher_ids"] = previous["teacher_ids"]
-                        if any(previous[k] != item[k] for k in ("activity", "activity_type", "delivery_mode", "room")):
-                            changes.append("changed")
-                        if changes:
-                            item.update(change=changes[0], changes=changes)
+                        previous["day"] = (monday + timedelta(days=base_block["weekday"])).isoformat()
+                        interval_changed = (base_block["weekday"], previous["start"], previous["end"]) != (
+                            block["weekday"], item["start"], item["end"])
+                        _compare_fields(item, previous, interval_changed)
                 elif change in {"cancelled", "added"}:
                     item["change"] = change
                     move = cross_block_moves.get(item["lesson_id"])
                     if move and change == "added":
                         item.update(change="moved", changes=["moved"], previous_interval=move[0])
                     elif move:
-                        item["replacement_interval"] = move[1]
+                        item.update(replacement_interval=move[1], replacement_block_key=move[2])
                 existing = items.get(item["id"])
                 if existing:
                     for field in ("block_keys", "teacher_ids", "responsible_teacher_ids", "previous_teacher_ids",
@@ -205,7 +298,7 @@ def operational_day(database: Database, selected: date, zone: str) -> dict:
                                "reasons": record.get("diagnostic_codes") or []})
         alerts.extend(_overlaps(items.values()))
     else:
-        alerts.append({"code": edition.metadata["origin"] if edition.metadata["origin"] == "broken_head" else "no_published_week",
+        alerts.append({"code": edition.metadata["origin"] if edition.metadata["origin"] in {"broken_head", "withdrawn"} else "no_published_week",
                        "id": _record_id("no_publication", selected.isoformat())})
     for row in items.values():
         for group in row["groups"]:
@@ -214,13 +307,36 @@ def operational_day(database: Database, selected: date, zone: str) -> dict:
     for row in [*items.values(), *alerts]:
         params = {"day": selected.isoformat(), "edition": edition_id or "unpublished", "record": row["id"]}
         row["href"] = "/api/admin/operations/day?" + urlencode(params)
+    comparison = {"mode": compare, "status": "available" if edition.effective else "unavailable"}
+    change_items = []
+    if edition.effective:
+        if compare == "template":
+            comparison["basis"] = {"base_version_id": edition.metadata["base_version_id"]}
+            change_items = [row for row in items.values() if row["change"] != "unchanged"
+                            and (row.get("replacement_interval") or {}).get("day") != selected.isoformat()]
+            change_items = [{**row, "change": "moved", "changes": ["moved"]} if row.get("replacement_interval") else {**row}
+                            for row in change_items]
+            if edition.metadata["coverage"] != "complete" or any(row["change"] == "unmatched" for row in change_items):
+                comparison.update(status="partial", reason="unmatched_or_incomplete")
+        else:
+            previous = (canonical.previous_published_week(database, edition) if compare == "revision" else
+                        canonical.resolve_published_week(database, (selected - timedelta(days=7)).isoformat())
+                        if (selected - date.min).days >= 7 else None)
+            change_items = _publication_comparison(database, edition, previous, selected, comparison)
+        for row in change_items:
+            params = {"day": selected.isoformat(), "edition": edition_id, "record": row["id"], "compare": compare}
+            basis_edition = comparison.get("basis", {}).get("effective_week_id")
+            if basis_edition:
+                params["basis_edition"] = basis_edition
+            row["href"] = "/api/admin/operations/day?" + urlencode(params)
     scheduled = [item for item in items.values() if item["change"] != "cancelled"]
     return {"day": selected.isoformat(), "timezone": zone, "week_days": [(monday + timedelta(days=i)).isoformat() for i in range(7)],
             "publication": edition.metadata, "status": edition.status,
             "scheduled_count": len(scheduled) if edition.effective else None,
             "rooms": {"catalog_coverage": "unknown", "occupied": sorted({room_key(x["room"]) for x in scheduled if x["room"]})},
             "items": sorted(items.values(), key=lambda x: (canonical._clock_minutes(x["start"]) if x["duration_minutes"] else 1440, x["id"])),
-            "alerts": alerts}
+            "alerts": alerts, "comparison": comparison,
+            "change_items": sorted(change_items, key=lambda row: (row["start"], row["id"]))}
 
 
 def next_week_drafts(source: Database, store: Database, selected: date, draft_id: str | None = None):

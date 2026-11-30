@@ -42,7 +42,7 @@ export function hasCampusLessonDetails(activity: CampusActivity, extra?: unknown
     || activity.description || activity.change_kind);
 }
 
-export function CampusLessonRow({ activity, title, start, end, group, notice, open }: {
+export function CampusLessonRow({ activity, title, start, end, group, notice, open, recordKey }: {
   activity: CampusActivity;
   title: string;
   start: string;
@@ -50,6 +50,7 @@ export function CampusLessonRow({ activity, title, start, end, group, notice, op
   group?: string | null;
   notice?: string;
   open?: () => void;
+  recordKey?: string;
 }) {
   const type = activityType(activity);
   const role = practiceRole(activity);
@@ -71,8 +72,8 @@ export function CampusLessonRow({ activity, title, start, end, group, notice, op
     {open ? <ChevronRight className="campus-lesson-card__arrow" size={18} aria-hidden="true" /> : null}
   </>;
   return open
-    ? <button type="button" className="campus-lesson-card" aria-label={`Подробности занятия: ${title}, ${time}`} onClick={open}>{content}</button>
-    : <article className="campus-lesson-card">{content}</article>;
+    ? <button type="button" className="campus-lesson-card" data-harbor-record={recordKey} aria-label={`Подробности занятия: ${title}, ${time}`} onClick={open}>{content}</button>
+    : <article className="campus-lesson-card" data-harbor-record={recordKey}>{content}</article>;
 }
 
 export function CampusLessonDetail({ activity, title, date, start, end, group, notice, actions }: {

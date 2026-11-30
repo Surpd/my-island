@@ -297,3 +297,13 @@
 .harbor[data-text="large"] :is(.student-schedule-lesson div > span, .student-schedule-event div > span, .student-schedule-conflict div > span, .student-schedule-lesson small, .lesson-card__body > span, .student-subject-copy small, .student-subject-status, .student-assessment small, .student-journal-header p, .student-journal-more, .student-result, .student-journal-summaries, .panel-date, .day-picker button, .campus-period label, .campus-period button, .context-link, .student-journals-heading select, .profile-section, .group-card span, .sync-summary, .campus-day-mode span, .student-schedule-sdep span) { font-size: .86em; }
 
 .harbor-daybook-head h1::first-letter { text-transform: uppercase; }
+
+.harbor .harbor-teacher-work-tabs {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin-bottom: 10px;
+  padding-bottom: 4px;
+  background: var(--harbor-paper);
+  box-shadow: 0 -12px var(--harbor-paper);
+}

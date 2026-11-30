@@ -14,6 +14,7 @@ class Widget(BaseModel):
                   "teacher_load", "class_load", "journals", "occupied_rooms"]
     size: Literal["compact", "wide"] = "compact"
     filters: dict[str, str] = Field(default_factory=dict)
+    expanded: bool | None = None
 
     @model_validator(mode="after")
     def validate_filters(self):
@@ -30,6 +31,8 @@ class Widget(BaseModel):
         first, last = self.filters.get("start"), self.filters.get("end")
         if first and last and first > last:
             raise ValueError("Invalid journal date interval")
+        if "period_scope" in self.filters and self.filters["period_scope"] not in {"current", "archive", "all"}:
+            raise ValueError("Invalid journal period scope")
         for key, minimum, maximum in (("grade", 1, 11), ("term_number", 1, 4)):
             if key in self.filters:
                 value = int(self.filters[key])
@@ -62,7 +65,7 @@ REGISTRY = {
     "attention": {"endpoint": DAY_ENDPOINT, "filters": ["day"],
                   "title": "Требует внимания", "description": "Пересечения, отложенные занятия, публикация и состояние журналов."},
     "day_changes": {"endpoint": DAY_ENDPOINT, "filters": ["day"],
-                    "title": "Изменения сегодня", "description": "Замены, переносы и отмены в опубликованной неделе."},
+                    "title": "Отличия в расписании", "description": "Замены, переносы и отмены по выбранному основанию сравнения."},
     "next_week_drafts": {"endpoint": "/api/admin/operations/next-week-drafts", "filters": ["day"],
                          "title": "Следующая неделя", "description": "Черновики и готовность каждого варианта к публикации."},
     "teacher_load": {"endpoint": "/api/admin/analytics/teachers", "filters": ["start_day", "end_day", "teacher_id",
@@ -70,10 +73,10 @@ REGISTRY = {
                      "title": "Нагрузка преподавателей", "description": "Нагрузка по расписанию и изменения относительно базового плана."},
     "class_load": {"endpoint": "/api/admin/analytics/classes",
                    "filters": ["start_day", "end_day", "group_id", "group_type", "trajectory"],
-                   "title": "Нагрузка классов", "description": "Время обязательных занятий выбранного класса или группы."},
+                   "title": "Нагрузка классов", "description": "Уроки, другие занятия и отмены по классам и группам."},
     "journals": {"endpoint": JOURNALS_ENDPOINT, "filters": ["grade", "subject", "academic_year", "term_number",
-                                                         "group_marker", "start", "end"],
-                 "title": "Журналы", "description": "Заполненность, подтверждённые долги и состояние синхронизации."},
+                                                         "group_marker", "start", "end", "period_scope"],
+                 "title": "Журналы", "description": "Последняя успешная загрузка, ошибки и строки без сопоставления."},
     "occupied_rooms": {"endpoint": DAY_ENDPOINT, "filters": ["day"],
                        "title": "Занятые кабинеты", "description": "Кабинеты, назначенные на занятия в опубликованном дне."},
 }
@@ -115,13 +118,15 @@ def layout_view(row, today, endpoints=None, selected_day=None):
                 monday = selected - timedelta(days=selected.weekday())
                 params.update(start_day=monday.isoformat(), end_day=(monday + timedelta(days=6)).isoformat())
             params["compact"] = "true"
+        elif widget["type"] == "journals":
+            params.setdefault("period_scope", "all" if {"term_number", "academic_year"} & params.keys() else "current")
         elif "day" in definition["filters"]:
             params.setdefault("day", selected.isoformat())
         query = urlencode(sorted(params.items()))
         href = definition["endpoint"] + ("?" + query if query else "")
         requests.setdefault(href, []).append(widget["instance_id"])
         if widget["type"] == "attention" and (endpoints is None or JOURNALS_ENDPOINT in endpoints):
-            requests.setdefault(JOURNALS_ENDPOINT, []).append(widget["instance_id"])
+            requests.setdefault(JOURNALS_ENDPOINT + "?period_scope=current", []).append(widget["instance_id"])
     return {"schema_version": 1, "revision": row["revision"] if row else 0,
             "widgets": visible, "requests": requests, "unavailable_instances": unavailable, **context}
 
@@ -133,7 +138,7 @@ def read_layout(db, user_id, today, endpoints=None, selected_day=None):
 
 
 def save_layout(db, user_id, change, today, endpoints=None, selected_day=None):
-    widgets = None if change.widgets is None else [widget.model_dump() for widget in change.widgets]
+    widgets = None if change.widgets is None else [widget.model_dump(exclude_none=True) for widget in change.widgets]
     payload = json.dumps(widgets)
     with db.connection() as conn:
         if change.expected_revision == 0:
