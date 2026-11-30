@@ -414,7 +414,7 @@ export function ConstructorSchoolStart({ api, drafts, index, hiddenIds, readOnly
         const current = currentWeek(item.weekStart);
         return <button key={item.iso} type="button" className="schedule-start-button" disabled={!current || creating}
           title={current ? weekPeriod(item.weekStart) : 'На эту дату нет действующей публикации недели'}
-          onClick={() => current && void editHistoricalWeek(current, Boolean(current.publication_head_revision), item.weekday)}>{item.label}</button>;
+          onClick={() => current && void editHistoricalWeek(current, Boolean(current.is_current_publication), item.weekday)}>{item.label}</button>;
       })}</div>
       {requestedDate && !currentWeek(weekForDate(requestedDate).weekStart) ? <p>{index.load_error ? 'Сведения о действующей публикации недоступны.' : 'На выбранную дату нет действующей публикации недели.'}</p> : null}
     </section> : null}
@@ -493,7 +493,7 @@ export function ConstructorSchoolStart({ api, drafts, index, hiddenIds, readOnly
               <div className="schedule-start-actions">
                 {saved.length > 1 ? <button className="schedule-start-button" onClick={() => showHistory(week)}>Выбрать черновик</button> : saved.length ? <button className="schedule-start-button" onClick={() => void onOpen(saved[0].id)}>Открыть черновик</button> : null}
                 {latest ? <button className="schedule-start-button" onClick={() => void showWeek(latest)}>{current ? 'Просмотреть публикацию' : 'Просмотреть сохранённую версию'}</button> : null}
-                {current && !readOnly ? <button className="schedule-start-button" disabled={creating} onClick={() => void editHistoricalWeek(current, Boolean(current.publication_head_revision))}>Изменить опубликованную неделю</button> : null}
+                {current && !readOnly ? <button className="schedule-start-button" disabled={creating} onClick={() => void editHistoricalWeek(current, Boolean(current.is_current_publication))}>Изменить опубликованную неделю</button> : null}
                 {current && !readOnly && withdrawEnabled ? <button className="schedule-start-button" onClick={event => {
                   withdrawTrigger.current = event.currentTarget;
                   setWithdrawTarget(current);
