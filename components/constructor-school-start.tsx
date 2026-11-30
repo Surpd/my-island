@@ -10,7 +10,7 @@ import { groupSelectionProblems, type SelectionProblem } from './template-select
 import './constructor-school-start.css';
 
 export type SchoolDraftSummary = { id: string; name: string; revision: number; lesson_count: number; updated_at?: string; week_start?: string | null; is_primary_template?: boolean; selection_stale?: boolean; selected_revision?: number; has_publications?: boolean; archived_at?: string; has_active_laboratories?: boolean; can_delete?: boolean; draft_kind: string; base_version_id?: string | null; source_template?: { id?: string; revision?: number } | null };
-export type EffectiveWeekSummary = { effective_week_id: string; version_id: string; week_start: string; status: string; created_at: string; revision_at?: string; is_current_publication?: boolean; publication_head_revision?: number };
+export type EffectiveWeekSummary = { effective_week_id: string; version_id: string; week_start: string; status: string; created_at: string; revision_at?: string; is_current_publication?: boolean; is_current_legacy_week?: boolean; publication_head_revision?: number };
 export type WeekPublication = { id: string; draft_id: string; draft_revision: number; scope_key: string; published_id: string; created_at: string; sheet_delivery_state?: string | null };
 type WeekWithdrawal = { scope_key: string; revision: number; source_head_revision: number; effective_week_id: string; actor_user_id: string; withdrawn_at: string; reason: string };
 type WeekHead = { revision: number; withdrawn?: boolean; published_id: string };
@@ -200,7 +200,8 @@ export function ConstructorSchoolStart({ api, drafts, index, hiddenIds, readOnly
     const verified = verifiedWithdrawals[start];
     return Boolean(head?.withdrawn || (verified && (!head || head.revision <= verified.head_revision)));
   };
-  const currentWeek = (start: string) => !weekWithdrawn(start) && effective.find(item => item.week_start === start && item.is_current_publication);
+  const currentWeek = (start: string) => !weekWithdrawn(start) && effective.find(item =>
+    item.week_start === start && (item.is_current_publication || item.is_current_legacy_week));
   const schoolToday = new Date(`${new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Moscow', dateStyle: 'short' }).format(new Date())}T12:00:00Z`);
   const schoolTomorrow = new Date(schoolToday);
   schoolTomorrow.setUTCDate(schoolTomorrow.getUTCDate() + 1);
@@ -243,7 +244,8 @@ export function ConstructorSchoolStart({ api, drafts, index, hiddenIds, readOnly
     const scope = `week:${week}`;
     setHistory({title: weekPeriod(week),
       weeks: effective.filter(item => item.week_start === week).map(item => ({...item,
-        is_current_publication: !weekWithdrawn(week) && item.is_current_publication})),
+        is_current_publication: !weekWithdrawn(week) && item.is_current_publication,
+        is_current_legacy_week: !weekWithdrawn(week) && item.is_current_legacy_week})),
       publications: publications.filter(item => item.scope_key === scope),
       drafts: drafts.filter(item => item.week_start === week),
       withdrawals: index.week_withdrawals?.filter(item => item.scope_key === scope),
@@ -532,7 +534,7 @@ export function ConstructorSchoolStart({ api, drafts, index, hiddenIds, readOnly
     {history ? <div className="constructor-conflict-backdrop"><dialog className="constructor-conflict-dialog constructor-week-history" ref={node => { if (node && !node.open) node.showModal(); }} aria-labelledby="week-history-title" onCancel={() => setHistory(null)}><header><h2 id="week-history-title">История · {history.title}</h2><button aria-label="Закрыть историю" onClick={() => setHistory(null)}><X size={20} /></button></header>
       <h3>Сохранённые черновики</h3>{history.drafts?.length ? history.drafts.flatMap(item => drafts.filter(current => current.id === item.id)).map(draftCard) : <p>Отдельного черновика нет.</p>}
       <h3>Версии недели</h3>{history.weeks?.length ? history.weeks.map((item, position) => <article className="constructor-draft" key={item.effective_week_id}>
-        <div className="constructor-draft-open"><strong>{item.is_current_publication ? 'Действующая публикация' : 'Историческая версия'} · {history.weeks!.length - position}</strong><span>{changedAt(item.revision_at || item.created_at)}</span></div>
+        <div className="constructor-draft-open"><strong>{item.is_current_publication || item.is_current_legacy_week ? 'Действующая публикация' : 'Историческая версия'} · {history.weeks!.length - position}</strong><span>{changedAt(item.revision_at || item.created_at)}</span></div>
         <div className="constructor-draft-actions"><button onClick={() => void showWeek(item)}>Просмотреть</button>{!readOnly ? <button disabled={creating} onClick={() => void editHistoricalWeek(item)}>Создать черновик версии</button> : null}</div>
       </article>) : <p>Сохранённых версий недели нет.</p>}
       <h3>Публикации</h3>{history.publications?.length ? history.publications.map(item => <p key={item.id}>{changedAt(item.created_at)} · ревизия черновика {item.draft_revision}

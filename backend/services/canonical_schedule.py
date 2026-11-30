@@ -1267,10 +1267,11 @@ def _admin_week_history(database: Database) -> tuple[list[dict[str, Any]], list[
     for item in effective:
         head = heads.get(f"week:{item['week_start']}")
         approved = item.pop("canonical_status") in PUBLISHED_STATUSES
-        current = approved and (not head and item["week_start"] not in examined or bool(head and not head.get("withdrawn")
-                               and str(head["published_id"]) == str(item["effective_week_id"])
-                               and str(head["version_id"]) == str(item["version_id"])))
+        current = bool(approved and head and not head.get("withdrawn")
+                       and str(head["published_id"]) == str(item["effective_week_id"])
+                       and str(head["version_id"]) == str(item["version_id"]))
         item["is_current_publication"] = current
+        item["is_current_legacy_week"] = bool(approved and not head and item["week_start"] not in examined)
         item["publication_head_revision"] = int(head["revision"]) if current and head else 0
         examined.add(item["week_start"])
     return effective, publications, heads, withdrawals

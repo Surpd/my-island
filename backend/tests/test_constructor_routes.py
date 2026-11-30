@@ -39,7 +39,9 @@ class RetiredScheduleRoutesTests(unittest.TestCase):
                 template = client.post("/api/admin/schedule/template/preview", headers=headers, json={"expected_version_id": "fixture"})
                 self.assertEqual(template.json()["status"], "blocked")
                 with database.connection() as connection:
-                    connection.execute("INSERT INTO schedule_publication_heads VALUES ('template','synthetic','version',1,'2026-10-19')")
+                    connection.execute("""INSERT INTO schedule_publication_heads
+                        (scope_key,published_id,version_id,revision,updated_at)
+                        VALUES ('template','synthetic','version',1,'2026-10-19')""")
                 response = client.get(path, headers=headers)
                 self.assertEqual(response.status_code, 200, response.text)
                 self.assertEqual(response.json(), {"week_start": "2026-10-19", "manual_publication_active": True,

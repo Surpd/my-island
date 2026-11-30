@@ -214,6 +214,8 @@ class CanonicalScheduleRuntimeTests(unittest.TestCase):
         self.assertEqual({item["week_start"] for item in result["effective_weeks"]}, {"2026-09-07", "2026-09-21"})
         self.assertEqual(result["week_publications"], [])
         self.assertFalse(any(item["is_current_publication"] for item in result["effective_weeks"]))
+        self.assertEqual({item["week_start"] for item in result["effective_weeks"] if item["is_current_legacy_week"]},
+                         {"2026-09-07", "2026-09-21"})
         historical = schedule_admin_observability(self.database, effective_week_id=original["effective_week_id"], include_student_projection=False)
         self.assertEqual(historical["effective_week"]["effective_week_id"], original["effective_week_id"])
         self.assertEqual(historical["canonical"]["version_id"], self.version_id)
