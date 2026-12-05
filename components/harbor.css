@@ -1,5 +1,12 @@
 .harbor {
   --harbor-paper: #f7f3e8;
+  --ink: var(--harbor-ink);
+  --muted: var(--harbor-muted);
+  --line: var(--harbor-border);
+  --paper: var(--harbor-paper);
+  --white: var(--harbor-surface);
+  --teal: var(--harbor-accent);
+  --teal-soft: var(--harbor-tint);
   --harbor-surface: #fffaf0;
   --harbor-ink: #20283c;
   --harbor-muted: #5c5b65;
@@ -64,15 +71,20 @@
 }
 .harbor-camera {
   position: absolute;
-  inset: 0;
+  top: 0;
+  left: 0;
   width: min(100cqw, 100cqh);
   aspect-ratio: 1;
   height: min(100cqw, 100cqh);
-  margin: auto;
   transform: translate(var(--harbor-x), var(--harbor-y)) scale(var(--harbor-scale));
   transform-origin: 0 0;
   transition: transform var(--harbor-travel);
   pointer-events: none;
+}
+.harbor-stage[data-selected] .harbor-camera { transition: none; }
+.harbor[data-motion="full"] .harbor-stage[data-selected] .harbor-camera { animation: harbor-approach var(--harbor-travel); }
+@keyframes harbor-approach {
+  from { transform: translate(var(--harbor-cover-x), var(--harbor-cover-y)) scale(var(--harbor-cover)); }
 }
 .harbor-image, .harbor-buildings, .harbor-hit-map, .harbor-leaders { position: absolute; inset: 0; width: 100%; height: 100%; }
 .harbor-image { object-fit: contain; user-select: none; }
@@ -81,7 +93,7 @@
 .harbor-leaders path, .harbor-leaders circle { fill: none; stroke: var(--harbor-stroke); vector-effect: non-scaling-stroke; }
 .harbor-leaders circle { fill: var(--harbor-stroke); stroke: #173e4a; }
 .harbor-hit { fill: transparent; pointer-events: fill; cursor: pointer; touch-action: manipulation; }
-.harbor-buildings[inert] { opacity: 0; }
+.harbor-stage[data-selected] .harbor-marker:not([data-selected]) { visibility: hidden; }
 .harbor-buildings[inert] :is(.harbor-marker span, .harbor-hit) { pointer-events: none; }
 .harbor-marker {
   position: absolute;
@@ -307,3 +319,39 @@
   background: var(--harbor-paper);
   box-shadow: 0 -12px var(--harbor-paper);
 }
+
+/* The room title receives focus to announce navigation; actionable controls keep their rings. */
+.harbor #harbor-room-title:focus { outline: none; box-shadow: none; }
+.harbor { --harbor-chrome: #233750; background: linear-gradient(to bottom, var(--harbor-chrome) 0 var(--harbor-safe-top), var(--harbor-paper) var(--harbor-safe-top)); }
+.harbor[data-theme="night"] { --harbor-chrome: #131c30; }
+
+.harbor .harbor-entry-list { background: var(--harbor-surface); padding-inline: 12px; }
+.harbor .harbor-entry-list > button { padding: 11px 0; align-items: center; }
+.harbor .harbor-entry-list > button:last-child { border-bottom: 0; }
+.harbor .harbor-entry-list > button > span { min-width: 0; overflow-wrap: anywhere; }
+.harbor .harbor-entry-list small:empty { display: none; }
+.harbor .harbor-filter { font: inherit; margin-block: 0 8px; }
+.harbor .subtabs { display: flex; flex-wrap: wrap; gap: 4px; background: transparent; padding: 0; }
+.harbor .subtabs button { min-height: 44px; padding: 6px 12px; font: inherit; font-size: .93em; font-weight: 600; }
+
+.harbor-profile-summary { padding: 8px 0 12px; border-bottom: 1px solid var(--harbor-border); }
+.harbor-profile-summary h3, .harbor-entry-detail h3 { font: 600 1.28em/1.2 var(--harbor-display); }
+.harbor-profile-summary p { margin: 4px 0 0; color: var(--harbor-muted); }
+.harbor .harbor-profile-actions { margin-top: 6px; }
+.harbor .harbor-room-content :is(.profile-section, .assessment-list, .journal-detail-nav, .harbor-entry-detail) { min-width: 0; }
+.harbor .harbor-room-content .profile-section { background: transparent; padding: 0; border: 0; box-shadow: none; }
+.harbor .harbor-room-content .subsection-title { color: var(--harbor-ink); font: 600 1.08em/1.25 var(--harbor-display); }
+.harbor .journal-detail-nav { margin-block: 8px; }
+.harbor .journal-detail-nav label { width: 100%; min-width: 0; color: var(--harbor-muted); font: inherit; font-size: .88em; }
+.harbor .journal-detail-nav select { min-width: 0; max-width: 100%; min-height: 44px; width: 100%; border: 1px solid var(--harbor-border); border-radius: 2px; padding: 8px; color: var(--harbor-ink); background: var(--harbor-surface); font: inherit; }
+.harbor .harbor-room-content :is(.context-link, .assessment-card, .count-badge, .sync-summary) { color: var(--harbor-ink); border-color: var(--harbor-border); background: var(--harbor-surface); box-shadow: none; }
+.harbor .harbor-room-content .count-badge { color: var(--harbor-muted); background: transparent; }
+.harbor .harbor-room-content .panel-refresh { min-height: 44px; font: inherit; font-size: .88em; color: var(--harbor-accent); border-radius: 2px; }
+.harbor .harbor-room-content :is(.empty-state, .sync-summary--empty) { min-height: 0; padding: 14px 12px; text-align: start; color: var(--harbor-muted); background: var(--harbor-surface); border: 0; border-inline-start: 2px solid var(--harbor-border); }
+.harbor .empty-state > svg { display: none; }
+.harbor .empty-state h3 { margin: 0; color: var(--harbor-ink); font: 600 1.06em/1.25 var(--harbor-display); }
+.harbor .empty-state p { margin: 4px 0 0; }
+.harbor::before { content: ""; position: fixed; inset: 0 0 auto; height: var(--harbor-safe-top); z-index: 11; background: var(--harbor-chrome); pointer-events: none; }
+.harbor-profile-summary details { margin-top: 6px; color: var(--harbor-muted); }
+.harbor-profile-summary summary { padding-block: 10px; cursor: pointer; color: var(--harbor-accent); }
+.harbor-profile-summary ul { margin: 0; padding-inline-start: 1.4em; }

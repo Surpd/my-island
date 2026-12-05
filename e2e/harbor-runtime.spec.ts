@@ -510,3 +510,66 @@ test('a withdrawn schedule never shows a former lesson even if the source sends 
   await expect(room(page)).toContainText('Публикация отозвана');
   await expect(room(page).getByText(longSubject)).toHaveCount(0);
 });
+
+for (const height of [420, 890]) {
+  test('selected buildings fill the Telegram frame at height ' + height, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height });
+    await installCampus(page, { role: 'teacher', homeroom: true });
+    await page.goto('/?role=teacher&date=' + day);
+    const theme = height === 890 ? 'night' : 'day';
+    if (theme === 'night') {
+      await page.clock.setFixedTime(new Date('2026-11-24T20:00:00Z'));
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    }
+    await expect(page.locator('.harbor-image')).toHaveAttribute('data-image-theme', theme);
+    for (const id of ['schedule', 'work', 'results', 'news', 'profile', 'homeroom']) {
+      await marker(page, id).click();
+      await expect(room(page)).toBeVisible();
+      await expect(page.locator('.harbor-travel-back')).toHaveCount(0);
+      const stage = await page.locator('.harbor-stage').boundingBox();
+      const art = await page.locator('.harbor-image').boundingBox();
+      const chip = await marker(page, id).locator('span').boundingBox();
+      if (!stage || !art || !chip) throw Error('Missing selected building or map');
+      expect(art.x).toBeLessThanOrEqual(stage.x + 1);
+      expect(art.y).toBeLessThanOrEqual(stage.y + 1);
+      expect(art.x + art.width).toBeGreaterThanOrEqual(stage.x + stage.width - 1);
+      expect(art.y + art.height).toBeGreaterThanOrEqual(stage.y + stage.height - 1);
+      expect(chip.x).toBeGreaterThanOrEqual(stage.x);
+      expect(chip.y).toBeGreaterThanOrEqual(stage.y);
+      expect(chip.x + chip.width).toBeLessThanOrEqual(stage.x + stage.width);
+      expect(chip.y + chip.height).toBeLessThanOrEqual(stage.y + stage.height);
+      await expect(page.locator('#harbor-room-title')).toBeFocused();
+      await expect(page.locator('#harbor-room-title')).toHaveCSS('outline-style', 'none');
+      await page.keyboard.press('Tab');
+      await expect(room(page).locator('button:focus-visible')).toHaveCount(1);
+      await expand(page);
+      await expect(room(page)).toHaveAttribute('data-expanded', 'true');
+      await closeRoom(page);
+    }
+  });
+}
+
+test('Telegram chrome follows the published lighting and keeps fullscreen controls clear', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 780 });
+  await installCampus(page, { className: '8Б' });
+  await page.addInitScript(() => {
+    Object.assign(window, { Telegram: { WebApp: {
+      initData: 'synthetic', isFullscreen: true, isVersionAtLeast: () => true,
+      safeAreaInset: { top: 47 }, contentSafeAreaInset: { top: 38 },
+      setHeaderColor: (value: string) => { document.documentElement.dataset.testHeader = value; },
+      setBackgroundColor: (value: string) => { document.documentElement.dataset.testBackground = value; },
+      setBottomBarColor: (value: string) => { document.documentElement.dataset.testBottomBar = value; },
+    } } });
+  });
+  await page.goto('/?role=student&date=' + day);
+  await expect(page.locator('html')).toHaveAttribute('data-test-header', '#233750');
+  await expect(page.locator('.harbor')).toHaveCSS('padding-top', '85px');
+  await marker(page, 'profile').click();
+  await page.getByRole('button', { name: 'Настройки' }).click();
+  await page.getByRole('radio', { name: 'Ночь', exact: true }).check();
+  await expect(page.locator('html')).toHaveAttribute('data-test-header', '#131c30');
+  await expect(page.locator('html')).toHaveAttribute('data-test-bottom-bar', '#171c2c');
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('data-test-background', '#171c2c');
+  await expect(page.locator('.harbor-image')).toHaveAttribute('data-image-theme', 'night');
+});
