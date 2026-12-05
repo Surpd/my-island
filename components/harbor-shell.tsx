@@ -75,9 +75,10 @@ export function HarborSettings({
 }
 
 export function HarborShell({
-  world, identityKey, locations, active, title, level, expanded, roomKey, persistentScrollKey, settings, directory, activeDay, lead, following,
+  telegramChrome, world, identityKey, locations, active, title, level, expanded, roomKey, persistentScrollKey, settings, directory, activeDay, lead, following,
   nextLesson, roleControl, children, onDirectory, onBack, onClose, onToggle, onRetry, bookNotice,
 }: {
+  telegramChrome: boolean;
   world: HarborWorld | null;
   identityKey: string;
   locations: HarborLocation[];
@@ -235,6 +236,33 @@ export function HarborShell({
 
   const areaStyle = { '--harbor-browser-height': viewport ? viewport + 'px' : undefined } as CSSProperties;
   const publishedTheme = world ? lighting.theme : clock;
+  useEffect(() => {
+    if (!telegramChrome) return;
+    let timer: ReturnType<typeof setTimeout>;
+    let detach = () => {};
+    const connect = () => {
+      const app = window.Telegram?.WebApp;
+      if (!app) { timer = setTimeout(connect, 200); return; }
+      const header = publishedTheme === 'night' ? '#131c30' : '#233750';
+      const paper = publishedTheme === 'night' ? '#171c2c' : '#f7f3e8';
+      const apply = (top: string, background: string, bottom: string) => {
+        if (app.isVersionAtLeast?.('6.9')) app.setHeaderColor?.(top);
+        if (app.isVersionAtLeast?.('6.1')) app.setBackgroundColor?.(background);
+        if (app.isVersionAtLeast?.('7.10')) app.setBottomBarColor?.(bottom);
+      };
+      const previous = [app.headerColor || 'bg_color', app.backgroundColor || 'bg_color', app.bottomBarColor || 'bottom_bar_bg_color'] as const;
+      const sync = () => apply(header, paper, paper);
+      sync();
+      const events = ['themeChanged', 'fullscreenChanged', 'activated'];
+      events.forEach(event => app.onEvent?.(event, sync));
+      detach = () => {
+        events.forEach(event => app.offEvent?.(event, sync));
+        apply(...previous);
+      };
+    };
+    connect();
+    return () => { clearTimeout(timer); detach(); };
+  }, [publishedTheme, telegramChrome]);
   const detailBody = <span className="harbor-lesson-meta">{lead.time ? <time>{lead.time}</time> : null}{lead.place ? <span>{lead.place}</span> : null}</span>;
   return <div className="harbor" style={areaStyle} data-world={world || 'unmapped'} data-theme={publishedTheme} data-motion={reduceMotion ? 'reduce' : 'full'} data-text={preferences.largeText ? 'large' : undefined}>
     <main className="harbor-layout" data-workspace={shown || undefined}>

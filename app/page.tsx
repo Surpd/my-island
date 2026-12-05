@@ -3,8 +3,8 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import {
-  BarChart3, BookOpen, CalendarDays, Check, ChevronRight, CircleAlert, ExternalLink,
-  FileText, Laptop, LoaderCircle, LockKeyhole, LogOut, Megaphone, RefreshCw, Settings, ShieldCheck, UserRound, Users, X,
+  BarChart3, BookOpen, CalendarDays, ChevronRight, CircleAlert, ExternalLink,
+  FileText, Laptop, LoaderCircle, LockKeyhole, LogOut, Megaphone, RefreshCw, Settings, UserRound, Users, X,
 } from 'lucide-react';
 import { campusLessons, campusStudentDays, type CampusActivity, type CampusLesson } from '../components/campus-schedule';
 import { CampusLessonDetail, CampusLessonRow, hasCampusLessonDetails } from '../components/campus-lesson';
@@ -389,43 +389,14 @@ function ProfilePanel({
   profile?: Profile;
   roleLabel: string;
 }) {
-  return (
-    <div className="section-panel">
-      <div><h3 className="harbor-profile-name">{profile?.user.display_name}</h3>
-        <span>{profile?.user.class_name || roleLabel}</span></div>
-      <div className="verified-card">
-        <ShieldCheck size={19} />
-        <div>
-          <strong>{activeRolePreviewId ? 'Школьная личность найдена' : 'Профиль подтверждён'}</strong>
-          <span>Вам доступны разделы и группы, назначенные школой.</span>
-        </div>
-        <Check size={18} />
-      </div>
-      {profile && (
-        <div className="profile-section">
-          <div className="subsection-title">
-            <Users size={16} /> Мои группы
-          </div>
-          {(profile.groups || []).map((group) => (
-            <div className="group-card" key={`${group.id}-${group.name}`}>
-              <div>
-                <strong>{group.display_name || group.name}</strong>
-                <span>
-                  {[
-                    group.subject,
-                    group.subject_subgroup &&
-                      `подгруппа ${group.subject_subgroup}`,
-                  ]
-                    .filter(Boolean)
-                    .join(' · ') || 'Школьная группа'}
-                </span>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
+  return <div className="harbor-profile-summary">
+    <h3 className="harbor-profile-name">{profile?.user.display_name || roleLabel}</h3>
+    <p>{[roleLabel, profile?.user.class_name].filter(Boolean).join(' · ')}</p>
+    {roleLabel === 'Ученик' && Boolean(profile?.groups?.length) && <details>
+      <summary>Мои группы ({profile?.groups?.length})</summary>
+      <ul>{profile?.groups?.map(group => <li key={group.id || group.name}>{campusGroupName(group.display_name || group.name, group.subject || 'Школьная группа')}</li>)}</ul>
+    </details>}
+  </div>;
 }
 function PendingState({
   state,
@@ -712,7 +683,7 @@ function TeacherSchedule({ schedule, dayModes, selectedDay, onDayChange, detailK
     return <CampusLessonDetail activity={detail} title={detail.subject} date={fullLessonDate(detail.lesson_date)}
       start={detail.start_time} end={detail.end_time} group={detail.audience}
       actions={linkedGroups.length ? linkedGroups.map(group => <button type="button" key={group.id} onClick={() => onOpenGroup(group)}>
-        <Users size={16} aria-hidden="true" />Открыть группу «{group.display_name || group.name || 'Школьная группа'}»
+        <Users size={16} aria-hidden="true" />Открыть группу «{campusGroupName(group.display_name || group.name, 'Школьная группа')}»
       </button>) : undefined} />;
   }
   const selected = schedule.filter(entry => entry.lesson_date === selectedDay).sort((a, b) => a.start_time.localeCompare(b.start_time));
@@ -758,16 +729,22 @@ function InformationRoom({ items, detailKey, open }: { items: Information[]; det
     <EmptyState icon={Megaphone} title="Новых сообщений нет" detail="Здесь появятся объявления для вашей аудитории." />;
 }
 
+function campusGroupName(name: string, fallback = '') {
+  const math = /^grade(\d+)-math-([a-z])$/i.exec(name);
+  if (math) return math[1] + ' класс · Математика · группа ' + math[2].toUpperCase();
+  return /^(grade\d+[:_-]|english:)/i.test(name) ? fallback || 'Школьная группа' : name || fallback;
+}
+
 function CourseRoom({ items, detailKey, open }: { items: Array<Record<string, unknown>>; detailKey: string | null; open: (key: string) => void }) {
   const courses = [...new Map(items.map(item => [displayValue(item.external_course_id), item])).entries()].filter(([id]) => id);
   const courseId = detailKey?.split(':')[1];
   const selected = courses.find(([id]) => id === courseId)?.[1];
   if (selected) return <div className="harbor-entry-detail">
-    <h3>{displayValue(selected.title, 'Курс Classroom')}</h3>
-    <p>{[displayValue(selected.group_name), displayValue(selected.section)].filter(Boolean).join(' · ')}</p>
+    <h3>{campusGroupName(displayValue(selected.title), 'Курс Classroom')}</h3>
+    <p>{[campusGroupName(displayValue(selected.group_name)), displayValue(selected.section)].filter(Boolean).join(' · ')}</p>
     {selected.description ? <p>{displayValue(selected.description)}</p> : null}
   </div>;
-  return courses.length ? <div className="harbor-entry-list">{courses.map(([id, item]) => <button type="button" key={id} data-harbor-record={'course:' + id} onClick={() => open('course:' + id)}><span><strong>{displayValue(item.title, 'Курс Classroom')}</strong><small>{[displayValue(item.group_name), displayValue(item.section)].filter(Boolean).join(' · ')}</small></span><ChevronRight size={17} aria-hidden="true" /></button>)}</div> :
+  return courses.length ? <div className="harbor-entry-list">{courses.map(([id, item]) => <button type="button" key={id} data-harbor-record={'course:' + id} onClick={() => open('course:' + id)}><span><strong>{campusGroupName(displayValue(item.title), 'Курс Classroom')}</strong><small>{[campusGroupName(displayValue(item.group_name)), displayValue(item.section)].filter(Boolean).join(' · ')}</small></span><ChevronRight size={17} aria-hidden="true" /></button>)}</div> :
     <EmptyState icon={BookOpen} title="Нет назначенных курсов" detail="Курсы Classroom появятся после привязки к вашим группам." />;
 }
 
@@ -788,14 +765,14 @@ function GroupRoom({ groups, courses, detailKey, teachingRevision, open, onAcces
   const groupData = useCampusRequest<TeacherGroupDetail>(selected ? '/api/teacher/groups/' + encodeURIComponent(selectedId) : null, teachingRevision, checkGroupAccess);
   const detail = groupData.value;
   const tab = tabs[selectedId] || 'overview';
-  const groupName = (group: Group) => group.display_name || group.name || 'Школьная группа';
+  const groupName = (group: Group) => campusGroupName(group.display_name || group.name, [group.base_class_name, group.subject, group.subject_subgroup].filter(Boolean).join(' · ') || 'Школьная группа');
   const visibleGroups = groups.filter(group => (groupName(group) + ' ' + (group.subject || '')).toLocaleLowerCase('ru').includes(search.toLocaleLowerCase('ru')));
   const studentKey = (student: Record<string, unknown>, index: number) => 'group:' + selectedId + ':student:' + (displayValue(student.id) || String(index));
   const workKey = (work: Record<string, unknown>, index: number) => 'group:' + selectedId + ':work:' + (displayValue(work.id) || String(index));
   const student = detail?.students.find((item, index) => studentKey(item, index) === detailKey);
   const work = detail?.assessments.find((item, index) => workKey(item, index) === detailKey);
   if (!selected) return <>{groups.length ? <input className="harbor-filter" type="search" aria-label="Поиск группы" placeholder="Поиск группы" value={search} onChange={event => setSearch(event.target.value)} /> : null}
-    {visibleGroups.length ? <div className="harbor-entry-list">{visibleGroups.map(group => <button type="button" key={group.id} data-harbor-record={'group:' + group.id} onClick={() => open('group:' + group.id)}><Users size={20} /><span><strong>{groupName(group)}</strong><small>{[group.subject || humanGroupType(group.group_type), group.student_count != null ? group.student_count + ' учеников' : ''].filter(Boolean).join(' · ')}</small></span><ChevronRight size={17} /></button>)}</div> : <EmptyState icon={Users} title={groups.length ? 'Группы не найдены' : 'Нет назначенных групп'} detail={groups.length ? 'Измените поисковый запрос.' : 'Группы появятся после назначения школой.'} />}
+    {visibleGroups.length ? <div className="harbor-entry-list">{visibleGroups.map(group => <button type="button" key={group.id} data-harbor-record={'group:' + group.id} onClick={() => open('group:' + group.id)}><span><strong>{groupName(group)}</strong><small>{[group.subject || humanGroupType(group.group_type), group.student_count != null ? group.student_count + ' учеников' : ''].filter(Boolean).join(' · ')}</small></span><ChevronRight size={17} /></button>)}</div> : <EmptyState icon={Users} title={groups.length ? 'Группы не найдены' : 'Нет назначенных групп'} detail={groups.length ? 'Измените поисковый запрос.' : 'Группы появятся после назначения школой.'} />}
   </>;
   if (student) {
     const history = detail?.grade_histories.find(row => Boolean(displayValue(student.identity_id) && displayValue(row.identity_id) === displayValue(student.identity_id)) || Boolean(displayValue(student.id) && displayValue(row.journal_student_id) === displayValue(student.id)));
@@ -823,7 +800,7 @@ function GroupRoom({ groups, courses, detailKey, teachingRevision, open, onAcces
       <div><dt>Числовых результатов</dt><dd>{displayValue(detail.analytics.numeric_count, '—')}</dd></div>
     </dl> : <>
       <p>{detail.students.length} учеников · {detail.assessments.length} работ</p>
-      {courses.filter(course => String(course.group_id) === selectedId).map((item, index) => <p key={index}>{displayValue(item.title, 'Курс Classroom')}</p>)}
+      {courses.filter(course => String(course.group_id) === selectedId).map((item, index) => <p key={index}>{campusGroupName(displayValue(item.title), 'Курс Classroom')}</p>)}
     </> : null}
   </div>;
 }
@@ -989,7 +966,7 @@ function CampusRoleApp({
 
   return <div className={embedded ? 'preview-runtime' : undefined}>
     {embedded ? <div className="preview-runtime-banner">Предпросмотр · {profile.value.user.display_name} · только чтение <button type="button" onClick={onLogout}>В админку</button></div> : null}
-    <HarborShell world={world} identityKey={accountKey} locations={locations} active={selected?.id || null} title={title} level={navigation.level} expanded={navigation.level === 'expanded' || (navigation.level === 'detail' && !navigation.inlineDetail)} settings={settings} directory={section === 'directory'}
+    <HarborShell telegramChrome={!embedded} world={world} identityKey={accountKey} locations={locations} active={selected?.id || null} title={title} level={navigation.level} expanded={navigation.level === 'expanded' || (navigation.level === 'detail' && !navigation.inlineDetail)} settings={settings} directory={section === 'directory'}
       roomKey={teacherJournalOpen ? 'teacher-journal:' + teacherScrollKey : scrollRoomKey}
       persistentScrollKey={teacherJournalOpen ? teacherWorkspaceKey + ':scroll:' + teacherScrollKey : undefined} activeDay={formatDate(day, true)} lead={guide.lead} following={guide.following} nextLesson={openLesson}
       roleControl={roleControl} onDirectory={() => open('directory')} onBack={back} onClose={close} onToggle={toggle}
@@ -1210,6 +1187,12 @@ declare global {
           bottom: number;
           left: number;
         };
+        headerColor?: string;
+        backgroundColor?: string;
+        bottomBarColor?: string;
+        setHeaderColor?: (color: string) => void;
+        setBackgroundColor?: (color: string) => void;
+        setBottomBarColor?: (color: string) => void;
         requestFullscreen?: () => void;
         disableVerticalSwipes?: () => void;
         enableVerticalSwipes?: () => void;

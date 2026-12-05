@@ -10,6 +10,7 @@ export type HarborBuilding = 'schedule' | 'work' | 'results' | 'news' | 'profile
 export type HarborTheme = 'day' | 'night';
 export type HarborLocation = { id: HarborBuilding; title: string; icon: LucideIcon; open: () => void };
 type Layout = NonNullable<ReturnType<typeof placeHarborLabels>>;
+type Frame = { width: number; height: number; side: number; chips: Partial<Record<HarborBuilding, { width: number; height: number }>> };
 type Scene = { world: HarborWorld; theme: HarborTheme; requestSrc: string; src: string; width: number };
 const travelScale = 1.46;
 const standardWidth = 1254;
@@ -50,7 +51,8 @@ export function HarborMap({
   const stage = useRef<HTMLDivElement>(null);
   const camera = useRef<HTMLDivElement>(null);
   const labels = useRef<Partial<Record<HarborBuilding, HTMLButtonElement | null>>>({});
-  const [size, setSize] = useState(0);
+  const [frame, setFrame] = useState<Frame>({ width: 0, height: 0, side: 0, chips: {} });
+  const size = frame.side;
   const [layout, setLayout] = useState<Layout | null>(null);
   const [scene, setScene] = useState<Scene | null>(null);
   const [failure, setFailure] = useState('');
@@ -60,7 +62,8 @@ export function HarborMap({
   const sites: Partial<Record<HarborBuilding, string>> = criteria.sites;
   const pixelRatio = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1;
   const sourceName = criteria[theme];
-  const sharp = size * pixelRatio * (motionReduced ? 1 : travelScale) > standardWidth;
+  const renderWidth = Math.max(size * (motionReduced ? 1 : travelScale), active ? Math.max(frame.width, frame.height) : 0);
+  const sharp = renderWidth * pixelRatio > standardWidth;
   const requestSrc = size ? imagePath(sourceName, sharp) : '';
   const current = scene?.world === world ? scene : null;
   const pending = !requestSrc || (current?.requestSrc !== requestSrc && failure !== requestSrc);
@@ -100,12 +103,13 @@ export function HarborMap({
     const ids = locationIds.split(' ') as HarborBuilding[];
     const measure = () => {
       const side = map.offsetWidth;
-      setSize(side);
       const placements = ids.flatMap(id => {
         const chip = labels.current[id]?.firstElementChild as HTMLElement | undefined;
         const point = points[id];
         return chip && point ? [{ id, point, label: { width: chip.offsetWidth, height: chip.offsetHeight } }] : [];
       });
+      setFrame({ width: parent.clientWidth, height: parent.clientHeight, side,
+        chips: Object.fromEntries(placements.map(item => [item.id, item.label])) });
       setLayout(placeHarborLabels({ geometry, locations: placements, side, width: parent.clientWidth, height: parent.clientHeight }));
     };
     const observer = new ResizeObserver(measure);
@@ -117,17 +121,24 @@ export function HarborMap({
     }
     measure();
     return () => observer.disconnect();
-  }, [locationIds, geometry, points]);
+  }, [locationIds, geometry, points, active]);
 
   const point = active ? points[active] : null;
-  const scale = point && !motionReduced ? Math.max(1, Math.min(travelScale, (current?.width || sharpWidth) / Math.max(1, size * pixelRatio))) : 1;
-  const offset = (source: number, target: number) => Math.max(100 - 100 * scale, Math.min(0, target - source * scale));
+  const cover = size ? Math.max(frame.width, frame.height) / size : 1;
+  const scale = point ? Math.max(cover, motionReduced ? 1 : Math.min(travelScale, (current?.width || sharpWidth) / Math.max(1, size * pixelRatio))) : 1;
+  const extent = size * scale;
+  // Each axis has its own travel bounds in stage pixels. At rest the artwork is centered.
+  const origin = (viewport: number, anchor: number, target: number, imageExtent: number) =>
+    Math.min(0, Math.max(viewport - imageExtent, viewport * target - anchor * imageExtent / 100));
+  const x = point ? origin(frame.width, point[0], .5, extent) : (frame.width - size) / 2;
+  const y = point ? origin(frame.height, point[1], .45, extent) : (frame.height - size) / 2;
   const cameraStyle = {
-    '--harbor-x': point ? offset(point[0], 50) + '%' : '0%',
-    '--harbor-y': point ? offset(point[1], 37) + '%' : '0%',
-    '--harbor-scale': scale,
+    '--harbor-x': x + 'px', '--harbor-y': y + 'px', '--harbor-scale': scale,
+    '--harbor-cover': cover,
+    '--harbor-cover-x': (point ? origin(frame.width, point[0], .5, size * cover) : x) + 'px',
+    '--harbor-cover-y': (point ? origin(frame.height, point[1], .45, size * cover) : y) + 'px',
   } as CSSProperties;
-  return <div className="harbor-stage" ref={stage} data-lighting-pending={pending || undefined} data-lighting-error={failed || undefined}>
+  return <div className="harbor-stage" ref={stage} data-selected={active || undefined} data-lighting-pending={pending || undefined} data-lighting-error={failed || undefined}>
     {!current ? <output className="harbor-map-status">{failed ? 'Карта недоступна. Разделы можно открыть через «Все места».' : 'Загружаем остров…'}</output> : null}
     <div className="harbor-camera" ref={camera} style={cameraStyle}>
       {/* The approved WebPs already have DPR-specific variants and are decoded before the theme changes. */}
@@ -142,14 +153,21 @@ export function HarborMap({
         <svg className="harbor-leaders" viewBox="0 0 100 100" aria-hidden="true">
           {locations.map(({ id }) => {
             const point = points[id], leader = layout?.[id]?.leader;
-            return point && leader ? <g key={id}><path d={'M' + point.join(' ') + 'L' + leader.join(' ')} /><circle cx={point[0]} cy={point[1]} r="1" /></g> : null;
+            return !active && point && leader ? <g key={id}><path d={'M' + point.join(' ') + 'L' + leader.join(' ')} /><circle cx={point[0]} cy={point[1]} r="1" /></g> : null;
           })}
         </svg>
         {locations.map(({ id, icon: Icon, title, open }) => {
           const point = points[id];
           if (!point) return null;
-          return <button type="button" key={id} ref={node => { labels.current[id] = node; }} className="harbor-marker"  data-location={id} aria-label={title} title={sites[id]}
-            style={{ left: (layout?.[id]?.x ?? point[0]) + '%', top: (layout?.[id]?.y ?? point[1] + 7) + '%' }} onClick={open}>
+          const chosen = id === active && extent > 0;
+          const labelWidth = frame.chips[id]?.width || 0;
+          const labelHeight = frame.chips[id]?.height || 0;
+          const visibleCenter = (position: number, span: number, viewport: number) =>
+            Math.max(span / 2 + 5, Math.min(viewport - span / 2 - 5, position));
+          const left = chosen ? (visibleCenter(x + point[0] * extent / 100, labelWidth, frame.width) - x) / extent * 100 : layout?.[id]?.x ?? point[0];
+          const top = chosen ? (visibleCenter(y + point[1] * extent / 100 + labelHeight + 4, labelHeight, frame.height) - y) / extent * 100 : layout?.[id]?.y ?? point[1] + 7;
+          return <button type="button" key={id} data-selected={chosen || undefined} ref={node => { labels.current[id] = node; }} className="harbor-marker"  data-location={id} aria-label={title} title={sites[id]}
+            style={{ left: left + '%', top: top + '%', scale: chosen ? 1 / scale : 1 }} onClick={open}>
             <span><Icon size={14} aria-hidden="true" />{title}</span>
           </button>;
         })}
