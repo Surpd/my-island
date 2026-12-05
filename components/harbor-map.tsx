@@ -128,15 +128,15 @@ export function HarborMap({
   const scale = point ? Math.max(cover, motionReduced ? 1 : Math.min(travelScale, (current?.width || sharpWidth) / Math.max(1, size * pixelRatio))) : 1;
   const extent = size * scale;
   // Each axis has its own travel bounds in stage pixels. At rest the artwork is centered.
-  const origin = (viewport: number, anchor: number, target: number) =>
-    Math.min(0, Math.max(viewport - extent, viewport * target - anchor * extent / 100));
-  const x = point ? origin(frame.width, point[0], .5) : (frame.width - size) / 2;
-  const y = point ? origin(frame.height, point[1], .45) : (frame.height - size) / 2;
+  const origin = (viewport: number, anchor: number, target: number, imageExtent: number) =>
+    Math.min(0, Math.max(viewport - imageExtent, viewport * target - anchor * imageExtent / 100));
+  const x = point ? origin(frame.width, point[0], .5, extent) : (frame.width - size) / 2;
+  const y = point ? origin(frame.height, point[1], .45, extent) : (frame.height - size) / 2;
   const cameraStyle = {
     '--harbor-x': x + 'px', '--harbor-y': y + 'px', '--harbor-scale': scale,
     '--harbor-cover': cover,
-    '--harbor-cover-x': (frame.width - size * cover) / 2 + 'px',
-    '--harbor-cover-y': (frame.height - size * cover) / 2 + 'px',
+    '--harbor-cover-x': (point ? origin(frame.width, point[0], .5, size * cover) : x) + 'px',
+    '--harbor-cover-y': (point ? origin(frame.height, point[1], .45, size * cover) : y) + 'px',
   } as CSSProperties;
   return <div className="harbor-stage" ref={stage} data-selected={active || undefined} data-lighting-pending={pending || undefined} data-lighting-error={failed || undefined}>
     {!current ? <output className="harbor-map-status">{failed ? 'Карта недоступна. Разделы можно открыть через «Все места».' : 'Загружаем остров…'}</output> : null}
