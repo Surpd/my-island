@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { ArrowLeft, ArrowUpRight, ChevronRight, List, Maximize2, Minimize2, X } from 'lucide-react';
-import { HarborMap, type HarborBuilding, type HarborLocation, type HarborTheme, type HarborWorld } from './harbor-map';
+import { HarborMap, travelTime, type HarborBuilding, type HarborLocation, type HarborTheme, type HarborWorld } from './harbor-map';
 import { worlds } from './harbor-worlds';
 import { captureHarborScroll, readHarborScroll, restoreHarborScroll, type HarborScrollAnchor } from './harbor-scroll';
 import './harbor-fonts.css';
@@ -122,7 +122,7 @@ export function HarborShell({
 
   const viewport = useHarborViewport();
   const reduceMotion = systemReduce || preferences.reduceMotion;
-  const inTravel = Boolean(world && active && active !== arrived && !reduceMotion);
+  const inTravel = Boolean(world && active !== arrived && !reduceMotion);
   const shown = level !== 'closed';
 
   useEffect(() => {
@@ -152,11 +152,12 @@ export function HarborShell({
   };
 
   const commitLighting = useCallback((next: LightingState) => {
+    setFrozenTheme(next.theme);
     setLighting(previous => previous.theme === next.theme && previous.pending === next.pending && previous.failed === next.failed ? previous : next);
   }, []);
 
   useLayoutEffect(() => {
-    const timer = window.setTimeout(() => setArrived(active), active && !reduceMotion ? 320 : 0);
+    const timer = window.setTimeout(() => setArrived(active), !reduceMotion ? travelTime : 0);
     return () => window.clearTimeout(timer);
   }, [active, reduceMotion]);
 

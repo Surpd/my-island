@@ -187,6 +187,30 @@ for (const [className, world, width, height] of [
   });
 }
 
+for (const [className, width, height, reduced] of [
+  ['5А', 360, 610, true], ['8Б', 390, 490, false],
+  ['10 класс', 430, 900, true], ['11А', 390, 780, false],
+] as const) {
+  test('visiting each building enlarges the overview in ' + className, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await page.emulateMedia({ reducedMotion: reduced ? 'reduce' : 'no-preference' });
+    await installCampus(page, { className });
+    await page.goto('/?role=student&date=' + day);
+    const image = page.locator('.harbor-image');
+    await expect(image).toBeVisible();
+    const extent = () => image.evaluate(node => node.getBoundingClientRect().width);
+    const overview = await extent();
+    for (const id of ['schedule', 'work', 'results', 'news', 'profile']) {
+      await marker(page, id).click();
+      await expect(room(page)).toBeVisible();
+      await expect.poll(extent).toBeGreaterThan(overview * 1.9);
+      await expect(page.locator('.harbor-marker:visible')).toHaveCount(1);
+      await closeRoom(page);
+      await expect.poll(extent).toBeCloseTo(overview, 0);
+    }
+  });
+}
+
 test('building roofs and facades open the schedule, and Telegram back can interrupt travel', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await installCampus(page, { className: '8Б' });
@@ -572,4 +596,39 @@ test('Telegram chrome follows the published lighting and keeps fullscreen contro
   await page.reload();
   await expect(page.locator('html')).toHaveAttribute('data-test-background', '#171c2c');
   await expect(page.locator('.harbor-image')).toHaveAttribute('data-image-theme', 'night');
+});
+
+test('a second visible roof retargets a moving camera and survives viewport changes', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 780 });
+  await installCampus(page, { role: 'teacher', homeroom: true });
+  await page.goto('/?role=teacher&date=' + day);
+  await expect(page.locator('.harbor-image')).toBeVisible();
+  await marker(page, 'schedule').click();
+  const next = await page.locator('.harbor-stage').evaluate(stage => {
+    const rect = stage.getBoundingClientRect();
+    for (let y = rect.top + 8; y < rect.bottom; y += 12) {
+      for (let x = rect.left + 8; x < rect.right; x += 12) {
+        const roof = document.elementFromPoint(x, y);
+        const id = roof?.getAttribute('data-location');
+        if (roof?.matches('polygon.harbor-hit') && id && id !== 'schedule') {
+          roof.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: x, clientY: y }));
+          return id;
+        }
+      }
+    }
+    throw Error('No other building could be hit during travel');
+  });
+  const stage = page.locator('.harbor-stage');
+  await expect(stage).toHaveAttribute('data-selected', next);
+  await page.setViewportSize({ width: 430, height: 520 });
+  await expect.poll(() => stage.evaluate(el => {
+    const frame = el.getBoundingClientRect();
+    const art = el.querySelector('img')!.getBoundingClientRect();
+    const pin = el.querySelector('.harbor-marker[data-selected] span')!.getBoundingClientRect();
+    return art.left <= frame.left + 1 && art.right >= frame.right - 1 &&
+      art.top <= frame.top + 1 && art.bottom >= frame.bottom - 1 &&
+      pin.left >= frame.left && pin.right <= frame.right && pin.top >= frame.top && pin.bottom <= frame.bottom;
+  })).toBe(true);
+  await closeRoom(page);
+  await expect(page.locator('.harbor-daybook')).toBeVisible();
 });

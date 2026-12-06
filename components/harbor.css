@@ -65,7 +65,8 @@
   isolation: isolate;
   container-type: size;
   width: 100%;
-  height: clamp(235px, calc(var(--harbor-height) - var(--harbor-safe-top) - var(--harbor-safe-bottom) - 191px), min(100vw, 610px));
+  --overview-height: clamp(235px, calc(var(--harbor-height) - var(--harbor-safe-top) - var(--harbor-safe-bottom) - 191px), min(100vw, 610px));
+  height: var(--overview-height);
   overflow: hidden;
   background: var(--harbor-water);
 }
@@ -73,18 +74,12 @@
   position: absolute;
   top: 0;
   left: 0;
-  width: min(100cqw, 100cqh);
+  width: min(100cqw, var(--overview-height));
   aspect-ratio: 1;
-  height: min(100cqw, 100cqh);
-  transform: translate(var(--harbor-x), var(--harbor-y)) scale(var(--harbor-scale));
+  height: min(100cqw, var(--overview-height));
+  will-change: transform;
   transform-origin: 0 0;
-  transition: transform var(--harbor-travel);
   pointer-events: none;
-}
-.harbor-stage[data-selected] .harbor-camera { transition: none; }
-.harbor[data-motion="full"] .harbor-stage[data-selected] .harbor-camera { animation: harbor-approach var(--harbor-travel); }
-@keyframes harbor-approach {
-  from { transform: translate(var(--harbor-cover-x), var(--harbor-cover-y)) scale(var(--harbor-cover)); }
 }
 .harbor-image, .harbor-buildings, .harbor-hit-map, .harbor-leaders { position: absolute; inset: 0; width: 100%; height: 100%; }
 .harbor-image { object-fit: contain; user-select: none; }
@@ -93,8 +88,8 @@
 .harbor-leaders path, .harbor-leaders circle { fill: none; stroke: var(--harbor-stroke); vector-effect: non-scaling-stroke; }
 .harbor-leaders circle { fill: var(--harbor-stroke); stroke: #173e4a; }
 .harbor-hit { fill: transparent; pointer-events: fill; cursor: pointer; touch-action: manipulation; }
+.harbor-camera[data-returning] .harbor-marker,
 .harbor-stage[data-selected] .harbor-marker:not([data-selected]) { visibility: hidden; }
-.harbor-buildings[inert] :is(.harbor-marker span, .harbor-hit) { pointer-events: none; }
 .harbor-marker {
   position: absolute;
   translate: -50% -50%;
@@ -288,7 +283,7 @@
 @media (min-width: 760px) {
   .harbor { padding-inline: max(24px, var(--harbor-safe-left)) max(24px, var(--harbor-safe-right)); }
   .harbor-layout { display: grid; align-items: start; grid-template-columns: minmax(0, 1.25fr) minmax(285px, .9fr); gap: 25px; padding-block: 16px; }
-  .harbor-stage { height: min(55vw, 610px); height: min(55vw, 610px, calc(var(--harbor-height) - 32px)); }
+  .harbor-stage { --overview-height: min(55vw, 610px, calc(var(--harbor-height) - 32px)); }
   .harbor-daybook { padding-inline: 0; }
 }
 
