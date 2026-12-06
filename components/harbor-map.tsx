@@ -136,25 +136,29 @@ export function HarborMap({
     const node = camera.current;
     if (!node || !size || !width || !height) return;
     const cover = Math.max(width, height);
-    let extent = size;
+    let target: Pose = { extent: size, x: (width - size) / 2, y: (height - size) / 2 };
     if (point && targetPolygon) {
-      // Preserve the roof and facade as well as a little surrounding coastline.
       const vertices = targetPolygon.split(' ').map(pair => pair.split(',').map(Number));
-      const span = (axis: number) => {
-        const values = vertices.map(vertex => vertex[axis]);
-        return (Math.max(...values) - Math.min(...values)) / 100;
+      const bounds = (axis: number) => {
+        const values = vertices.map(vertex => vertex[axis] / 100);
+        return { min: Math.min(...values), max: Math.max(...values) };
       };
-      // Two real source pixels per CSS pixel at Retina density. A 3x phone can
-      // interpolate between these samples; a new raster wouldn't add detail.
+      const horizontal = bounds(0), vertical = bounds(1);
+      // Keep some coastline. Widest facades can use up to 95% of the frame
+      // when the usual margins would make the visit smaller than double size.
+      const fit = (viewport: number, span: number) =>
+        Math.min(viewport * .95 / span, Math.max(viewport * .88 / span, size * 2));
       const sharpExtent = raster / Math.min(pixelRatio, 2);
-      extent = Math.max(cover, Math.min(size * visitZoom, sharpExtent,
-        width * .88 / span(0), height * .88 / span(1)));
+      const extent = Math.max(cover, Math.min(size * visitZoom, sharpExtent,
+        fit(width, horizontal.max - horizontal.min), fit(height, vertical.max - vertical.min)));
+      const focus = (viewport: number, anchor: number, center: number, limits: typeof horizontal) => {
+        const origin = viewport * center - anchor / 100 * extent;
+        const inset = Math.min(viewport * .025, 8);
+        const framed = clamp(origin, inset - limits.min * extent, viewport - inset - limits.max * extent);
+        return clamp(framed, viewport - extent, 0);
+      };
+      target = { extent, x: focus(width, point[0], .5, horizontal), y: focus(height, point[1], .47, vertical) };
     }
-    const target: Pose = {
-      extent,
-      x: point ? clamp(width * .5 - point[0] * extent / 100, width - extent, 0) : (width - extent) / 2,
-      y: point ? clamp(height * .47 - point[1] * extent / 100, height - extent, 0) : (height - extent) / 2,
-    };
     const previous = painted.current || target;
     const start = performance.now();
     let tick = 0;

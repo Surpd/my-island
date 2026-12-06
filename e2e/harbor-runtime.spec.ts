@@ -597,3 +597,38 @@ test('Telegram chrome follows the published lighting and keeps fullscreen contro
   await expect(page.locator('html')).toHaveAttribute('data-test-background', '#171c2c');
   await expect(page.locator('.harbor-image')).toHaveAttribute('data-image-theme', 'night');
 });
+
+test('a second visible roof retargets a moving camera and survives viewport changes', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 780 });
+  await installCampus(page, { role: 'teacher', homeroom: true });
+  await page.goto('/?role=teacher&date=' + day);
+  await expect(page.locator('.harbor-image')).toBeVisible();
+  await marker(page, 'schedule').click();
+  const next = await page.locator('.harbor-stage').evaluate(stage => {
+    const rect = stage.getBoundingClientRect();
+    for (let y = rect.top + 8; y < rect.bottom; y += 12) {
+      for (let x = rect.left + 8; x < rect.right; x += 12) {
+        const roof = document.elementFromPoint(x, y);
+        const id = roof?.getAttribute('data-location');
+        if (roof?.matches('polygon.harbor-hit') && id && id !== 'schedule') {
+          roof.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: x, clientY: y }));
+          return id;
+        }
+      }
+    }
+    throw Error('No other building could be hit during travel');
+  });
+  const stage = page.locator('.harbor-stage');
+  await expect(stage).toHaveAttribute('data-selected', next);
+  await page.setViewportSize({ width: 430, height: 520 });
+  await expect.poll(() => stage.evaluate(el => {
+    const frame = el.getBoundingClientRect();
+    const art = el.querySelector('img')!.getBoundingClientRect();
+    const pin = el.querySelector('.harbor-marker[data-selected] span')!.getBoundingClientRect();
+    return art.left <= frame.left + 1 && art.right >= frame.right - 1 &&
+      art.top <= frame.top + 1 && art.bottom >= frame.bottom - 1 &&
+      pin.left >= frame.left && pin.right <= frame.right && pin.top >= frame.top && pin.bottom <= frame.bottom;
+  })).toBe(true);
+  await closeRoom(page);
+  await expect(page.locator('.harbor-daybook')).toBeVisible();
+});
