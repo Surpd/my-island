@@ -164,6 +164,9 @@ export function HarborMap({
     let tick = 0;
     const draw = (now: number) => {
       const t = motionReduced || previous === target ? 1 : clamp((now - start) / travelTime, 0, 1);
+      // Overview labels use their final positions. Reveal them when the return
+      // settles so a tap cannot chase a moving label on WebKit.
+      node.toggleAttribute('data-returning', !point && t < 1);
       const ease = 1 - (1 - t) ** 3;
       const mix = (a: number, b: number) => a + (b - a) * ease;
       const side = Math.max(point ? cover : 0, mix(previous.extent, target.extent));

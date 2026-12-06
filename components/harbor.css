@@ -88,6 +88,7 @@
 .harbor-leaders path, .harbor-leaders circle { fill: none; stroke: var(--harbor-stroke); vector-effect: non-scaling-stroke; }
 .harbor-leaders circle { fill: var(--harbor-stroke); stroke: #173e4a; }
 .harbor-hit { fill: transparent; pointer-events: fill; cursor: pointer; touch-action: manipulation; }
+.harbor-camera[data-returning] .harbor-marker,
 .harbor-stage[data-selected] .harbor-marker:not([data-selected]) { visibility: hidden; }
 .harbor-marker {
   position: absolute;
