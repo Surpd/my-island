@@ -36,3 +36,11 @@ Google currently allows up to **100 listed test users** for Testing status. For 
 - [Google OAuth policies](https://developers.google.com/identity/protocols/oauth2/policies)
 - [Testing audience and user caps](https://support.google.com/cloud/answer/15549945?hl=en)
 - [Google Search Console ownership verification](https://support.google.com/webmasters/answer/9008080?hl=en)
+
+### Курсы Classroom в Campus
+
+Сейчас синхронизируется один настроенный курс (9C). Назначение преподавателя на
+другую школьную группу само по себе не подключает её к Classroom. Когда педагог
+подключит остальные курсы, отдельным изменением потребуется обнаружить доступные
+курсы, подтвердить соответствие каждого школьной группе и синхронизировать
+подтверждённые пары.

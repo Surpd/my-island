@@ -187,6 +187,30 @@ for (const [className, world, width, height] of [
   });
 }
 
+for (const [className, width, height, reduced] of [
+  ['5А', 360, 610, true], ['8Б', 390, 490, false],
+  ['10 класс', 430, 900, true], ['11А', 390, 780, false],
+] as const) {
+  test('visiting each building enlarges the overview in ' + className, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await page.emulateMedia({ reducedMotion: reduced ? 'reduce' : 'no-preference' });
+    await installCampus(page, { className });
+    await page.goto('/?role=student&date=' + day);
+    const image = page.locator('.harbor-image');
+    await expect(image).toBeVisible();
+    const extent = () => image.evaluate(node => node.getBoundingClientRect().width);
+    const overview = await extent();
+    for (const id of ['schedule', 'work', 'results', 'news', 'profile']) {
+      await marker(page, id).click();
+      await expect(room(page)).toBeVisible();
+      await expect.poll(extent).toBeGreaterThan(overview * 1.9);
+      await expect(page.locator('.harbor-marker:visible')).toHaveCount(1);
+      await closeRoom(page);
+      await expect.poll(extent).toBeCloseTo(overview, 0);
+    }
+  });
+}
+
 test('building roofs and facades open the schedule, and Telegram back can interrupt travel', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await installCampus(page, { className: '8Б' });
