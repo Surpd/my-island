@@ -822,6 +822,12 @@ CREATE TABLE IF NOT EXISTS journal_summary_history (
   is_current INTEGER NOT NULL,
   recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS google_sync_alerts (
+  source_key TEXT PRIMARY KEY,
+  failures INTEGER NOT NULL DEFAULT 0,
+  notified BOOLEAN NOT NULL DEFAULT FALSE
+);
+
 CREATE TABLE IF NOT EXISTS journal_sync_runs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   spreadsheet_id TEXT NOT NULL,

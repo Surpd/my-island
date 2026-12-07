@@ -48,6 +48,8 @@ class Settings:
     telegram_bot_username: str = ""
     google_oauth_token_encryption_key: str = ""
     google_oauth_allowed_email: str = "antischool.island@gmail.com"
+    google_sheets_auth_mode: str = "oauth"
+    google_sheets_service_account_file: str = "/etc/secrets/google-service-account.json"
     journal_cron_secret: str = ""
     # Scheduling is fail-closed until canonical is explicitly enabled for a pilot.
     schedule_backend: str = "disabled"
@@ -71,6 +73,8 @@ class Settings:
             cors_origins=cors_origins,
             backend_public_url=os.getenv("BACKEND_PUBLIC_URL") or None,
             frontend_public_url=os.getenv("FRONTEND_PUBLIC_URL") or None,
+            google_sheets_auth_mode=os.getenv("GOOGLE_SHEETS_AUTH_MODE", "oauth").strip(),
+            google_sheets_service_account_file=os.getenv("GOOGLE_SHEETS_SERVICE_ACCOUNT_FILE", "/etc/secrets/google-service-account.json"),
             google_sheets_spreadsheet_id=os.getenv("GOOGLE_SHEETS_SPREADSHEET_ID") or None,
             google_classroom_course_id=os.getenv("GOOGLE_CLASSROOM_COURSE_ID") or None,
             google_oauth_client_id=os.getenv("GOOGLE_OAUTH_CLIENT_ID") or None,
@@ -86,6 +90,8 @@ class Settings:
         )
 
     def validate(self) -> None:
+        if self.google_sheets_auth_mode not in {"oauth", "service_account"}:
+            raise ValueError("GOOGLE_SHEETS_AUTH_MODE must be oauth or service_account")
         if self.app_env == "production" and self.dev_auth_enabled:
             raise ValueError("DEV_AUTH_ENABLED must be false in production")
         if self.app_env == "production" and not self.database_url:

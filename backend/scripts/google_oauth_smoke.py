@@ -97,18 +97,21 @@ def run(reauthorize: bool) -> int:
         raise GoogleLiveError(f"Authorized account mismatch: {email or 'unknown account'}")
     granted_scopes = set(str(client.token.get("scope", "")).split())
     scope_aliases = {"email": {"email", "https://www.googleapis.com/auth/userinfo.email"}}
-    missing_scopes = sorted(scope for scope in REQUIRED_SCOPES if not (scope in granted_scopes or scope in scope_aliases and granted_scopes.intersection(scope_aliases[scope])))
+    required_scopes = REQUIRED_SCOPES - {SHEETS_READ_SCOPE} if settings.google_sheets_auth_mode == "service_account" else REQUIRED_SCOPES
+    missing_scopes = sorted(scope for scope in required_scopes if not (scope in granted_scopes or scope in scope_aliases and granted_scopes.intersection(scope_aliases[scope])))
     coursework_scopes_granted = sorted(granted_scopes.intersection(CLASSROOM_COURSEWORK_SCOPES))
     store.save(client.token)
 
-    print("Reading Google Sheet.", flush=True)
-    spreadsheet = client.spreadsheet(config.spreadsheet_id)
+    from backend.services.google_sheets_auth import sheets_client
+    sheet_client, _ = sheets_client(settings)
+    print("Reading Google Sheet using configured Sheets auth mode.", flush=True)
+    spreadsheet = sheet_client.spreadsheet(config.spreadsheet_id)
     sheets = spreadsheet.get("sheets") or []
     sheet_names = [sheet.get("properties", {}).get("title") for sheet in sheets]
     sheet_names = [name for name in sheet_names if isinstance(name, str) and name]
     if not sheet_names:
         raise GoogleLiveError("Spreadsheet has no readable sheet tabs")
-    values_by_sheet = client.sheet_values_many(config.spreadsheet_id, [f"{name}!A:Z" for name in sheet_names])
+    values_by_sheet = sheet_client.sheet_values_many(config.spreadsheet_id, [f"{name}!A:Z" for name in sheet_names])
     values = values_by_sheet[0] if values_by_sheet else []
     sheet_results: list[dict[str, object]] = []
     parsed_rows = 0

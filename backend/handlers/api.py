@@ -488,6 +488,8 @@ def _refresh_grade_journal_background(database: Database, settings: Any, grade: 
         failed_count = sum(item.get("status") == "error" for item in tabs)
         run_status = {"success": "success", "blocked": "error", "failed": "error"}.get(result.get("status"), "partial")
         database.finish_journal_sync(run_id, status=run_status, counts={"completed_tabs": len(tabs), "total_tabs": len(tabs), "succeeded": success_count, "failed": failed_count, "skipped": sum(tab.get("status") == "skipped" for tab in tabs), "excluded": sum(tab.get("status") == "excluded" for tab in tabs), **({"not_imported": sum(tab.get("status") == "not_imported" for tab in tabs)} if term_number is not None else {})})
+        from backend.services.google_sync_alerts import report_sync_health
+        report_sync_health(database, settings, f"Журнал {grade} класса · {spreadsheet_id}", run_status == "success")
         if trigger_kind == "manual" and actor_id is not None:
             try:
                 database.record_audit_event("journal_sync.completed", "journal_sync", {"spreadsheet_id": spreadsheet_id, "grade": grade, "status": run_status}, actor_id)
@@ -498,6 +500,8 @@ def _refresh_grade_journal_background(database: Database, settings: Any, grade: 
         message = str(error) if isinstance(error, (GoogleLiveError, ValueError, RuntimeError)) else f"Unexpected journal refresh failure: {type(error).__name__}"
         try:
             database.finish_journal_sync(run_id, status="error", error=message[:1000])
+            from backend.services.google_sync_alerts import report_sync_health
+            report_sync_health(database, settings, f"Журнал {grade} класса · {spreadsheet_id}", False)
         except Exception:
             logger.exception("Failed to finalize journal sync run_id=%s after refresh failure", run_id)
 
@@ -650,6 +654,9 @@ def create_router(database: Database) -> APIRouter:
         })
 
     def verify_google_status(settings: Any) -> dict[str, Any]:
+        if settings.google_sheets_auth_mode == "service_account":
+            from backend.services.google_integration_status import sheets_status
+            return {**sheets_status(settings, database), "reconnect_available": False}
         config = google_config(settings)
         reconnect_available = google_reconnect_ready(settings)
         if not config.oauth_ready or not settings.google_oauth_token_encryption_key:
@@ -1111,6 +1118,36 @@ def create_router(database: Database) -> APIRouter:
         telegram_user = authenticate(init_data, x_dev_auth, x_telegram_init_data)
         require_role(telegram_user, "admin")
         return verify_google_status(get_settings())
+
+    @router.post("/admin/google/sheets/probe")
+    def admin_sheets_probe(source: str = Query(pattern="^(5|6|7|8|9|10|11|school|export)$"), renew: bool = False,
+                           x_journal_cron_secret: str | None = Header(default=None, alias="X-Journal-Cron-Secret")):
+        settings = get_settings()
+        import time
+        try:
+            until = int(os.getenv("GOOGLE_SHEETS_PROBE_UNTIL", "0"))
+        except ValueError:
+            until = 0
+        if until <= time.time() or not settings.journal_cron_secret or not x_journal_cron_secret or not hmac.compare_digest(settings.journal_cron_secret, x_journal_cron_secret):
+            raise HTTPException(status_code=401, detail="Deployment probe authorization failed")
+        from backend.services.sheets_probe import read_probe, export_probe
+        try:
+            result = export_probe(settings) if source == "export" else read_probe(settings, source, renew=renew)
+        except Exception:
+            raise HTTPException(status_code=502, detail="Sheets probe failed; check server credential configuration") from None
+        return {**result, "configured_auth_mode": settings.google_sheets_auth_mode}
+
+    @router.get("/admin/google/sheets/status")
+    def admin_sheets_status(init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):
+        require_role(authenticate(init_data, x_dev_auth, x_telegram_init_data), "admin")
+        from backend.services.google_integration_status import sheets_status
+        return sheets_status(get_settings(), database)
+
+    @router.get("/admin/google/classroom/status")
+    def admin_classroom_status(init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):
+        require_role(authenticate(init_data, x_dev_auth, x_telegram_init_data), "admin")
+        from backend.services.google_integration_status import classroom_status
+        return classroom_status(get_settings(), database)
 
     @router.get("/admin/sources")
     def admin_sources(init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):
