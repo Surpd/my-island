@@ -1,6 +1,8 @@
 # Google Sheets Service Account
 
-Implementation is prepared for Surpd/my-island. Production has not been switched.
+Production Sheets uses the approved Service Account on the existing Free Render service.
+Backend runtime commit is 76eb692ef3da62a85775947127e48ba1b1234b52.
+Frontend is published through the existing GPT Sites project as release 150.
 The existing user OAuth credential continues to belong to Classroom.
 Google Sheets defaults to `oauth` for compatibility. Switching is explicit and has no automatic fallback.
 
@@ -66,22 +68,90 @@ credential recreation after a process-cache reset, denied source isolation, boun
 read retries, write non-replay and persisted incident/recovery deduplication.
 Existing journal, parsing and export/readback regression tests are included.
 
-The cloud development computer does not have the Render Secret File. The live probe
-returns `credential_unavailable` before accessing Google. No real source permission,
-live token rollover, restarted production process, scheduled production import or
-test-sheet write/readback has been verified. Render tools confirm the existing
-service identity but expose no remote shell or Secret Files execution.
-Do not use these isolated results as production acceptance.
+### Observed production results, 7 December 2026
 
-## Approval and deployment sequence
+- Migration 061 was applied transactionally. RLS is enabled, PUBLIC/anon/authenticated
+  have no table access, and service_role has SELECT/INSERT/UPDATE without DELETE.
+  PostgreSQL CI checks grants, RLS, repeat application and negative-count rejection.
+- A repeatable-read logical backup of 12 journal tables was created in the same
+  approved database under the private schema release_backup_pr75_20261207.
+  This is a rollback snapshot, not an off-site whole-database disaster backup.
+  Backup tables have RLS and the schema is inaccessible to API roles.
+- Service Account metadata and cell reads succeeded for all seven journal books,
+  class/group/exam lists and the school schedule template. The probe passes an
+  explicitly invalid/empty user OAuth configuration to the Sheets factory.
+- A forced expiration of the in-process credential cache caused a real token grant
+  and a successful subsequent read. Reads also succeeded after backend redeploys.
+  A natural one-hour token rollover has not been separately observed.
+- An operator-triggered run of the existing protected cron route completed 87 of
+  92 connected current-period tabs. Classes 5, 6, 7 and 8 completed 11, 12, 11 and
+  13 tabs. Classes 9, 10 and 11 completed 17/18, 13/15 and 10/12.
+- All 16,675 pre-existing result rows retained their content. Twenty newly observed
+  results were imported from sources. The database retains the user OAuth connection.
+- Unauthenticated status and probe calls return 401. The temporary deployment
+  probe is configured to expire/disable independently of journal cron.
+
+The five existing current-period source failures are distinct from authorization.
+
+| Class | Tab | Existing failure |
+| --- | --- | --- |
+| 9 | II · Проекты | sheet_missing |
+| 10 | История искусства | duplicate_roster_row |
+| 10 | Проекты | unsupported_structure |
+| 11 | История искусства | duplicate_roster_row |
+| 11 | Русский язык | assessment_mapping_conflict |
+
+The registered teacher-directory tab Учителя и группы, its structured variant
+Учителя и группы — данные, and the legacy rule tab Структура школы — правила are
+absent from the configured workbook. The existing source configuration and school
+assignments were preserved. These source references require owner review.
+
+The agreed test-export workbook initially returned HTTP 403 to the Service Account.
+The owner then granted Editor permission. A real controlled cell write and readback
+succeeded in a dedicated verification tab. This verifies the live credential's
+write access and readback transport; the full schedule export pipeline is covered by
+integration tests. Real school schedule publication was not exercised.
+Verified title: Мой Остров · Расписание школы 2026/27 · тестовый экспорт.
+URL https://docs.google.com/spreadsheets/d/11VZK05M0QNV3sGny2PLWL3_yiuyuQSVnj-6QtIa5cDQ/edit#gid=18750061
+No Drive permission changes were performed by the agent.
+
+### Next scheduled production cycle
+
+Supabase Cron job 1 started at 2026-12-07 16:00:00 UTC (19:00 Moscow) without an
+operator-triggered request. Seven backend runs completed by 16:06:43 UTC.
+The cycle again updated 87 of 92 tabs with the same five pre-existing source failures.
+This occurred after backend restart with service_account mode and the temporary
+diagnostic window disabled.
+
+No original result rows were lost. The first operator-triggered cycle added 20
+source results without changing pre-existing row contents. The scheduled cycle added
+another 15 source results and updated one earlier score/status from the source.
+Its previous value is retained in journal_result_history. Final observed result
+count is 16,710. User OAuth credentials remain stored for Classroom.
+
+Temporary probes use only the existing server-to-server journal secret, have fixed
+targets, an explicit expiry gate and sanitized responses. The window was closed
+after verification. Notifications were tested in isolation; a real persistent
+failure/recovery notification was not deliberately induced. Persistent counters
+are stored in the production database.
+
+## Deployment procedure for subsequent controlled changes
 
 1. Obtain owner approval for the backend deployment and mode switch.
 2. Apply `backend/migrations/061_google_sync_alerts.sql` to the existing approved
    Supabase database using the normal migration process.
 3. Deploy the approved PR SHA to the existing Render service with the existing
    OAuth configuration and `GOOGLE_SHEETS_AUTH_MODE=oauth`. Do not replace credentials.
-4. In the Render shell run the read-only check with a per-command override.
-   It does not mutate grades, assignments, Drive permissions or publications.
+4. On Free Render, use the protected POST /api/admin/google/sheets/probe endpoint.
+   Enable only a time-limited GOOGLE_SHEETS_PROBE_UNTIL deployment window, and invoke
+   it server-to-server with the existing journal cron secret from Vault. Do not copy
+   that secret or the mounted Service Account key into the browser or a report.
+   Accepted sources are fixed grades 5–11, school, and the fixed approved test export.
+   The export action additionally requires service_account mode. Clear the window
+   after verification. No shell, SSH or paid plan is required.
+
+   Where a shell is available, the optional CLI below performs read-only source
+   checks without mutating grades, assignments, Drive permissions or publications.
 
    ```sh
    GOOGLE_SHEETS_AUTH_MODE=service_account GOOGLE_SHEETS_SERVICE_ACCOUNT_FILE=/etc/secrets/google-service-account.json python -m backend.scripts.sheets_access_check
