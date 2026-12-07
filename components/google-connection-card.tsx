@@ -141,10 +141,12 @@ type SheetsStatus = {
   last_success_at?: string;
   sources: { spreadsheet_id: string; title: string; url: string; status: string; required_role?: string; sync_error_codes?: string[] }[];
 };
+type LatestJournalCycle = { id: string | number; status: string; started_at?: string; finished_at?: string | null; duration_ms?: number; summary?: { checked?: number; updated?: number; errors?: number; skipped?: number; deferred?: number; excluded?: number } };
 
 export function GoogleConnectionCard(props: {api: ApiRequest; apiOrigin: string; showWhenConnected?: boolean}) {
   const {api} = props;
   const [sheets, setSheets] = useState<SheetsStatus | null>(null);
+  const [latestCycle, setLatestCycle] = useState<LatestJournalCycle | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
@@ -160,6 +162,13 @@ export function GoogleConnectionCard(props: {api: ApiRequest; apiOrigin: string;
     api<SheetsStatus>('/api/admin/google/sheets/status')
       .then(result => { if (active) setSheets(result); })
       .catch(() => { if (active) setError('Не удалось проверить Google Sheets.'); });
+    return () => { active = false; };
+  }, [api]);
+  useEffect(() => {
+    let active = true;
+    api<LatestJournalCycle>('/api/admin/journals/cycles/latest?trigger_kind=scheduled')
+      .then(result => { if (active) setLatestCycle(result?.id ? result : null); })
+      .catch(() => { if (active) setLatestCycle(null); });
     return () => { active = false; };
   }, [api]);
   const refresh = async () => {
@@ -179,6 +188,12 @@ export function GoogleConnectionCard(props: {api: ApiRequest; apiOrigin: string;
         <p>{error || sheets?.message || 'Проверяем источники…'}</p>
         {sheets?.account_email ? <small>{sheets.account_email}</small> : null}
         {sheets?.last_success_at ? <p>Последняя синхронизация журналов {new Date(sheets.last_success_at).toLocaleString('ru-RU')}</p> : null}
+        <section className="google-journal-cycle" aria-label="Состояние последнего цикла журналов">
+          <strong>Последний цикл синхронизации</strong>
+          {latestCycle ? <><p>{latestCycle.status === 'success' ? 'Завершён успешно' : latestCycle.status === 'partial' ? 'Завершён с ошибками' : latestCycle.status === 'error' ? 'Критическая ошибка' : latestCycle.status} · {latestCycle.started_at ? new Date(latestCycle.started_at).toLocaleString('ru-RU', {dateStyle:'medium',timeStyle:'short'}) : 'время не указано'}</p>
+            <small>Проверено {latestCycle.summary?.checked ?? '—'} · обновлено {latestCycle.summary?.updated ?? '—'} · ошибок {latestCycle.summary?.errors ?? '—'} · отложено {latestCycle.summary?.deferred ?? '—'}</small></>
+            : <p>{sheets ? `${sheets.sources.length} Google таблиц · цикл ещё не запускался или его данные недоступны.` : 'Загружаем состояние цикла…'}</p>}
+        </section>
         <details><summary>Доступность источников</summary>
           {sheets?.sources.map(source => <p key={source.spreadsheet_id}>
             <a href={source.url} target="_blank" rel="noreferrer">{source.title}</a>

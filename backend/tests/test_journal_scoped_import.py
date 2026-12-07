@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -40,11 +41,13 @@ class ScopedImportTests(unittest.TestCase):
     def test_activity_only_tracks_observed_value_changes(self):
         values = [row.copy() for row in FIRST]
         values.append(["Second Fixture", 5])
-        self.source(11, "Алгебра", values)
+        first = self.source(11, "Алгебра", values)
+        self.assertEqual((first["results_added"], first["results_changed"]), (2, 0))
         source_id = self.db.journal_status()[0]["id"]
         self.source(11, "Алгебра", values)
         values[-2][1] = 0
-        self.source(11, "Алгебра", values)
+        updated = self.source(11, "Алгебра", values)
+        self.assertEqual((updated["results_added"], updated["results_changed"]), (0, 1))
         values[-2][1] = ""
         self.source(11, "Алгебра", values)
         self.source(11, "Алгебра", values)
@@ -260,7 +263,7 @@ class ScopedImportTests(unittest.TestCase):
         self.assertEqual((result["successful_tabs"], result["failed_tabs"]), (2, 1))
         failed = self.db.journal_detail(previous["source"]["id"])
         self.assertEqual(failed["source"]["last_error_code"], "duplicate_roster_row")
-        self.assertIn("5 и 6", failed["source"]["last_error_details"])
+        self.assertEqual(json.loads(failed["source"]["last_error_details"])["rows"], [5, 6])
         self.assertEqual(failed["assessments"], previous["assessments"])
 
     def test_connected_refresh_reports_a_missing_tab_without_hiding_other_results(self):
@@ -293,8 +296,12 @@ class ScopedImportTests(unittest.TestCase):
         self.assertEqual([a["id"] for a in refreshed["assessments"]], [a["id"] for a in before["assessments"]])
         self.assertFalse(any(row["change_kind"] != "added" for row in self.db.journal_cell_activity(source_id)["items"]))
         changed = [*values[:4], ["Fixture One", 1, 0], *values[5:]]
-        with self.assertRaisesRegex(ValueError, "Неоднозначное сопоставление"):
+        with self.assertRaisesRegex(ValueError, "Неоднозначное сопоставление") as conflict:
             self.source(1, "Алгебра", changed)
+        diagnostic = conflict.exception.details
+        self.assertEqual(diagnostic["candidate_count"], 2)
+        self.assertEqual(set(diagnostic["columns"]), {"B", "C"})
+        self.assertTrue(all("date" in candidate and candidate["title"] for candidate in diagnostic["candidates"]))
         self.assertEqual(self.db.journal_detail(source_id), refreshed)
 
     def test_partial_choice_refreshes_only_connected_tabs_and_keeps_omitted_existing_source(self):

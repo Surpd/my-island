@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import urlsplit
 
+from backend.services.journal_diagnostics import assessment_conflict, coordinates
+
 
 def _schedule_grade(value: Any) -> str:
     match = re.match(r"\s*(\d{1,2})", str(value or ""))
@@ -26,6 +28,19 @@ def _schedule_row_matches_grade(row: dict[str, Any], grade: str) -> bool:
     if isinstance(payload, dict):
         values.extend(payload.get("merged_audiences") or [])
     return any(_schedule_grade(value) == grade for value in values)
+
+
+def _journal_cycle_duration_ms(started: Any, finished: Any) -> int | None:
+    try:
+        start = datetime.fromisoformat(str(started).replace("Z", "+00:00"))
+        end = datetime.fromisoformat(str(finished).replace("Z", "+00:00"))
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=timezone.utc)
+        if end.tzinfo is None:
+            end = end.replace(tzinfo=timezone.utc)
+        return max(0, int((end - start).total_seconds() * 1000))
+    except (TypeError, ValueError):
+        return None
 
 
 def _schedule_row_is_sdep(row: dict[str, Any], grade: str) -> bool:
@@ -713,6 +728,10 @@ CREATE TABLE IF NOT EXISTS journal_sources (
   period_status TEXT NOT NULL DEFAULT 'current' CHECK (period_status IN ('current','archived','unassigned')),
   auto_sync_enabled INTEGER NOT NULL DEFAULT 0,
   excluded_from_journals INTEGER NOT NULL DEFAULT 0,
+  sync_mode TEXT NOT NULL DEFAULT 'manual' CHECK (sync_mode IN ('auto','manual','deferred','excluded')),
+  deferred_reason TEXT,
+  deferred_at TEXT,
+  deferred_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
   source_hash TEXT,
   status TEXT NOT NULL DEFAULT 'ready',
   last_synced_at TEXT,
@@ -822,6 +841,34 @@ CREATE TABLE IF NOT EXISTS journal_summary_history (
   is_current INTEGER NOT NULL,
   recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS journal_notification_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    daily_summary_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    daily_summary_hour INTEGER NOT NULL DEFAULT 19 CHECK (daily_summary_hour BETWEEN 8 AND 22),
+    last_summary_date TEXT
+);
+CREATE TABLE IF NOT EXISTS journal_notification_cycles (
+    cycle_id TEXT PRIMARY KEY,
+    report_date TEXT NOT NULL,
+    updated INTEGER NOT NULL,
+    errors INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS journal_notification_incidents (
+    source_key TEXT PRIMARY KEY,
+    observed_at TEXT NOT NULL,
+    fingerprint TEXT
+);
+CREATE TABLE IF NOT EXISTS journal_notification_outbox (
+    cycle_id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    body TEXT NOT NULL,
+    links TEXT NOT NULL DEFAULT '[]',
+    retry_at BIGINT NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','claimed','sent','uncertain','rejected'))
+);
+CREATE INDEX IF NOT EXISTS journal_notification_pending
+    ON journal_notification_outbox(created_at) WHERE status = 'pending';
+
 CREATE TABLE IF NOT EXISTS google_sync_alerts (
   source_key TEXT PRIMARY KEY,
   failures INTEGER NOT NULL DEFAULT 0,
@@ -836,11 +883,54 @@ CREATE TABLE IF NOT EXISTS journal_sync_runs (
   trigger_kind TEXT NOT NULL DEFAULT 'manual',
   status TEXT NOT NULL,
   started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  progress_at TEXT,
   finished_at TEXT,
   error TEXT,
   counts TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS journal_sync_runs_one_active_source_idx ON journal_sync_runs(spreadsheet_id) WHERE status = 'running';
+CREATE TABLE IF NOT EXISTS journal_source_sync_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_id INTEGER REFERENCES journal_sources(id) ON DELETE SET NULL,
+  spreadsheet_id TEXT NOT NULL,
+  sheet_id TEXT,
+  sheet_title TEXT NOT NULL,
+  run_id TEXT,
+  trigger_kind TEXT NOT NULL DEFAULT 'manual',
+  status TEXT NOT NULL,
+  error_code TEXT,
+  error_details TEXT,
+  counts TEXT NOT NULL DEFAULT '{}',
+  started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  finished_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS journal_source_sync_history_source_idx ON journal_source_sync_history(source_id,finished_at DESC);
+CREATE TABLE IF NOT EXISTS journal_school_cycles (
+  id TEXT PRIMARY KEY,
+  trigger_kind TEXT NOT NULL CHECK (trigger_kind IN ('manual','scheduled')),
+  status TEXT NOT NULL CHECK (status IN ('running','success','partial','critical','empty')),
+  started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  finished_at TEXT,
+  created_by TEXT,
+  expected_jobs INTEGER NOT NULL DEFAULT 0,
+  notification_status TEXT NOT NULL DEFAULT 'pending' CHECK (notification_status IN ('pending','processed')),
+  report TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS journal_school_cycles_started_idx ON journal_school_cycles(started_at DESC);
+CREATE TABLE IF NOT EXISTS journal_school_cycle_jobs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  cycle_id TEXT NOT NULL REFERENCES journal_school_cycles(id) ON DELETE CASCADE,
+  spreadsheet_id TEXT NOT NULL,
+  grade INTEGER NOT NULL,
+  term_number INTEGER,
+  run_id TEXT,
+  status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running','success','error','skipped','deferred','excluded')),
+  started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  finished_at TEXT,
+  payload TEXT NOT NULL DEFAULT '{}',
+  UNIQUE(cycle_id, spreadsheet_id)
+);
+CREATE INDEX IF NOT EXISTS journal_school_cycle_jobs_cycle_idx ON journal_school_cycle_jobs(cycle_id,status);
 CREATE TABLE IF NOT EXISTS journal_group_mappings (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   source_id INTEGER NOT NULL REFERENCES journal_sources(id) ON DELETE CASCADE,
@@ -1069,6 +1159,7 @@ class Database:
             self._ensure_sqlite_schema_parity(connection)
             for table, columns in {
                 "journal_sources": {"academic_year": "TEXT NOT NULL DEFAULT '2026/27'", "term_number": "INTEGER", "period_status": "TEXT NOT NULL DEFAULT 'current'", "last_error_code": "TEXT", "last_error_details": "TEXT", "classification": "TEXT", "classification_reason": "TEXT"},
+                "journal_sync_runs": {"progress_at": "TEXT"},
                 "journal_student_summaries": {"summary_type": "TEXT NOT NULL DEFAULT 'technical'"},
                 "journal_summary_history": {"summary_type": "TEXT NOT NULL DEFAULT 'technical'"},
             }.items():
@@ -1246,6 +1337,10 @@ class Database:
                 "sheet_id": "TEXT",
                 "auto_sync_enabled": "INTEGER NOT NULL DEFAULT 0",
                 "excluded_from_journals": "INTEGER NOT NULL DEFAULT 0",
+                "sync_mode": "TEXT NOT NULL DEFAULT 'manual'",
+                "deferred_reason": "TEXT",
+                "deferred_at": "TEXT",
+                "deferred_by": "INTEGER",
             },
             "journal_assessments": {
                 "value_signature": "TEXT",
@@ -4329,7 +4424,7 @@ class Database:
                     shared_old_vector = old_vectors[0] if old_vectors else {}
                     incoming_vector = stored_score_vector(item, omit_empty=True)
                     if shared_old_vector and all(vector == shared_old_vector for vector in old_vectors[1:]) and incoming_vector != shared_old_vector:
-                        raise ValueError("Неоднозначное сопоставление одинаковых колонок журнала: предыдущие оценки сохранены")
+                        raise assessment_conflict(item, same_metadata_rows, "identical_columns", "Прежние столбцы имеют одинаковые признаки, а новые результаты отличаются.")
                 ranked = [(match_evidence(row, item), row) for row in candidates]
                 ranked = [(evidence, row) for evidence, row in ranked if evidence[0] >= 65]
                 ranked.sort(key=lambda pair: (pair[0][0], pair[0][1]), reverse=True)
@@ -4338,13 +4433,13 @@ class Database:
                     best_score = ranked[0][0][0]
                     top = [row for evidence, row in ranked if evidence[0] == best_score]
                     if len(top) > 1:
-                        raise ValueError(f"{source['sheet_title']}: конфликт сопоставления работы «{item['title']}»: несколько прежних работ имеют одинаковые метаданные и результаты; предыдущие оценки сохранены")
+                        raise assessment_conflict(item, top, "tied_candidates", "Несколько прежних работ в равной степени совпадают с текущей.")
                     # A weak title-only match may be a different work. Accept it
                     # only when it is the sole candidate with that title.
                     if best_score >= 72 or len(ranked) == 1:
                         match = ranked[0][1]
                     else:
-                        raise ValueError(f"{source['sheet_title']}: конфликт сопоставления работы «{item['title']}» после изменения структуры; предыдущие оценки сохранены")
+                        raise assessment_conflict(item, [row for _, row in ranked], "weak_match", "После изменения структуры совпадает только часть признаков работы.")
                 raw_source = json.dumps(item.get("raw_source"), ensure_ascii=False)
                 if match:
                     assessment_id = match["id"]
@@ -4452,7 +4547,9 @@ class Database:
                 student_identities[row['id']] = identity_id
                 linked_students += int(identity_id is not None)
             mapped = 0
+            cell_changes = {'added': 0, 'changed': 0, 'removed': 0}
             def record_cell_change(assessment_id, student_id, marker, kind):
+                cell_changes[kind] += 1
                 self.execute(connection, """INSERT INTO journal_cell_events
                     (source_id, assessment_id, journal_student_id, group_marker, change_kind)
                     VALUES (?,?,?,?,?)""", (source_id, assessment_id, student_id, marker, kind))
@@ -4509,7 +4606,8 @@ class Database:
                 self.execute(connection, "UPDATE journal_results SET source_coordinate = ? WHERE id = ?", (f"removed:{row['id']}:{coordinate}", row["id"]))
             self.execute(connection, "UPDATE journal_sources SET status = ? WHERE id = ?", ('ready' if results else 'empty', source_id))
             self._infer_journal_groups(connection, source_id, subject_only_markers=set(new_labels))
-            return {"assessments": len(assessments), "results": len(results), "roster_students": len(roster), "linked_students": linked_students, "mapped_results": mapped, "summary_values": len(summaries or [])}
+            return {"results_added": cell_changes["added"], "results_changed": cell_changes["changed"],
+                    "assessments": len(assessments), "results": len(results), "roster_students": len(roster), "linked_students": linked_students, "mapped_results": mapped, "summary_values": len(summaries or [])}
 
     def preview_journal_group_label_import(self, source_id: Any, assessments: list[dict[str, Any]],
                                            students: list[dict[str, Any]]) -> None:
@@ -4921,6 +5019,7 @@ class Database:
                 """SELECT js.id, js.spreadsheet_id, js.sheet_id, js.spreadsheet_title, js.grade, js.subject, js.sheet_title,
                           js.academic_year, js.term_number, js.period_status,
                           js.status, js.last_synced_at, js.last_error, js.last_error_code, js.last_error_details, js.classification, js.classification_reason, js.auto_sync_enabled, js.excluded_from_journals,
+                          js.sync_mode, js.deferred_reason, js.deferred_at, js.deferred_by,
                           (SELECT run.id FROM journal_sync_runs run WHERE run.spreadsheet_id = js.spreadsheet_id AND run.status = 'running' ORDER BY run.started_at DESC LIMIT 1) AS active_run_id,
                           COUNT(DISTINCT CASE WHEN ja.active IS TRUE THEN ja.id END) AS assessment_count,
                           COUNT(DISTINCT CASE WHEN ja.active IS TRUE AND jr.is_current IS TRUE THEN jr.id END) AS result_count,
@@ -4934,7 +5033,8 @@ class Database:
                      LEFT JOIN journal_students result_student ON result_student.id=jr.journal_student_id
                     GROUP BY js.id, js.spreadsheet_id, js.sheet_id, js.spreadsheet_title, js.grade, js.subject, js.sheet_title,
                       js.academic_year, js.term_number, js.period_status,
-                      js.status, js.last_synced_at, js.last_error, js.last_error_code, js.last_error_details, js.classification, js.classification_reason, js.auto_sync_enabled, js.excluded_from_journals
+                      js.status, js.last_synced_at, js.last_error, js.last_error_code, js.last_error_details, js.classification, js.classification_reason, js.auto_sync_enabled, js.excluded_from_journals,
+                      js.sync_mode, js.deferred_reason, js.deferred_at, js.deferred_by
                     ORDER BY js.grade, js.subject""",
             ).fetchall()
             items: list[dict[str, Any]] = []
@@ -5066,7 +5166,7 @@ class Database:
 
     def journal_detail(self, source_id: Any, group_marker: str | None = None) -> dict[str, Any] | None:
         with self.connection() as connection:
-            source = self.execute(connection, "SELECT id, spreadsheet_id, spreadsheet_title, grade, subject, sheet_title, sheet_id, academic_year, term_number, period_status, status, last_synced_at, last_error, last_error_code, last_error_details, classification, classification_reason, auto_sync_enabled, excluded_from_journals FROM journal_sources WHERE id = ?", (source_id,)).fetchone()
+            source = self.execute(connection, "SELECT id, spreadsheet_id, spreadsheet_title, grade, subject, sheet_title, sheet_id, academic_year, term_number, period_status, status, last_synced_at, last_error, last_error_code, last_error_details, classification, classification_reason, auto_sync_enabled, excluded_from_journals,sync_mode,deferred_reason,deferred_at,deferred_by FROM journal_sources WHERE id = ?", (source_id,)).fetchone()
             if not source:
                 return None
             params: tuple[Any, ...] = (source_id,)
@@ -5135,19 +5235,215 @@ class Database:
                         SET status = 'error', finished_at = CURRENT_TIMESTAMP,
                             error = 'Recovered stale journal sync after worker interruption (30-minute lease expired)'
                         WHERE spreadsheet_id = ? AND status = 'running'
-                          AND started_at < CURRENT_TIMESTAMP - INTERVAL '30 minutes'""", (spreadsheet_id,))
+                          AND COALESCE(progress_at,started_at) < CURRENT_TIMESTAMP - INTERVAL '30 minutes'""", (spreadsheet_id,))
                 else:
                     self.execute(connection, """UPDATE journal_sync_runs
                         SET status = 'error', finished_at = CURRENT_TIMESTAMP,
                             error = 'Recovered stale journal sync after worker interruption (30-minute lease expired)'
                         WHERE spreadsheet_id = ? AND status = 'running'
-                          AND datetime(started_at) < datetime('now', '-30 minutes')""", (spreadsheet_id,))
-                row = self.execute(connection, "INSERT INTO journal_sync_runs(spreadsheet_id, grade, subject, trigger_kind, status) VALUES (?, ?, ?, ?, 'running') RETURNING id", (spreadsheet_id, grade, subject, trigger_kind)).fetchone()
+                          AND datetime(COALESCE(progress_at,started_at)) < datetime('now', '-30 minutes')""", (spreadsheet_id,))
+                row = self.execute(connection, "INSERT INTO journal_sync_runs(spreadsheet_id, grade, subject, trigger_kind, status, progress_at) VALUES (?, ?, ?, ?, 'running', CURRENT_TIMESTAMP) RETURNING id", (spreadsheet_id, grade, subject, trigger_kind)).fetchone()
                 return row["id"] if row else None
         except Exception as error:
             if "unique" in str(error).casefold() or "duplicate key" in str(error).casefold():
                 return None
             raise
+
+    def start_journal_school_cycle(self, trigger_kind: str, jobs: list[dict[str, Any]], *, skipped: list[dict[str, Any]] | None = None, created_by: Any = None) -> str:
+        """Persist an independent school-wide aggregation for one batch launch."""
+        import uuid
+        cycle_id = str(uuid.uuid4())
+        now = datetime.now(timezone.utc).isoformat()
+        skipped_items = []
+        for item in skipped or []:
+            state = str(item.get("status") or "skipped")
+            skipped_items.append({
+                "source_id": item.get("source_id"), "spreadsheet_id": item.get("spreadsheet_id"),
+                "grade": item.get("grade"), "subject": item.get("subject"),
+                "sheet_title": item.get("sheet_title"), "term_number": item.get("term_number"),
+                "status": state if state in {"deferred", "excluded", "skipped"} else "skipped",
+                "code": item.get("code"), "diagnostics": [], "last_synced_at": item.get("last_synced_at"),
+                "previous_data_preserved": True,
+            })
+        initial = {"items": skipped_items}
+        raw_value = "?::jsonb" if self.database_url else "?"
+        with self.connection() as connection:
+            tx = connection.transaction() if self.database_url else nullcontext()
+            with tx:
+                self.execute(connection, f"INSERT INTO journal_school_cycles(id,trigger_kind,status,started_at,created_by,expected_jobs,report) VALUES (?,?, 'running', ?, ?, ?, {raw_value})",
+                              (cycle_id, trigger_kind, now, str(created_by) if created_by is not None else None, len(jobs), json.dumps(initial, ensure_ascii=False)))
+                for job in jobs:
+                    self.execute(connection, "INSERT INTO journal_school_cycle_jobs(cycle_id,spreadsheet_id,grade,term_number,run_id,status) VALUES (?,?,?,?,?,'running')",
+                                  (cycle_id, str(job["spreadsheet_id"]), int(job["grade"]), job.get("term_number"), str(job.get("run_id")) if job.get("run_id") is not None else None))
+        return cycle_id
+
+    def finalize_empty_journal_school_cycle(self, cycle_id: str) -> dict[str, Any] | None:
+        with self.connection() as connection:
+            tx = connection.transaction() if self.database_url else nullcontext()
+            with tx:
+                suffix = " FOR UPDATE" if self.database_url else ""
+                cycle = self.execute(connection, "SELECT id,status FROM journal_school_cycles WHERE id=?" + suffix, (cycle_id,)).fetchone()
+                if not cycle or cycle["status"] != "running":
+                    return None
+                return self._finalize_journal_school_cycle(connection, cycle_id)
+
+    def record_journal_school_cycle_job(self, cycle_id: str, spreadsheet_id: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+        """Record one workbook's terminal result and finalize if this was the last job."""
+        raw_value = "?::jsonb" if self.database_url else "?"
+        encoded = json.dumps(payload, ensure_ascii=False, default=str)
+        with self.connection() as connection:
+            tx = connection.transaction() if self.database_url else nullcontext()
+            with tx:
+                suffix = " FOR UPDATE" if self.database_url else ""
+                row = self.execute(connection, "SELECT id,status FROM journal_school_cycles WHERE id=?" + suffix, (cycle_id,)).fetchone()
+                if not row or row["status"] != "running":
+                    return None
+                self.execute(connection, f"UPDATE journal_school_cycle_jobs SET status=?,finished_at=CURRENT_TIMESTAMP,payload={raw_value} WHERE cycle_id=? AND spreadsheet_id=? AND status='running'",
+                              ("error" if payload.get("status") == "error" else "success", encoded, cycle_id, spreadsheet_id))
+                active = self.execute(connection, "SELECT COUNT(*) AS n FROM journal_school_cycle_jobs WHERE cycle_id=? AND status='running'", (cycle_id,)).fetchone()
+                if int(active["n"] or 0) > 0:
+                    return None
+                return self._finalize_journal_school_cycle(connection, cycle_id)
+
+    def _finalize_journal_school_cycle(self, connection: Any, cycle_id: str, *, forced_critical: bool = False) -> dict[str, Any] | None:
+        cycle = self.execute(connection, "SELECT * FROM journal_school_cycles WHERE id=?", (cycle_id,)).fetchone()
+        if not cycle or cycle["status"] != "running":
+            return None
+        jobs = self.execute(connection, "SELECT * FROM journal_school_cycle_jobs WHERE cycle_id=? ORDER BY grade,spreadsheet_id", (cycle_id,)).fetchall()
+        report = self._decode_json_value(cycle["report"]) or {"items": []}
+        items = list(report.get("items") or [])
+        for job in jobs:
+            payload = self._decode_json_value(job["payload"]) or {}
+            grade = int(job["grade"])
+            book_id = str(job["spreadsheet_id"])
+            tabs = payload.get("tabs") or []
+            if payload.get("status") == "error" and not tabs:
+                items.append({"source_id": None, "spreadsheet_id": book_id, "grade": grade,
+                              "subject": payload.get("subject"), "sheet_title": payload.get("sheet_title"),
+                              "term_number": job["term_number"], "status": "error",
+                              "code": payload.get("code") or "workbook_sync_failed",
+                              "diagnostics": coordinates(payload.get("diagnostics")),
+                              "last_synced_at": payload.get("last_synced_at"),
+                              "previous_data_preserved": bool(payload.get("previous_data_preserved", True)),
+                              "run_id": job["run_id"]})
+            for tab in tabs:
+                tab_status = str(tab.get("status") or "skipped")
+                if tab_status not in {"success", "error", "deferred", "excluded", "skipped"}:
+                    tab_status = "error" if tab_status in {"failed", "blocked"} else "skipped"
+                items.append({"source_id": tab.get("source_id"), "spreadsheet_id": book_id, "grade": grade,
+                              "subject": tab.get("subject"), "sheet_title": tab.get("sheet_title") or tab.get("subject"),
+                              "term_number": tab.get("term_number", job["term_number"]), "status": tab_status,
+                              "counts": tab.get("counts") if isinstance(tab.get("counts"), dict) else {},
+                              "code": tab.get("error_code") or tab.get("code"),
+                              "diagnostics": coordinates(tab.get("diagnostics") or tab.get("error_details")),
+                              "last_synced_at": tab.get("last_synced_at"),
+                              "previous_data_preserved": bool(tab.get("previous_data_preserved", tab_status != "success")),
+                              "run_id": job["run_id"]})
+        counts = {name: sum(item.get("status") == state for item in items) for name, state in
+                  (("checked", "success"), ("updated", "success"), ("errors", "error"),
+                   ("skipped", "skipped"), ("deferred", "deferred"), ("excluded", "excluded"))}
+        # A checked tab can succeed without changing values; existing importer
+        # does not report a trustworthy changed-row count.
+        by_grade: dict[int, dict[str, int]] = {}
+        for item in items:
+            grade = item.get("grade")
+            if grade is None:
+                continue
+            values = by_grade.setdefault(int(grade), {"grade": int(grade), "checked": 0, "updated": 0, "errors": 0, "skipped": 0, "deferred": 0, "excluded": 0})
+            values["checked"] += int(item.get("status") == "success" or (item.get("status") == "error" and item.get("source_id") is not None))
+            values["updated"] += int(item.get("status") == "success")
+            for key in ("errors", "skipped", "deferred", "excluded"):
+                values[key] += int(item.get("status") == key[:-1] if key == "errors" else item.get("status") == key)
+        counts["by_grade"] = [by_grade[key] for key in sorted(by_grade)]
+        counts["checked"] = sum(v["checked"] for v in by_grade.values())
+        counts["updated"] = sum(v["updated"] for v in by_grade.values())
+        for field in ("results_added", "results_changed"):
+            observed = [int((tab.get("counts") or {})[field]) for tab in items
+                        if tab.get("status") == "success" and isinstance(tab.get("counts"), dict)
+                        and tab["counts"].get(field) is not None]
+            if observed:
+                counts[field] = sum(observed)
+                for grade_values in by_grade.values():
+                    grade_values.setdefault(field, 0)
+                for tab in items:
+                    if tab.get("status") == "success" and tab.get("grade") is not None:
+                        tab_counts = tab.get("counts") or {}
+                        if tab_counts.get(field) is not None:
+                            by_grade[int(tab["grade"])][field] += int(tab_counts[field])
+                counts["by_grade"] = [by_grade[key] for key in sorted(by_grade)]
+        critical_codes = {"integration_unavailable", "google_authorization", "google_access", "temporary_google_error", "cycle_interrupted"}
+        critical = any(item.get("status") == "error" and (item.get("source_id") is None or item.get("code") in critical_codes) for item in items)
+        if not items:
+            status = "empty"
+        elif counts["errors"]:
+            status = "critical" if critical and counts["updated"] == 0 else "partial"
+        elif counts["checked"] == 0:
+            status = "empty"
+        else:
+            status = "success"
+        finished = datetime.now(timezone.utc).isoformat()
+        started = cycle["started_at"]
+        report.update({"id": cycle_id, "cycle_id": cycle_id, "trigger_kind": cycle["trigger_kind"],
+                       "status": status, "started_at": started, "finished_at": finished,
+                       "items": items, "summary": counts})
+        report["duration_ms"] = _journal_cycle_duration_ms(started, finished)
+        self.execute(connection, f"UPDATE journal_school_cycles SET status=?,finished_at=?,report={('?::jsonb' if self.database_url else '?')} WHERE id=? AND status='running'",
+                     (status, finished, json.dumps(report, ensure_ascii=False, default=str), cycle_id))
+        return report
+
+    def get_journal_school_cycle(self, cycle_id: str) -> dict[str, Any] | None:
+        with self.connection() as connection:
+            row = self.execute(connection, "SELECT id,status,started_at,finished_at,trigger_kind,notification_status,report FROM journal_school_cycles WHERE id=?", (cycle_id,)).fetchone()
+            if not row:
+                return None
+            item = dict(row)
+            report = self._decode_json_value(item.pop("report")) or {}
+            return {**report, "id": item["id"], "cycle_id": item["id"], "status": item["status"],
+                    "started_at": item["started_at"], "finished_at": item["finished_at"],
+                    "trigger_kind": item["trigger_kind"], "notification_status": item["notification_status"]}
+
+    def latest_journal_school_cycle(self, trigger_kind: str | None = "scheduled") -> dict[str, Any] | None:
+        with self.connection() as connection:
+            if trigger_kind:
+                row = self.execute(connection, "SELECT id FROM journal_school_cycles WHERE trigger_kind=? ORDER BY started_at DESC LIMIT 1", (trigger_kind,)).fetchone()
+            else:
+                row = self.execute(connection, "SELECT id FROM journal_school_cycles ORDER BY started_at DESC LIMIT 1").fetchone()
+        return self.get_journal_school_cycle(str(row["id"])) if row else None
+
+    def list_pending_journal_cycle_notifications(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self.connection() as connection:
+            rows = self.execute(connection, "SELECT id FROM journal_school_cycles WHERE status <> 'running' AND notification_status='pending' ORDER BY finished_at LIMIT ?", (max(1, min(int(limit), 500)),)).fetchall()
+        return [report for row in rows if (report := self.get_journal_school_cycle(str(row["id"]))) is not None]
+
+    def mark_journal_cycle_notification_processed(self, cycle_id: str) -> bool:
+        with self.connection() as connection:
+            cursor = self.execute(connection, "UPDATE journal_school_cycles SET notification_status='processed' WHERE id=? AND status <> 'running' AND notification_status='pending'", (cycle_id,))
+            return bool(cursor.rowcount)
+
+    def recover_stale_journal_school_cycles(self, max_age_minutes: int = 30) -> list[dict[str, Any]]:
+        recovered = []
+        with self.connection() as connection:
+            tx = connection.transaction() if self.database_url else nullcontext()
+            with tx:
+                if self.database_url:
+                    rows = self.execute(connection, "SELECT c.id,j.spreadsheet_id FROM journal_school_cycles c JOIN journal_school_cycle_jobs j ON j.cycle_id=c.id LEFT JOIN journal_sync_runs r ON r.id::text=j.run_id WHERE c.status='running' AND j.status='running' AND COALESCE(r.progress_at,r.started_at,j.started_at) < CURRENT_TIMESTAMP - (? * INTERVAL '1 minute')", (max(1, max_age_minutes),)).fetchall()
+                else:
+                    rows = self.execute(connection, "SELECT c.id,j.spreadsheet_id FROM journal_school_cycles c JOIN journal_school_cycle_jobs j ON j.cycle_id=c.id LEFT JOIN journal_sync_runs r ON CAST(r.id AS TEXT)=j.run_id WHERE c.status='running' AND j.status='running' AND datetime(COALESCE(r.progress_at,r.started_at,j.started_at)) < datetime('now', ?)", (f"-{max(1, max_age_minutes)} minutes",)).fetchall()
+                for row in rows:
+                    cycle_id = str(row["id"])
+                    suffix = " FOR UPDATE" if self.database_url else ""
+                    cycle = self.execute(connection, "SELECT id,status FROM journal_school_cycles WHERE id=?" + suffix, (cycle_id,)).fetchone()
+                    if not cycle or cycle["status"] != "running":
+                        continue
+                    payload_json = json.dumps({"status": "error", "code": "cycle_interrupted", "diagnostics": {"rows": [], "columns": [], "cells": []}, "previous_data_preserved": True})
+                    raw_value = "?::jsonb" if self.database_url else "?"
+                    self.execute(connection, f"UPDATE journal_school_cycle_jobs SET status='error',finished_at=CURRENT_TIMESTAMP,payload={raw_value} WHERE cycle_id=? AND spreadsheet_id=? AND status='running'",
+                                 (payload_json, cycle_id, str(row["spreadsheet_id"])))
+                    active = self.execute(connection, "SELECT COUNT(*) AS n FROM journal_school_cycle_jobs WHERE cycle_id=? AND status='running'", (cycle_id,)).fetchone()
+                    report = self._finalize_journal_school_cycle(connection, cycle_id) if int(active["n"] or 0) == 0 else None
+                    if report:
+                        recovered.append(report)
+        return recovered
 
     def finish_journal_sync(self, run_id: Any, *, status: str, counts: dict[str, Any] | None = None, error: str | None = None) -> None:
         raw_value = "?::jsonb" if self.database_url else "?"
@@ -5174,25 +5470,56 @@ class Database:
                 items.append(item)
             return items
 
+    def record_journal_source_sync_result(self, spreadsheet_id: str, sheet_id: Any, sheet_title: str, *, run_id: Any = None,
+                                         trigger_kind: str = 'manual', status: str, error_code: str | None = None,
+                                         error_details: str | None = None, counts: dict[str, Any] | None = None) -> None:
+        raw_value = '?::jsonb' if self.database_url else '?'
+        with self.connection() as connection:
+            source = self.execute(connection, "SELECT id FROM journal_sources WHERE spreadsheet_id=? AND sheet_id=? ORDER BY id DESC LIMIT 1",
+                                   (spreadsheet_id, str(sheet_id) if sheet_id is not None else None)).fetchone()
+            self.execute(connection, f"""INSERT INTO journal_source_sync_history(
+                source_id,spreadsheet_id,sheet_id,sheet_title,run_id,trigger_kind,status,error_code,error_details,counts)
+                VALUES (?,?,?,?,?,?,?,?,?,{raw_value})""",
+                (source['id'] if source else None, spreadsheet_id, str(sheet_id) if sheet_id is not None else None,
+                 str(sheet_title)[:300], run_id, trigger_kind, status, error_code, (error_details or '')[:4000] or None,
+                 json.dumps(counts or {}, ensure_ascii=False, default=str)))
+
+    def journal_source_sync_history(self, source_id: Any, limit: int = 20) -> list[dict[str, Any]]:
+        with self.connection() as connection:
+            source = self.execute(connection, "SELECT id,spreadsheet_id,sheet_id FROM journal_sources WHERE id=?", (source_id,)).fetchone()
+            if not source:
+                return []
+            rows = self.execute(connection, """SELECT id,source_id,spreadsheet_id,sheet_id,sheet_title,run_id,trigger_kind,status,
+                error_code,error_details,counts,started_at,finished_at FROM journal_source_sync_history
+                WHERE source_id=? ORDER BY finished_at DESC,id DESC LIMIT ?""",
+                (source_id, max(1, min(limit, 100)))).fetchall()
+            items = []
+            for row in rows:
+                item = dict(row)
+                item['counts'] = self._decode_json_value(item.get('counts')) or {}
+                item['history_scope'] = 'source'
+                items.append(item)
+            return items
+
     def set_journal_auto_sync(self, spreadsheet_id: str, enabled: bool, *, grade: int | None = None, term_number: int | None = None) -> int:
         with self.connection() as connection:
             if grade is None and term_number is None:
-                cursor = self.execute(connection, "UPDATE journal_sources SET auto_sync_enabled = ? WHERE spreadsheet_id = ?", (bool(enabled), spreadsheet_id))
+                cursor = self.execute(connection, "UPDATE journal_sources SET auto_sync_enabled = ?, sync_mode = CASE WHEN ? THEN 'auto' ELSE 'manual' END WHERE spreadsheet_id = ? AND sync_mode NOT IN ('deferred','excluded')", (bool(enabled), bool(enabled), spreadsheet_id))
             elif grade is None or term_number is None:
                 raise ValueError("Scoped journal automation needs both grade and term")
             else:
-                cursor = self.execute(connection, """UPDATE journal_sources SET auto_sync_enabled = ?
+                cursor = self.execute(connection, """UPDATE journal_sources SET auto_sync_enabled = ?, sync_mode = CASE WHEN excluded_from_journals OR sync_mode='deferred' THEN sync_mode WHEN ? THEN 'auto' ELSE 'manual' END
                     WHERE spreadsheet_id = ? AND grade = ? AND academic_year = '2026/27' AND term_number = ?
-                      AND period_status IN ('current','archived') AND last_synced_at IS NOT NULL
+                      AND period_status IN ('current','archived') AND last_synced_at IS NOT NULL AND sync_mode <> 'deferred'
                       AND classification IS NULL AND excluded_from_journals IS FALSE""",
-                    (bool(enabled), spreadsheet_id, grade, term_number))
+                    (bool(enabled), bool(enabled), spreadsheet_id, grade, term_number))
             return int(cursor.rowcount or 0)
 
     def journal_import_scope(self, spreadsheet_id: str, grade: int, academic_year: str = "2026/27") -> dict[str, Any]:
         """Read only source identity/period and established workbook approval."""
         with self.connection() as connection:
             sources = self.execute(connection, """SELECT id,grade,academic_year,term_number,period_status,
-                subject,sheet_title,sheet_id,classification,auto_sync_enabled,excluded_from_journals,last_synced_at
+                subject,sheet_title,sheet_id,classification,auto_sync_enabled,excluded_from_journals,sync_mode,deferred_reason,deferred_at,deferred_by,last_synced_at
                 FROM journal_sources WHERE spreadsheet_id=?""", (spreadsheet_id,)).fetchall()
             period = self.execute(connection, """SELECT current_term FROM journal_term_settings
                 WHERE spreadsheet_id=? AND grade=? AND academic_year=?""", (spreadsheet_id, grade, academic_year)).fetchone()
@@ -5201,19 +5528,61 @@ class Database:
     def journal_source_sync_settings(self, spreadsheet_id: str) -> list[dict[str, Any]]:
         with self.connection() as connection:
             return [dict(row) for row in self.execute(connection, """SELECT id,spreadsheet_id,sheet_id,sheet_title,
-                grade,subject,academic_year,term_number,period_status,auto_sync_enabled,excluded_from_journals
+                grade,subject,academic_year,term_number,period_status,auto_sync_enabled,excluded_from_journals,
+                last_synced_at,last_error_code,last_error_details,classification,
+                sync_mode,deferred_reason,deferred_at,deferred_by
                 FROM journal_sources WHERE spreadsheet_id=?""", (spreadsheet_id,)).fetchall()]
 
-    def set_journal_source_mode(self, source_id: Any, mode: str) -> dict[str, Any]:
-        if mode not in {'auto', 'manual', 'excluded'}:
+    def set_journal_source_mode(self, source_id: Any, mode: str, *, reason: str | None = None, actor_user_id: Any = None) -> dict[str, Any]:
+        if mode not in {'auto', 'manual', 'deferred', 'excluded'}:
             raise ValueError('Неизвестный режим источника.')
+        reason = (reason or '').strip()[:1000] or None
         with self.connection() as connection:
-            source = self.execute(connection, "SELECT spreadsheet_id FROM journal_sources WHERE id=?", (source_id,)).fetchone()
-            if not source:
-                raise ValueError('Источник не найден.')
-            self._journal_mapping_lock(connection, source['spreadsheet_id'])
-            self.execute(connection, "UPDATE journal_sources SET auto_sync_enabled=?,excluded_from_journals=? WHERE id=?", (mode == 'auto',mode == 'excluded',source_id))
-            return {'source_id':str(source_id),'mode':mode,'auto_sync_enabled':mode == 'auto','excluded_from_journals':mode == 'excluded'}
+            with connection.transaction() if self.database_url else nullcontext():
+                source = self.execute(connection, "SELECT spreadsheet_id,sync_mode,deferred_reason FROM journal_sources WHERE id=?", (source_id,)).fetchone()
+                if not source:
+                    raise ValueError('Источник не найден.')
+                self._journal_mapping_lock(connection, source['spreadsheet_id'])
+                self.execute(connection, """UPDATE journal_sources SET sync_mode=?,auto_sync_enabled=?,excluded_from_journals=?,
+                    deferred_reason=?,deferred_at=CASE WHEN ?='deferred' THEN CURRENT_TIMESTAMP ELSE NULL END,
+                    deferred_by=CASE WHEN ?='deferred' THEN ? ELSE NULL END WHERE id=?""",
+                    (mode, mode == 'auto', mode == 'excluded', reason if mode == 'deferred' else None, mode, mode, actor_user_id, source_id))
+                result = {'source_id':str(source_id),'mode':mode,'auto_sync_enabled':mode == 'auto','excluded_from_journals':mode == 'excluded',
+                          'deferred_reason':reason if mode == 'deferred' else None}
+                self.execute(connection, "INSERT INTO audit_log(actor_user_id,action,entity_type,details) VALUES (?, 'journal_source.settings_changed', 'journal_source', ?)",
+                    (actor_user_id, json.dumps({**result, 'reason':reason}, ensure_ascii=False)))
+            return result
+
+    def set_journal_source_modes_bulk(self, source_ids: list[Any], mode: str, *, reason: str | None = None, actor_user_id: Any = None) -> dict[str, Any]:
+        if mode not in {'auto', 'manual', 'deferred', 'excluded'}:
+            raise ValueError('Неизвестный режим источника.')
+        if not source_ids or len(source_ids) > 200:
+            raise ValueError('Выберите от 1 до 200 источников.')
+        if len({str(item) for item in source_ids}) != len(source_ids):
+            raise ValueError('Список источников содержит повторы.')
+        reason = (reason or '').strip()[:1000] or None
+        changed, missing = [], []
+        with self.connection() as connection:
+            with connection.transaction() if self.database_url else nullcontext():
+                if not self.database_url:
+                    self.execute(connection, 'BEGIN IMMEDIATE')
+                placeholders = ','.join('?' for _ in source_ids)
+                found = [dict(row) for row in self.execute(connection,
+                    f"SELECT id,spreadsheet_id FROM journal_sources WHERE id IN ({placeholders})", tuple(source_ids)).fetchall()]
+                found_ids = {str(row['id']) for row in found}
+                missing = [str(source_id) for source_id in source_ids if str(source_id) not in found_ids]
+                for spreadsheet_id in dict.fromkeys(row['spreadsheet_id'] for row in found):
+                    self._journal_mapping_lock(connection, spreadsheet_id)
+                if found:
+                    self.execute(connection, f"""UPDATE journal_sources SET sync_mode=?,auto_sync_enabled=?,excluded_from_journals=?,
+                        deferred_reason=?,deferred_at=CASE WHEN ?='deferred' THEN CURRENT_TIMESTAMP ELSE NULL END,
+                        deferred_by=CASE WHEN ?='deferred' THEN ? ELSE NULL END WHERE id IN ({placeholders})""",
+                        (mode, mode == 'auto', mode == 'excluded', reason if mode == 'deferred' else None, mode, mode, actor_user_id, *[row['id'] for row in found]))
+                changed = [{'source_id':str(row['id']),'mode':mode,'auto_sync_enabled':mode == 'auto',
+                    'excluded_from_journals':mode == 'excluded','deferred_reason':reason if mode == 'deferred' else None} for row in found]
+                self.execute(connection, "INSERT INTO audit_log(actor_user_id,action,entity_type,details) VALUES (?, 'journal_source.settings_bulk_changed', 'journal_source', ?)",
+                    (actor_user_id, json.dumps({'mode':mode,'updated':changed,'missing_source_ids':missing,'reason':reason}, ensure_ascii=False)))
+        return {'mode':mode,'updated':changed,'missing_source_ids':missing}
 
     def _journal_identity(self, connection: Any, identity_id: Any, grade: int, allow_cross_grade: bool = False) -> dict[str, Any]:
         from backend.services.journal_matching import belongs_to_grade
@@ -5236,11 +5605,16 @@ class Database:
             raise ValueError('Класс или действующая учебная группа ученика не соответствует журналу.')
         return item
 
-    def _journal_mapping_lock(self, connection: Any, spreadsheet_id: str) -> None:
+    def _journal_mapping_lock(self, connection: Any, spreadsheet_id: str, *, check_local_lock: bool = True) -> None:
         if self.database_url:
             row = self.execute(connection, "SELECT pg_try_advisory_xact_lock(hashtext(?)) AS acquired", (f'journal-book:{spreadsheet_id}',)).fetchone()
             if not row['acquired']:
                 raise ValueError('Сейчас выполняется синхронизация. Дождитесь её завершения и повторите предпросмотр.')
+        elif check_local_lock:
+            with self._journal_lock_guard:
+                lock = self._journal_locks.get('book:' + spreadsheet_id)
+                if lock and lock.locked():
+                    raise ValueError('Сейчас выполняется синхронизация. Дождитесь её завершения и повторите предпросмотр.')
         if self.execute(connection, "SELECT id FROM journal_sync_runs WHERE spreadsheet_id=? AND status='running' LIMIT 1", (spreadsheet_id,)).fetchone():
             raise ValueError('Сейчас выполняется синхронизация. Дождитесь её завершения и повторите предпросмотр.')
 
@@ -5447,7 +5821,7 @@ class Database:
                 """UPDATE journal_sources
                       SET status = 'error', last_error = ?, last_error_code = ?, last_error_details = ?
                     WHERE spreadsheet_id = ? AND ((sheet_id = ?) OR (? = 1 AND sheet_title = ?))""",
-                (error[:500], code, (details or "")[:1000] or None, spreadsheet_id, str(sheet_id) if sheet_id is not None else None, int(sheet_id is None), sheet_title or subject),
+                (error[:500], code, (details or "")[:4000] or None, spreadsheet_id, str(sheet_id) if sheet_id is not None else None, int(sheet_id is None), sheet_title or subject),
             )
             if not changed.rowcount and grade is not None:
                 self.execute(connection, """INSERT INTO journal_sources
@@ -5456,7 +5830,7 @@ class Database:
                     ON CONFLICT(spreadsheet_id, sheet_title) DO UPDATE SET status = 'error', last_error = excluded.last_error,
                         last_error_code = excluded.last_error_code, last_error_details = excluded.last_error_details""",
                     (spreadsheet_id, spreadsheet_title, grade, subject, sheet_title or subject,
-                     str(sheet_id) if sheet_id is not None else None, error[:500], code, (details or "")[:1000] or None))
+                     str(sheet_id) if sheet_id is not None else None, error[:500], code, (details or "")[:4000] or None))
 
     def get_journal_sync_run(self, run_id: Any) -> dict[str, Any] | None:
         with self.connection() as connection:
@@ -5502,7 +5876,7 @@ class Database:
         payload = json.dumps(counts or {}, ensure_ascii=False)
         raw_value = "?::jsonb" if self.database_url else "?"
         with self.connection() as connection:
-            cursor = self.execute(connection, f"UPDATE journal_sync_runs SET counts = {raw_value} WHERE id = ? AND status = 'running'", (payload, run_id))
+            cursor = self.execute(connection, f"UPDATE journal_sync_runs SET counts = {raw_value}, progress_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'running'", (payload, run_id))
             return bool(cursor.rowcount)
 
     def student_journals(self, identity_id: Any) -> list[dict[str, Any]]:

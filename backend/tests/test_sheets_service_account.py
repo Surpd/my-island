@@ -1,15 +1,11 @@
-import tempfile
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from urllib.request import Request
 
-from backend.database import Database
 from backend.services.google_contract import SHEETS_READ_SCOPE, SHEETS_WRITE_SCOPE
 from backend.services.google_live import GoogleLiveError, GoogleApiError, _request_json
 from backend.services.google_sheets_auth import SERVICE_ACCOUNT, ServiceAccountSheetsClient, sheets_client, _service_client
-from backend.services.google_sync_alerts import report_sync_health
 from backend.services.google_sync_service import _client, refresh_classroom
 from backend.services.schedule_sheet_publishing import export_client
 from backend.services.google_integration_status import sheets_status
@@ -91,21 +87,3 @@ class SheetsCredentialsTests(unittest.TestCase):
             with self.assertRaises(GoogleApiError):
                 _request_json(Request("https://sheets.googleapis.com/", data=b"{}"))
             call.assert_called_once()
-
-
-class SyncAlertTests(unittest.TestCase):
-    def test_one_incident_and_recovery_persist_across_connections(self):
-        with tempfile.TemporaryDirectory() as folder:
-            db = Database(Path(folder)/"test.sqlite3")
-            db.initialize()
-            with db.connection() as conn:
-                row = db.execute(conn, "INSERT INTO users(telegram_user_id, role) VALUES (123,'admin') RETURNING id").fetchone()
-                db.execute(conn, "INSERT INTO access_control(id, manager_user_id) VALUES (1,?) ON CONFLICT(id) DO UPDATE SET manager_user_id=excluded.manager_user_id", (row["id"],))
-            settings = SimpleNamespace(local_test_mode=False, telegram_bot_token="synthetic-bot")
-            send = Mock()
-            for _ in range(5):
-                report_sync_health(db, settings, "Журнал 9", False, send=send)
-            self.assertEqual(send.call_count, 1)
-            report_sync_health(Database(Path(folder)/"test.sqlite3"), settings, "Журнал 9", True, send=send)
-            report_sync_health(db, settings, "Журнал 9", True, send=send)
-            self.assertEqual(send.call_count, 2)

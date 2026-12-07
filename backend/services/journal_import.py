@@ -8,6 +8,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Sequence
 
 from backend.database import Database
+from backend.services.journal_diagnostics import JournalImportDiagnostic
 from backend.services.journal_group_labels import JournalGroupLabelConflict, explicit_header_label
 
 
@@ -195,11 +196,17 @@ def _header_blocks(values: Sequence[Sequence[object]], sheet_title: str) -> list
         if _normalized(sheet_title).startswith("проекты") and found.get("title") == index + 1:
             missing -= {"weight", "max_score"}
         if missing:
-            raise ValueError(f"{sheet_title}: неполный блок журнала около строки {index + 1}; не найдены: {', '.join(sorted(missing))}")
+            labels = {"date":"дата", "title":"название работы", "weight":"вес", "max_score":"максимальный балл"}
+            missing_headers = [labels[key] for key in sorted(missing)]
+            raise JournalImportDiagnostic(
+                f"{sheet_title}: неполный блок журнала около строки {index + 1}; не найдены: {', '.join(missing_headers)}",
+                "unsupported_structure", kind="missing_headers", rows=[index + 1],
+                missing_headers=missing_headers, reason="В блоке отсутствуют обязательные заголовки.",
+            )
         blocks.append(found)
     if not blocks:
-        expected = ", ".join(sorted(next(iter(HEADER_ALIASES.values()))))
-        raise ValueError(f"{sheet_title}: не найден блок с датой, работой, весом и максимальным баллом")
+        raise JournalImportDiagnostic(f"{sheet_title}: не найден блок с датой, работой, весом и максимальным баллом",
+            "unsupported_structure", kind="missing_block", reason="Не найден обязательный блок работ.")
     return blocks
 
 
@@ -218,8 +225,10 @@ def _section_label(value: object) -> bool:
                 or re.fullmatch(r"(?:[5-9]|1[01])\s*[-–]?\s*[а-яa-z]+|[abc]|[А-ЯЁ]{3,}", str(value or "").strip()))
 
 
-class DuplicateJournalStudentRows(ValueError):
-    pass
+class DuplicateJournalStudentRows(JournalImportDiagnostic):
+    def __init__(self, message, rows=()):
+        super().__init__(message, "duplicate_roster_row", kind="duplicate_rows", rows=list(rows),
+                         reason="В одном разделе журнала несколько строк соответствуют одному ученику.")
 
 
 def parse_journal_values(
@@ -356,7 +365,8 @@ def parse_journal_values(
             student_key = f"{_normalized(name)}|{student_marker}"
             if student_key in seen_students:
                 raise DuplicateJournalStudentRows(
-                    f"Строки {seen_students[student_key]} и {row_index + 1} совпадают в одном разделе журнала."
+                    f"Строки {seen_students[student_key]} и {row_index + 1} совпадают в одном разделе журнала.",
+                    rows=[seen_students[student_key],row_index + 1],
                 )
             seen_students[student_key] = row_index + 1
             students_by_key.setdefault((student_marker, student_key), {
