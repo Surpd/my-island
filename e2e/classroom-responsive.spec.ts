@@ -297,6 +297,7 @@ async function installApi(page: import('@playwright/test').Page) {
     if (path === '/api/admin/groups') return json({ items: url.searchParams.has('include_archived') ? directoryGroups : groups });
     if (path === '/api/admin/people' && url.searchParams.get('kind') === 'student') return json({ items: directoryStudents });
     if (path === '/api/admin/people' && url.searchParams.get('kind') === 'teacher') return json({ items: directoryTeachers });
+    if (path === '/api/admin/directory/version') return json({ actor: 'synthetic-admin', version: 'classroom-fixture-1' });
     if (path === '/api/admin/system') return json({ health: { environment: 'local_sqlite' }, settings: { database_configured: false } });
     if (path === '/api/admin/access') return json({ accounts: [] });
     if (path === '/api/admin/classroom/sync')
@@ -434,7 +435,7 @@ test('Classroom admin and Campus stay usable at requested widths', async ({
   await page.getByLabel('Найти школьный профиль').fill('Алексей');
   await expect(page.getByRole('button', { name: /Алексей Иванов/ })).toBeVisible();
 
-  await page.goto('/admin/people?kind=student&role=admin');
+  await page.goto('/admin?role=admin#/admin/people?kind=student');
   await page.getByRole('button', { name: 'Открыть карточку ученика Алексей Иванов' }).click();
   await expect(page.getByRole('heading', { name: 'Google Classroom' })).toBeVisible();
   await expect(page.getByText('Alexey Ivanov')).toBeVisible();
@@ -446,7 +447,7 @@ test('Classroom admin and Campus stay usable at requested widths', async ({
   await expect(page.getByRole('heading', { name: 'Сопоставление участников' })).toBeVisible();
   await expect(page.getByText('Alexey Ivanov')).toBeVisible();
 
-  await page.goto('/admin/teachers?role=admin');
+  await page.goto('/admin?role=admin#/admin/teachers');
   await page.getByRole('row', { name: /Тестовый преподаватель/ }).click();
   await expect(page.getByRole('heading', { name: 'Google Classroom' })).toBeVisible();
   await expect(page.getByText('teacher@example.test')).toBeVisible();
