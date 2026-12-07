@@ -214,6 +214,11 @@
 .journal-updates-heading [aria-pressed="true"] { border-color:var(--admin-ink); background:var(--admin-select); color:var(--admin-ink); }
 
 @media (max-width: 640px) {
+  .journal-catalog { display:block; min-width:0; }
+  .journal-catalog > * + * { margin-top:12px; }
+  .journal-catalog-filters { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; width:100%; min-width:0; }
+  .journal-catalog-filters > div { min-width:0; width:100%; flex:none; }
+  .journal-catalog-filters :is(select,input) { min-width:0; }
   .admin-console-main:has(.journal-workspace .modern-journal) > .admin-console-header {
     min-height: 44px;
     padding: 4px 0;

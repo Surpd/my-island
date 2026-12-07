@@ -15,9 +15,10 @@ from backend.services.google_classroom_sync import sync_classroom_course
 from backend.services.google_live import GoogleLiveClient, GoogleLiveError, GoogleTokenStore, load_google_client
 from backend.services.google_oauth import google_config
 from backend.services.journal_group_labels import JournalGroupLabelConflict
-from backend.services.journal_import import (DuplicateJournalStudentRows, classify_journal_values,
+from backend.services.journal_diagnostics import JournalImportDiagnostic
+from backend.services.journal_import import (classify_journal_values,
                                              parse_journal_values, subject_period_from_title, sync_journal_values)
-from backend.services.journal_source_settings import load_source_settings, select_sync_tabs
+from backend.services.journal_source_settings import load_source_settings, select_sync_tabs, source_mode
 from backend.services.teacher_directory import SHEET_NAME, sync_teacher_directory
 from backend.services.teacher_directory_reconciliation import MANUAL_ASSIGNMENT_SOURCES, SHEET_NAME as STRUCTURED_TEACHER_SHEET, TeacherReconciliationPlan, build_teacher_reconciliation_plan, render_teacher_reconciliation_report
 
@@ -211,6 +212,15 @@ def _refresh_single_journal(database: Database, settings: Settings, grade: int, 
     if grade not in CURRENT_JOURNAL_SPREADSHEETS and not spreadsheet_id:
         raise ValueError("Journal grade must be between 5 and 11")
     spreadsheet_id = spreadsheet_id or CURRENT_JOURNAL_SPREADSHEETS[grade]
+    source_settings = load_source_settings(database, spreadsheet_id)
+    if sheet_id is not None:
+        preference = source_settings.get(str(sheet_id))
+        mode = source_mode(preference)
+        if mode == "deferred":
+            return {"spreadsheet_id": spreadsheet_id, "subject": subject, "sheet_id": sheet_id,
+                    "status": "deferred", "reason": preference.get("deferred_reason")}
+        if mode == "excluded":
+            raise JournalSourceExcluded("Эта вкладка исключена из журналов и не может быть обновлена.")
     try:
         client, _ = _client(settings, database)
         metadata = client.spreadsheet(spreadsheet_id)
@@ -219,14 +229,27 @@ def _refresh_single_journal(database: Database, settings: Settings, grade: int, 
         selected = next((sheet for sheet in sheets if sheet_id is not None and str(sheet.get("sheetId")) == str(sheet_id)), None)
         if sheet_id is None:
             selected = next((sheet for sheet in sheets if str(sheet.get("title", "")).strip().casefold() == subject.strip().casefold()), None)
+            if selected is None:
+                preference = next((item for item in source_settings.values() if str(item.get("sheet_title", "")).strip().casefold() == subject.strip().casefold()), None)
+                if source_mode(preference) == "deferred":
+                    return {"spreadsheet_id":spreadsheet_id,"subject":subject,"status":"deferred","reason":preference.get("deferred_reason")}
         sheet_title = str(selected.get("title", "")) if selected else None
         if not selected or not sheet_title:
             raise GoogleLiveError(f"Journal tab {subject} was not found in {title}")
-        preference = load_source_settings(database, spreadsheet_id).get(str(selected.get("sheetId")))
-        if preference and preference.get("excluded_from_journals"):
+        preference = source_settings.get(str(selected.get("sheetId")))
+        mode = source_mode(preference)
+        if mode == "deferred":
+            return {"spreadsheet_id": spreadsheet_id, "subject": sheet_title, "sheet_id": selected.get("sheetId"), "status": "deferred", "reason": preference.get("deferred_reason")}
+        if mode == "excluded":
             raise JournalSourceExcluded("Эта вкладка исключена из журналов и не может быть обновлена.")
         bound_period = preference.get("term_number") if preference else None
         escaped_title = sheet_title.replace("'", "''")
+        preference = load_source_settings(database, spreadsheet_id).get(str(selected.get("sheetId")))
+        latest_mode = source_mode(preference)
+        if latest_mode == "deferred":
+            return {"spreadsheet_id":spreadsheet_id,"subject":sheet_title,"sheet_id":selected.get("sheetId"),"status":"deferred","reason":preference.get("deferred_reason")}
+        if latest_mode == "excluded":
+            raise JournalSourceExcluded("Эта вкладка исключена из журналов и не может быть обновлена.")
         values = client.sheet_values(spreadsheet_id, f"'{escaped_title}'!A:ZZ", value_render_option="UNFORMATTED_VALUE")
         auxiliary = classify_journal_values(values, sheet_title=sheet_title)
         if auxiliary:
@@ -249,9 +272,12 @@ def _refresh_single_journal(database: Database, settings: Settings, grade: int, 
         diagnostic = _journal_error_diagnostic(error)
         if diagnostic["code"] != "period_conflict":
             database.record_journal_failure(spreadsheet_id, subject, diagnostic["message"], code=diagnostic["code"], details=diagnostic["details"], sheet_id=sheet_id)
+        database.record_journal_source_sync_result(spreadsheet_id,sheet_id,subject,trigger_kind="manual",status="error",
+            error_code=diagnostic["code"],error_details=diagnostic["details"])
         database.record_audit_event("journal_sync.failed", "journal_sync", {"grade": grade, "subject": subject, "error_code": diagnostic["code"]})
         raise
     database.record_audit_event("journal_sync.success", "journal_sync", {"grade": grade, "spreadsheet_id": spreadsheet_id, "subject": sheet_title, **counts})
+    database.record_journal_source_sync_result(spreadsheet_id,selected.get("sheetId"),sheet_title,trigger_kind="manual",status="success",counts=counts)
     return {"spreadsheet_id": spreadsheet_id, "spreadsheet_title": title, "grade": grade, "subject": sheet_title, "sheet_id": selected.get("sheetId"), "counts": counts}
 
 
@@ -322,19 +348,29 @@ def _refresh_grade_journal_locked(database: Database, settings: Settings, grade:
         sheet_id = tab.get("sheetId")
         if str(sheet_id) not in sync_tab_ids:
             preference = source_settings.get(str(sheet_id))
-            status = "excluded" if preference and preference.get("excluded_from_journals") else "skipped"
-            outcomes.append({"sheet_id": sheet_id, "subject": sheet_title, "status": status})
+            mode = source_mode(preference)
+            status = "excluded" if mode == "excluded" else "deferred" if mode == "deferred" else "skipped"
+            outcomes.append({"sheet_id": sheet_id, "subject": sheet_title, "status": status,
+                **({"reason":preference.get("deferred_reason")} if status == "deferred" else {})})
             if run_id is not None:
                 database.update_journal_sync_progress(run_id, {
                     "completed_tabs": len(outcomes), "total_tabs": total_tabs,
                     "succeeded": sum(item["status"] == "success" for item in outcomes),
                     "failed": sum(item["status"] == "error" for item in outcomes),
-                    "skipped": sum(item["status"] == "skipped" for item in outcomes),
+                    "skipped": sum(item["status"] in {"skipped","deferred"} for item in outcomes),
                     "excluded": sum(item["status"] == "excluded" for item in outcomes),
                 })
             continue
         escaped_title = sheet_title.replace("'", "''")
         try:
+            latest_preference = load_source_settings(database, target_id).get(str(sheet_id))
+            if source_mode(latest_preference) in {"deferred", "excluded"}:
+                status = source_mode(latest_preference)
+                outcomes.append({"sheet_id":sheet_id,"subject":sheet_title,"status":status,
+                    **({"reason":latest_preference.get("deferred_reason")} if status == "deferred" else {})})
+                skipped_count += status == "deferred"
+                excluded_count += status == "excluded"
+                continue
             bound_period = (source_by_sheet_id.get(str(sheet_id)) or {}).get("term_number")
             values = [] if classify_journal_values([], sheet_title=sheet_title) else client.sheet_values(target_id, f"'{escaped_title}'!A:ZZ", value_render_option="UNFORMATTED_VALUE")
             auxiliary = classify_journal_values(values, sheet_title=sheet_title)
@@ -386,11 +422,19 @@ def _refresh_grade_journal_locked(database: Database, settings: Settings, grade:
             })
     success_count = sum(item["status"] == "success" for item in outcomes)
     failure_count = sum(item["status"] == "error" for item in outcomes)
-    if not dry_run and not success_count and not (skipped_count or excluded_count):
-        raise GoogleLiveError("Не удалось импортировать ни одной вкладки; предыдущие данные сохранены")
+    if not dry_run and not success_count and failure_count:
+        status = "failed"
+    elif not dry_run and not success_count and not (skipped_count or excluded_count):
+        status = "empty"
+    else:
+        status = "partial" if failure_count or (success_count and success_count + skipped_count + excluded_count != len(outcomes)) else "success"
     if trigger_kind == "manual" and not dry_run:
-        database.record_audit_event("journal_sync.success", "journal_sync", {"grade": grade, "spreadsheet_id": target_id, "successful_tabs": success_count, "failed_tabs": len(outcomes) - success_count})
-    status = "partial" if failure_count or (success_count and success_count + skipped_count + excluded_count != len(outcomes)) else "success"
+        database.record_audit_event("journal_sync.completed", "journal_sync", {"grade": grade, "spreadsheet_id": target_id, "status":status,"successful_tabs": success_count, "failed_tabs": failure_count})
+    if not dry_run:
+        for item in outcomes:
+            database.record_journal_source_sync_result(target_id,item.get("sheet_id"),item.get("subject") or "(unnamed tab)",
+                run_id=run_id,trigger_kind=trigger_kind,status=item.get("status","skipped"),
+                error_code=item.get("error_code"),error_details=item.get("error_details"),counts=item.get("counts"))
     return {"spreadsheet_id": target_id, "spreadsheet_title": title, "grade": grade, "status": status,
             "skipped_tabs": skipped_count, "excluded_tabs": excluded_count, "tabs": outcomes}
 
@@ -402,15 +446,23 @@ def _refresh_scoped_journal(database, client, grade, target_id, title, valid_tab
     scope = database.journal_import_scope(target_id, grade, year)
     sources = scope["sources"]
     is_selection = selected_sheet_ids is not None or preflight_token is not None
+    source_by_sheet_id = {str(row["sheet_id"]): row for row in sources if row.get("sheet_id") is not None}
+    deferred_rows = [{"sheet_id":str(tab["sheetId"]),"subject":str(tab.get("title") or ""),"status":"deferred",
+                      **({"reason":source_by_sheet_id[str(tab["sheetId"])].get("deferred_reason")} if source_by_sheet_id.get(str(tab["sheetId"])) else {})}
+                     for tab in valid_tabs if source_mode(source_by_sheet_id.get(str(tab["sheetId"]))) == "deferred"]
+    excluded_rows = [{"sheet_id":str(tab["sheetId"]),"subject":str(tab.get("title") or ""),"status":"excluded"}
+                     for tab in valid_tabs if source_mode(source_by_sheet_id.get(str(tab["sheetId"]))) == "excluded"]
     known = {str(row["sheet_id"]): row for row in sources if row["sheet_id"] is not None
              and row["grade"] == grade and row["academic_year"] == year and row["term_number"] == term_number
              and row["period_status"] != "unassigned" and row["last_synced_at"] is not None}
     connected = {sheet_id: row for sheet_id, row in known.items()
-                 if not row["classification"] and not row["excluded_from_journals"]
+                 if not row["classification"] and source_mode(row) not in {"excluded", "deferred"}
                  and (trigger_kind != "scheduled" or row["auto_sync_enabled"])}
     selected = []
     for tab in valid_tabs:
         tab_id = str(tab["sheetId"])
+        if source_mode(source_by_sheet_id.get(tab_id)) in {"excluded", "deferred"}:
+            continue
         explicit_period = subject_period_from_title(tab["title"])[1]
         matches_period = explicit_period == term_number or (explicit_period is None and tab_id in known)
         if matches_period and (dry_run or is_selection or tab_id in connected):
@@ -424,12 +476,14 @@ def _refresh_scoped_journal(database, client, grade, target_id, title, valid_tab
 
     occupied = {}
     for row in sources:
+        if source_mode(row) in {"excluded", "deferred"}:
+            continue
         if row["academic_year"] == year and row["term_number"] == term_number and not row["classification"]:
             occupied.setdefault(subject_key(row["subject"]), []).append(row)
     incoming = {}
     metadata_ids = Counter(str(tab["sheetId"]) for tab in valid_tabs)
     for tab in selected:
-        if not classify_journal_values([], sheet_title=tab["title"]):
+        if source_mode(source_by_sheet_id.get(str(tab["sheetId"]))) not in {"excluded", "deferred"} and not classify_journal_values([], sheet_title=tab["title"]):
             label, _ = subject_period_from_title(tab["title"])
             key = subject_key(label)
             incoming[key] = incoming.get(key, 0) + 1
@@ -437,6 +491,9 @@ def _refresh_scoped_journal(database, client, grade, target_id, title, valid_tab
     rows, prepared = [], []
     for tab in selected:
         sheet_id, sheet_title = str(tab["sheetId"]), str(tab["title"])
+        prior_mode = source_mode(source_by_sheet_id.get(sheet_id))
+        if prior_mode in {"excluded", "deferred"}:
+            continue
         # Instructions are never exposed as pickable subject rows, even if a
         # valid subject ID has been unexpectedly repurposed as an instruction.
         if classify_journal_values([], sheet_title=sheet_title):
@@ -446,7 +503,8 @@ def _refresh_scoped_journal(database, client, grade, target_id, title, valid_tab
         if metadata_ids[sheet_id] > 1:
             row.update(status="error", error_code="sheet_identity_conflict", error="ID вкладки встречается в книге больше одного раза.")
             continue
-        stable = [prior for prior in sources if str(prior["sheet_id"]) == sheet_id or prior["sheet_title"] == sheet_title]
+        stable = [prior for prior in sources if source_mode(prior) not in {"excluded", "deferred"}
+                  and (str(prior["sheet_id"]) == sheet_id or prior["sheet_title"] == sheet_title)]
         if any(prior["term_number"] not in (None, term_number) or prior["academic_year"] not in (None, year)
                or (prior["term_number"] is None and prior["last_synced_at"] is not None) for prior in stable):
             row.update(status="error", error_code="period_conflict", error="ID или название вкладки уже привязано к другому периоду.")
@@ -471,6 +529,13 @@ def _refresh_scoped_journal(database, client, grade, target_id, title, valid_tab
             continue
         try:
             escaped_title = sheet_title.replace("'", "''")
+            latest_preference = load_source_settings(database, target_id).get(sheet_id)
+            latest_mode = source_mode(latest_preference)
+            if latest_mode in {"deferred", "excluded"}:
+                row.update(status=latest_mode)
+                if latest_mode == "deferred":
+                    row["reason"] = latest_preference.get("deferred_reason")
+                continue
             values = client.sheet_values(target_id, f"'{escaped_title}'!A:ZZ", value_render_option="UNFORMATTED_VALUE")
             auxiliary = classify_journal_values(values, sheet_title=sheet_title)
             if auxiliary:
@@ -537,11 +602,11 @@ def _refresh_scoped_journal(database, client, grade, target_id, title, valid_tab
                 chosen = set(requested)
                 rows = [row for row in rows if row["sheet_id"] in chosen]
                 prepared = [entry for entry in prepared if entry[0]["sheet_id"] in chosen]
-    elif not dry_run and not prepared and not rows:
+    elif not dry_run and not prepared and not rows and not (deferred_rows or excluded_rows):
         message = "Нет подключённых предметных вкладок. Сначала выберите их при подключении."
     # A newly selected import keeps its all-pass preflight. An already
     # connected workbook can refresh each healthy tab independently.
-    blocked = bool(message) or not prepared or (
+    blocked = bool(message) or (not prepared and not deferred_rows and not excluded_rows) or (
         is_selection and not dry_run and any(row["status"] == "error" for row in rows)
     )
     own_run = None
@@ -585,34 +650,39 @@ def _refresh_scoped_journal(database, client, grade, target_id, title, valid_tab
                 )
     succeeded = sum(row["status"] == "success" for row in rows) if dry_run or not blocked else 0
     failures = sum(row["status"] == "error" for row in rows)
-    skipped = sum(row["status"] == "skipped" for row in rows)
+    skipped = sum(row["status"] == "skipped" for row in rows) + len(deferred_rows)
     if not dry_run and blocked:
         for row in rows:
             if row["status"] == "success":
                 row.update(status="not_imported", reason="Импорт остановлен: не все вкладки прошли проверку.")
-    status = "blocked" if blocked else "failed" if not succeeded else "partial" if failures else "success"
+    status = "blocked" if blocked else "partial" if failures else "success" if succeeded or skipped or excluded_rows else "empty"
     if own_run is not None:
         database.finish_journal_sync(own_run, status="error" if status == "failed" else status,
-                                     counts={"tabs": len(rows), "succeeded": succeeded, "failed": failures})
+            counts={"tabs": len(rows) + len(deferred_rows) + len(excluded_rows), "succeeded": succeeded, "failed": failures,
+                    "skipped": skipped, "excluded": len(excluded_rows)})
+    if not dry_run:
+        for item in [*rows,*deferred_rows]:
+            database.record_journal_source_sync_result(target_id,item.get("sheet_id"),item.get("subject") or "(unnamed tab)",
+                run_id=run_id or own_run,trigger_kind=trigger_kind,status=item.get("status","skipped"),
+                error_code=item.get("error_code"),error_details=item.get("error_details"),counts=item.get("counts"))
     return {"spreadsheet_id": target_id, "spreadsheet_title": title, "grade": grade,
             "status": status,
             "successful_tabs": succeeded, "failed_tabs": failures, "skipped_tabs": skipped,
-            "excluded_tabs": 0, "tabs": rows, "message": message,
+            "excluded_tabs": len(excluded_rows), "tabs": [*rows,*deferred_rows], "message": message,
             **({"preflight_token": token} if dry_run and prepared else {})}
 
 
 def _journal_error_diagnostic(error: Exception) -> dict[str, str]:
     """Return admin-safe diagnostics; never copy request URLs, tokens, or roster rows to logs."""
     from backend.services.google_live import GoogleApiError
-    if isinstance(error, DuplicateJournalStudentRows):
-        return {"code": "duplicate_roster_row", "message": "В журнале повторяются строки ученика.",
-                "details": str(error)}
+    if isinstance(error, JournalImportDiagnostic):
+        return {"code": error.code, "message": str(error), "details": error.serialized()}
     if isinstance(error, JournalGroupLabelConflict):
         return {"code": "journal_group_label_conflict", "message": str(error), "details": "Прежние оценки и связи сохранены."}
     if isinstance(error, ValueError):
         detail = str(error)[:700]
         if any(token in detail.casefold() for token in ("конфликт сопоставления", "невозможно однозначно сопоставить", "неоднозначное сопоставление")):
-            return {"code": "assessment_mapping_conflict", "message": "Несколько работ совпадают. Проверьте даты и названия работ перед повтором.", "details": "Предыдущие оценки сохранены."}
+            return {"code": "assessment_mapping_conflict", "message": "Не удалось однозначно сопоставить работу после изменения структуры. Проверьте её дату, название и исходный столбец.", "details": detail}
         if "класс или учебный год вкладки" in detail.casefold():
             return {"code": "source_scope_conflict", "message": "Вкладка уже относится к другому классу или учебному году.", "details": "Предыдущие оценки сохранены."}
         if "другой id вкладки" in detail.casefold():

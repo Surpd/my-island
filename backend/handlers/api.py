@@ -229,6 +229,11 @@ class InformationPayload(BaseModel):
     status: str = "draft"
 
 
+class JournalNotificationPreferences(BaseModel):
+    daily_summary_enabled: StrictBool
+    daily_summary_hour: int = Field(ge=8, le=22)
+
+
 class JournalMappingPayload(BaseModel):
     source_id: str
     group_marker: str
@@ -304,7 +309,18 @@ class JournalCreateStudentPayload(BaseModel):
 
 class JournalSourceSettingsPayload(BaseModel):
     source_id: str = Field(min_length=1, max_length=100)
-    mode: str = "auto"
+    mode: str = Field(default="auto", pattern="^(auto|manual|deferred|excluded)$")
+    reason: str | None = Field(default=None, max_length=1000)
+
+
+class JournalSourceSettingsBulkPayload(BaseModel):
+    source_ids: list[str] = Field(min_length=1, max_length=200)
+    mode: str = Field(pattern="^(auto|manual|deferred|excluded)$")
+    reason: str | None = Field(default=None, max_length=1000)
+
+
+class JournalSourcePreflightPayload(BaseModel):
+    source_id: str = Field(min_length=1, max_length=100)
 
 
 class JournalTeamMembersPayload(BaseModel):
@@ -480,7 +496,32 @@ class ScheduleConfirmTemplatePayload(BaseModel):
     expected_version_id: str
 
 
-def _refresh_grade_journal_background(database: Database, settings: Any, grade: int, spreadsheet_id: str, run_id: Any, actor_id: Any = None, trigger_kind: str = "manual", term_number: int | None = None) -> None:
+def _process_finalized_journal_cycle(database: Database, settings: Any, report: dict[str, Any] | None) -> bool:
+    if not report:
+        return False
+    try:
+        from backend.services.journal_notifications import process_journal_cycle
+        process_journal_cycle(database, settings, report)
+        database.mark_journal_cycle_notification_processed(str(report["id"]))
+        return True
+    except Exception as error:
+        logger.error("Failed to process journal cycle notification cycle_id=%s error_type=%s",
+                     report.get("id"), type(error).__name__)
+        return False
+
+
+def _record_journal_cycle_enqueue_failure(database: Database, settings: Any, cycle_id: str, job: dict[str, Any], run_id: Any) -> None:
+    database.finish_journal_sync(run_id, status="error", error="Journal cycle worker could not be queued")
+    report = database.record_journal_school_cycle_job(
+        cycle_id, str(job["spreadsheet_id"]),
+        {"status": "error", "code": "workbook_sync_failed", "grade": job.get("grade"),
+         "term_number": job.get("term_number"), "previous_data_preserved": True},
+        run_id=run_id,
+    )
+    _process_finalized_journal_cycle(database, settings, report)
+
+
+def _refresh_grade_journal_background(database: Database, settings: Any, grade: int, spreadsheet_id: str, run_id: Any, actor_id: Any = None, trigger_kind: str = "manual", term_number: int | None = None, cycle_id: str | None = None) -> None:
     try:
         result = refresh_grade_journal(database, settings, grade, spreadsheet_id=spreadsheet_id, trigger_kind=trigger_kind, run_id=run_id, term_number=term_number)
         tabs = result.get("tabs", [])
@@ -488,8 +529,55 @@ def _refresh_grade_journal_background(database: Database, settings: Any, grade: 
         failed_count = sum(item.get("status") == "error" for item in tabs)
         run_status = {"success": "success", "blocked": "error", "failed": "error"}.get(result.get("status"), "partial")
         database.finish_journal_sync(run_id, status=run_status, counts={"completed_tabs": len(tabs), "total_tabs": len(tabs), "succeeded": success_count, "failed": failed_count, "skipped": sum(tab.get("status") == "skipped" for tab in tabs), "excluded": sum(tab.get("status") == "excluded" for tab in tabs), **({"not_imported": sum(tab.get("status") == "not_imported" for tab in tabs)} if term_number is not None else {})})
-        from backend.services.google_sync_alerts import report_sync_health
-        report_sync_health(database, settings, f"Журнал {grade} класса · {spreadsheet_id}", run_status == "success")
+        if cycle_id:
+            sources = {str(item.get("sheet_id")): item for item in database.journal_source_sync_settings(spreadsheet_id)
+                       if int(item.get("grade") or -1) == int(grade)}
+            safe_tabs = []
+            seen_sheet_ids = set()
+            for tab in tabs:
+                entry = dict(tab)
+                seen_sheet_ids.add(str(entry.get("sheet_id")))
+                source = sources.get(str(tab.get("sheet_id")))
+                if source:
+                    entry["source_id"] = source.get("id")
+                    entry["last_synced_at"] = source.get("last_synced_at")
+                    if entry.get("status") == "skipped" and source.get("sync_mode") == "deferred":
+                        entry["status"] = "deferred"
+                    elif entry.get("status") == "skipped" and (source.get("sync_mode") == "excluded" or source.get("excluded_from_journals")):
+                        entry["status"] = "excluded"
+                    if entry.get("status") == "error":
+                        entry["error_code"] = entry.get("error_code") or source.get("last_error_code")
+                        entry["error_details"] = entry.get("error_details") or source.get("last_error_details")
+                        entry["previous_data_preserved"] = True
+                if entry.get("status") == "error":
+                    entry["diagnostic_fingerprint"] = hashlib.sha256(json.dumps(
+                        {"code": entry.get("error_code") or entry.get("code"), "details": entry.get("error_details")},
+                        ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+                entry["sheet_title"] = entry.get("sheet_title") or entry.get("subject")
+                safe_tabs.append(entry)
+            for sheet_id, source in sources.items():
+                if sheet_id in seen_sheet_ids or source.get("period_status") != "current":
+                    continue
+                if term_number is not None and source.get("term_number") != term_number:
+                    continue
+                mode = source.get("sync_mode") or ("excluded" if source.get("excluded_from_journals") else "auto" if source.get("auto_sync_enabled") else "manual")
+                if mode == "deferred":
+                    status = "deferred"
+                elif mode == "excluded" or source.get("excluded_from_journals"):
+                    status = "excluded"
+                elif trigger_kind == "scheduled" and mode != "auto":
+                    status = "skipped"
+                else:
+                    continue
+                safe_tabs.append({"source_id": source.get("id"), "sheet_id": source.get("sheet_id"),
+                                  "grade": grade, "subject": source.get("subject"),
+                                  "sheet_title": source.get("sheet_title"), "term_number": source.get("term_number"),
+                                  "status": status, "last_synced_at": source.get("last_synced_at"),
+                                  "previous_data_preserved": True,
+                                  "diagnostics": {"rows": [], "columns": [], "cells": []}})
+            report = database.record_journal_school_cycle_job(cycle_id, spreadsheet_id,
+                {"status": "success", "subject": result.get("subject"), "sheet_title": result.get("spreadsheet_title"), "tabs": safe_tabs}, run_id=run_id)
+            _process_finalized_journal_cycle(database, settings, report)
         if trigger_kind == "manual" and actor_id is not None:
             try:
                 database.record_audit_event("journal_sync.completed", "journal_sync", {"spreadsheet_id": spreadsheet_id, "grade": grade, "status": run_status}, actor_id)
@@ -500,8 +588,23 @@ def _refresh_grade_journal_background(database: Database, settings: Any, grade: 
         message = str(error) if isinstance(error, (GoogleLiveError, ValueError, RuntimeError)) else f"Unexpected journal refresh failure: {type(error).__name__}"
         try:
             database.finish_journal_sync(run_id, status="error", error=message[:1000])
-            from backend.services.google_sync_alerts import report_sync_health
-            report_sync_health(database, settings, f"Журнал {grade} класса · {spreadsheet_id}", False)
+            if cycle_id:
+                code = "workbook_sync_failed"
+                if isinstance(error, GoogleApiError):
+                    if error.status == 401 or error.error_code == "invalid_grant":
+                        code = "google_authorization"
+                    elif error.status == 403 and (error.reason in {"insufficientPermissions", "permissionDenied"} or error.error_code == "forbidden"):
+                        code = "google_access"
+                    else:
+                        code = "temporary_google_error"
+                elif isinstance(error, GoogleLiveError):
+                    from backend.services.google_sync_service import _journal_error_diagnostic
+                    classified = _journal_error_diagnostic(error).get("code")
+                    code = classified if classified in {"google_authorization", "google_access", "temporary_google_error", "integration_unavailable", "temporary_server_error"} else "integration_unavailable"
+                report = database.record_journal_school_cycle_job(cycle_id, spreadsheet_id,
+                    {"status": "error", "code": code, "grade": grade, "term_number": term_number,
+                     "previous_data_preserved": True, "diagnostics": {"rows": [], "columns": [], "cells": []}}, run_id=run_id)
+                _process_finalized_journal_cycle(database, settings, report)
         except Exception:
             logger.exception("Failed to finalize journal sync run_id=%s after refresh failure", run_id)
 
@@ -531,7 +634,8 @@ def _connected_current_journal_refresh_plan(rows: list[dict[str, Any]], *, requi
             and row.get("last_synced_at") is not None
             and not row.get("classification")
             and not row.get("excluded_from_journals")
-            and (not require_auto or row.get("auto_sync_enabled"))
+            and (row.get("sync_mode") or ("auto" if row.get("auto_sync_enabled") else "manual")) not in {"deferred", "excluded"}
+            and (not require_auto or (row.get("sync_mode") or ("auto" if row.get("auto_sync_enabled") else "manual")) == "auto")
         )]
         from backend.services.journal_periods import valid_journal_period
         eligible = [row for row in connected if row.get("period_status") == "current"]
@@ -550,6 +654,28 @@ def _connected_current_journal_refresh_plan(rows: list[dict[str, Any]], *, requi
     jobs.sort(key=lambda item: (item["grade"], item["spreadsheet_id"]))
     skipped.sort(key=lambda item: (item.get("grade", 99), item["spreadsheet_id"]))
     return jobs, skipped
+
+
+def _expand_journal_cycle_skips(rows: list[dict[str, Any]], skipped: list[dict[str, Any]], *, require_auto: bool) -> list[dict[str, Any]]:
+    expanded: list[dict[str, Any]] = []
+    for entry in skipped:
+        if entry.get("reason") != "no_connected_current_sources":
+            expanded.append(entry)
+            continue
+        matches = [row for row in rows if str(row.get("spreadsheet_id")) == str(entry.get("spreadsheet_id"))
+                   and (entry.get("grade") is None or int(row.get("grade") or -1) == int(entry["grade"]))
+                   and row.get("academic_year") == "2026/27" and row.get("period_status") == "current"]
+        items = []
+        for source in matches:
+            mode = source.get("sync_mode") or ("excluded" if source.get("excluded_from_journals") else "auto" if source.get("auto_sync_enabled") else "manual")
+            status = "deferred" if mode == "deferred" else "excluded" if mode == "excluded" or source.get("excluded_from_journals") else "skipped"
+            items.append({"source_id": source.get("id"), "spreadsheet_id": source.get("spreadsheet_id"),
+                          "grade": source.get("grade"), "subject": source.get("subject"),
+                          "sheet_title": source.get("sheet_title"), "term_number": source.get("term_number"),
+                          "last_synced_at": source.get("last_synced_at"), "status": status,
+                          "code": "not_scheduled" if status == "skipped" and require_auto else None})
+        expanded.extend(items or [entry])
+    return expanded
 
 
 def create_router(database: Database) -> APIRouter:
@@ -1322,6 +1448,18 @@ def create_router(database: Database) -> APIRouter:
         database.record_audit_event("information.created", "announcement", {"announcement_id": str(item["id"]), "status": item["status"]}, actor["id"])
         return {"id": item["id"], "status": item["status"]}
 
+    @router.get("/admin/journals/notifications")
+    def journal_notification_preferences(init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):
+        require_role(authenticate(init_data, x_dev_auth, x_telegram_init_data), "admin")
+        from backend.services.journal_notifications import preferences
+        return preferences(database)
+
+    @router.patch("/admin/journals/notifications")
+    def update_journal_notification_preferences(payload: JournalNotificationPreferences, init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):
+        require_role(authenticate(init_data, x_dev_auth, x_telegram_init_data), "admin")
+        from backend.services.journal_notifications import save_preferences
+        return save_preferences(database, payload.daily_summary_enabled, payload.daily_summary_hour)
+
     @router.get("/admin/journals")
     def admin_journals(init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):
         telegram_user = authenticate(init_data, x_dev_auth, x_telegram_init_data)
@@ -1397,25 +1535,65 @@ def create_router(database: Database) -> APIRouter:
     @router.post("/admin/journals/refresh-all", status_code=202)
     def admin_journal_refresh_all(background_tasks: BackgroundTasks, init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):
         actor = require_role(authenticate(init_data, x_dev_auth, x_telegram_init_data), "admin")
-        jobs, skipped = _connected_current_journal_refresh_plan(database.journal_status())
+        rows = database.journal_status()
+        jobs, skipped = _connected_current_journal_refresh_plan(rows)
+        cycle_skipped = _expand_journal_cycle_skips(rows, skipped, require_auto=False)
         settings = get_settings()
         items: list[dict[str, Any]] = []
         busy: list[dict[str, Any]] = []
+        pending: list[tuple[dict[str, Any], Any]] = []
+        cycle_id = database.start_journal_school_cycle("manual", jobs, skipped=cycle_skipped, created_by=actor["id"])
         for job in jobs:
-            run_id = database.start_journal_sync(job["spreadsheet_id"], job["grade"], None, "manual")
+            try:
+                run_id = database.start_journal_sync(job["spreadsheet_id"], job["grade"], None, "manual", cycle_id=cycle_id)
+            except Exception as error:
+                logger.error("Failed to enqueue journal cycle job cycle_id=%s grade=%s error_type=%s",
+                             cycle_id, job["grade"], type(error).__name__)
+                finalized = database.record_journal_school_cycle_job(cycle_id, job["spreadsheet_id"],
+                    {"status": "error", "code": "workbook_sync_failed", "previous_data_preserved": True})
+                _process_finalized_journal_cycle(database, settings, finalized)
+                busy.append({**job, "status": "queue_failed"})
+                continue
             if run_id is None:
                 busy.append({**job, "status": "already_running"})
+                finalized = database.record_journal_school_cycle_job(cycle_id, job["spreadsheet_id"],
+                    {"status": "skipped", "code": "already_running", "previous_data_preserved": True})
+                _process_finalized_journal_cycle(database, settings, finalized)
                 continue
-            background_tasks.add_task(
-                _refresh_grade_journal_background, database, settings, job["grade"],
-                job["spreadsheet_id"], run_id, actor["id"], term_number=job["term_number"],
-            )
             items.append({**job, "run_id": str(run_id), "status": "running"})
+            pending.append((job, run_id))
+        for job, run_id in pending:
+            try:
+                background_tasks.add_task(
+                    _refresh_grade_journal_background, database, settings, job["grade"],
+                    job["spreadsheet_id"], run_id, actor["id"], term_number=job["term_number"], cycle_id=cycle_id,
+                )
+            except Exception as error:
+                logger.error("Failed to schedule journal cycle worker cycle_id=%s grade=%s error_type=%s",
+                             cycle_id, job["grade"], type(error).__name__)
+                _record_journal_cycle_enqueue_failure(database, settings, cycle_id, job, run_id)
+                next(item for item in items if item["run_id"] == str(run_id))["status"] = "queue_failed"
+                busy.append({**job, "status": "queue_failed"})
         database.record_audit_event("journal_sync.batch_started", "journal_sync", {
-            "run_ids": [item["run_id"] for item in items], "started": len(items),
-            "busy": len(busy), "skipped": len(skipped),
+            "run_ids": [item["run_id"] for item in items], "cycle_id": cycle_id, "started": len(items),
+            "busy": len(busy), "skipped": len(cycle_skipped),
         }, actor["id"])
-        return {"items": items, "busy": busy, "skipped": skipped}
+        if not pending:
+            _process_finalized_journal_cycle(database, settings, database.finalize_empty_journal_school_cycle(cycle_id))
+        return {"cycle_id": cycle_id, "items": items, "busy": busy, "skipped": skipped}
+
+    @router.get("/admin/journals/cycles/latest")
+    def admin_journal_cycle_latest(trigger_kind: Literal["scheduled", "manual"] = "scheduled", init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):
+        require_role(authenticate(init_data, x_dev_auth, x_telegram_init_data), "admin")
+        return database.latest_journal_school_cycle(trigger_kind) or {"status": "empty", "items": [], "summary": {}}
+
+    @router.get("/admin/journals/cycles/{cycle_id}")
+    def admin_journal_cycle(cycle_id: str, init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):
+        require_role(authenticate(init_data, x_dev_auth, x_telegram_init_data), "admin")
+        report = database.get_journal_school_cycle(cycle_id)
+        if not report:
+            raise HTTPException(status_code=404, detail="Цикл синхронизации не найден")
+        return report
 
     @router.get("/admin/journals/sync-runs/{run_id}")
     def admin_journal_sync_run(run_id: str, init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):
@@ -1521,11 +1699,39 @@ def create_router(database: Database) -> APIRouter:
     def journal_source_settings(payload: JournalSourceSettingsPayload, init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):
         actor = require_role(authenticate(init_data,x_dev_auth,x_telegram_init_data),"admin")
         try:
-            result = database.set_journal_source_mode(payload.source_id,payload.mode)
+            result = database.set_journal_source_mode(payload.source_id,payload.mode,reason=payload.reason,actor_user_id=actor['id'])
         except ValueError as error:
             raise HTTPException(status_code=409,detail=str(error)) from error
-        database.record_audit_event("journal_source.settings_changed","journal_source",result,actor['id'])
         return result
+
+    @router.post("/admin/journals/source-settings/bulk")
+    def journal_source_settings_bulk(payload: JournalSourceSettingsBulkPayload, init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):
+        actor = require_role(authenticate(init_data,x_dev_auth,x_telegram_init_data),"admin")
+        try:
+            result = database.set_journal_source_modes_bulk(payload.source_ids,payload.mode,reason=payload.reason,actor_user_id=actor['id'])
+        except ValueError as error:
+            raise HTTPException(status_code=409,detail=str(error)) from error
+        return result
+
+    @router.post("/admin/journals/source-preflight")
+    def journal_source_preflight(payload: JournalSourcePreflightPayload, init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):
+        require_role(authenticate(init_data,x_dev_auth,x_telegram_init_data),"admin")
+        detail = database.journal_detail(payload.source_id)
+        if not detail:
+            raise HTTPException(status_code=404, detail="Источник не найден")
+        source = detail['source']
+        from backend.services.journal_source_settings import source_mode
+        mode = source_mode(source)
+        if mode in {'deferred','excluded'}:
+            raise HTTPException(status_code=409, detail="Сначала верните источник в автоматический или ручной режим.")
+        if source.get('sheet_id') is None or source.get('term_number') is None:
+            raise HTTPException(status_code=409, detail="Сначала подтвердите ID вкладки и её учебный период.")
+        try:
+            result = refresh_grade_journal(database,get_settings(),int(source['grade']),spreadsheet_id=source['spreadsheet_id'],
+                trigger_kind='manual',term_number=int(source['term_number']),dry_run=True,selected_sheet_ids=[str(source['sheet_id'])])
+        except (ValueError,GoogleLiveError,RuntimeError) as error:
+            raise HTTPException(status_code=409,detail=str(error)) from error
+        return {"source_id":payload.source_id,"mode":mode,"check":result}
 
     @router.post("/admin/journals/source-refresh")
     def journal_source_refresh(payload: JournalSourceSettingsPayload, init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):
@@ -1641,7 +1847,7 @@ def create_router(database: Database) -> APIRouter:
         source = next((item for item in database.journal_status() if str(item["id"]) == source_id), None)
         if not source:
             raise HTTPException(status_code=404, detail="Журнал не найден")
-        return {"items": database.journal_sync_history(source["spreadsheet_id"], limit)}
+        return {"items": database.journal_source_sync_history(source_id, limit)}
 
     @router.post("/admin/journals/{source_id}/students/{student_id}/match")
     def admin_journal_student_match(source_id: str, student_id: str, payload: JournalStudentMatchPayload, init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):
@@ -1664,19 +1870,59 @@ def create_router(database: Database) -> APIRouter:
         expected = settings.journal_cron_secret
         if not expected or not x_journal_cron_secret or not hmac.compare_digest(expected, x_journal_cron_secret):
             raise HTTPException(status_code=401, detail="Scheduled journal authorization failed")
+        recovered = database.recover_stale_journal_school_cycles()
+        recovered_ids = set()
+        for report in recovered:
+            if _process_finalized_journal_cycle(database, settings, report):
+                recovered_ids.add(str(report.get("id")))
+        for report in database.list_pending_journal_cycle_notifications():
+            if str(report.get("id")) not in recovered_ids:
+                _process_finalized_journal_cycle(database, settings, report)
+        try:
+            from backend.services.journal_notifications import drain_journal_notifications
+            drain_journal_notifications(database, settings)
+        except Exception:
+            logger.exception("Failed to drain pending journal notifications")
+        rows = database.journal_status()
         outcomes = []
-        jobs, skipped = _connected_current_journal_refresh_plan(database.journal_status(), require_auto=True)
+        jobs, skipped = _connected_current_journal_refresh_plan(rows, require_auto=True)
+        cycle_skipped = _expand_journal_cycle_skips(rows, skipped, require_auto=True)
+        pending: list[tuple[dict[str, Any], Any]] = []
+        cycle_id = database.start_journal_school_cycle("scheduled", jobs, skipped=cycle_skipped)
         for source in jobs:
-            run_id = database.start_journal_sync(source["spreadsheet_id"], int(source["grade"]), None, "scheduled")
+            try:
+                run_id = database.start_journal_sync(source["spreadsheet_id"], int(source["grade"]), None, "scheduled", cycle_id=cycle_id)
+            except Exception as error:
+                logger.error("Failed to enqueue scheduled journal cycle job cycle_id=%s grade=%s error_type=%s",
+                             cycle_id, source["grade"], type(error).__name__)
+                report = database.record_journal_school_cycle_job(cycle_id, source["spreadsheet_id"],
+                    {"status": "error", "code": "workbook_sync_failed", "grade": int(source["grade"]),
+                     "term_number": source.get("term_number"), "previous_data_preserved": True})
+                _process_finalized_journal_cycle(database, settings, report)
+                outcomes.append({**source, "status": "queue_failed"})
+                continue
             if run_id is None:
                 outcomes.append({"spreadsheet_id": source["spreadsheet_id"], "status": "already_running"})
+                report = database.record_journal_school_cycle_job(cycle_id, source["spreadsheet_id"],
+                    {"status": "skipped", "code": "already_running", "previous_data_preserved": True})
+                _process_finalized_journal_cycle(database, settings, report)
                 continue
-            background_tasks.add_task(
-                _refresh_grade_journal_background, database, settings, int(source["grade"]),
-                source["spreadsheet_id"], run_id, None, "scheduled", source["term_number"],
-            )
             outcomes.append({**source, "run_id": str(run_id), "status": "running"})
-        return {"items": outcomes, "skipped": skipped}
+            pending.append((source, run_id))
+        for source, run_id in pending:
+            try:
+                background_tasks.add_task(
+                    _refresh_grade_journal_background, database, settings, int(source["grade"]),
+                    source["spreadsheet_id"], run_id, None, "scheduled", source.get("term_number"), cycle_id,
+                )
+            except Exception as error:
+                logger.error("Failed to schedule journal cycle worker cycle_id=%s grade=%s error_type=%s",
+                             cycle_id, source["grade"], type(error).__name__)
+                _record_journal_cycle_enqueue_failure(database, settings, cycle_id, source, run_id)
+                next(item for item in outcomes if item.get("run_id") == str(run_id))["status"] = "queue_failed"
+        if not pending:
+            _process_finalized_journal_cycle(database, settings, database.finalize_empty_journal_school_cycle(cycle_id))
+        return {"cycle_id": cycle_id, "items": outcomes, "skipped": skipped}
 
     @router.post("/admin/journals/refresh")
     def admin_journal_refresh(grade: int = 9, subject: str = "Математика", init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):

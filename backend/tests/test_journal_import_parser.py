@@ -2,10 +2,21 @@ from __future__ import annotations
 
 import unittest
 
+from backend.services.journal_diagnostics import JournalImportDiagnostic
 from backend.services.journal_import import DuplicateJournalStudentRows, classify_journal_values, parse_journal_values
 
 
 class JournalImportParserTests(unittest.TestCase):
+    def test_incomplete_block_reports_only_location_and_missing_headers(self):
+        values = [[], ["Дата", "01.09"], ["Работа", "Сочинение"], ["Synthetic Student", 5]]
+        with self.assertRaises(JournalImportDiagnostic) as captured:
+            parse_journal_values(values, grade=8, subject="История", sheet_title="История")
+        diagnostic = captured.exception
+        self.assertEqual(diagnostic.details["kind"], "missing_headers")
+        self.assertEqual(diagnostic.details["rows"], [2])
+        self.assertCountEqual(diagnostic.details["missing_headers"], ["вес", "максимальный балл"])
+        self.assertNotIn("Synthetic Student", diagnostic.serialized())
+
     def test_trailing_statistics_never_become_gradebook_rows(self):
         grades = [["Дата", "01.09", "01.09"], ["Задание", "Диктант", "Тест"],
                   ["Вес", 1, 2], ["Оценка", 5, 5], ["Fixture One", 0, "р"],

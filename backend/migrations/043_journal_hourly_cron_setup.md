@@ -2,8 +2,8 @@
 
 The API and admin UI support scheduled refreshes, but the job stays disabled until
 the approved Supabase project has this Cron job and Render has the matching secret.
-Run this only for the `kmrcbewmxeqqxfauiwyy` Supabase project after Google OAuth is
-reconnected for `antischool.island@gmail.com`.
+Run this only for the `kmrcbewmxeqqxfauiwyy` Supabase project after the school workbooks are shared with the configured Sheets credentials. Production journals use the Sheets Service Account.
+The current incident policy, source modes and rollout steps are described in the [school cycle guide](../../docs/reports/journal-cycles/operations.md).
 
 1. Generate a random secret locally. Set it as `JOURNAL_CRON_SECRET` on the approved
    Render service `srv-daeie9m7bikc739usge0` and redeploy that backend.
