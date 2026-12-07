@@ -48,7 +48,32 @@ function listCandidates() {
         .map(i => ({id:i.courseId, title:'Курс ' + i.courseId}))
     : all_('courses', {teacherId:'me', courseStates:'ACTIVE', fields:'nextPageToken,courses(id,name,section)'}, 'courses')
         .map(c => ({id:c.id, title:[c.name, c.section].filter(Boolean).join(' · ')}));
-  return {accepting, rows};
+  if (accepting) {
+    const active = [];
+    rows.forEach(row => {
+      try {
+        const course = api_('courses/' + row.id, {fields:'id,name,section,courseState'});
+        if (course.courseState === 'ACTIVE') active.push({...row, title:[course.name, course.section].filter(Boolean).join(' · ')});
+      } catch (e) {
+        // Keep invitations whose course metadata is unavailable; preview still
+        // requires a fresh invitation check before the accept action.
+        active.push(row);
+      }
+    });
+    rows.splice(0, rows.length, ...active);
+  } else {
+    const eligible = [], excluded = [];
+    rows.forEach(row => {
+      try {
+        const checked = inspect_(row.id, false);
+        if (checked.reason) excluded.push(checked);
+        else eligible.push(checked);
+      } catch (e) { excluded.push({...row, reason:e.message}); }
+    });
+    rows.splice(0, rows.length, ...eligible);
+    return {accepting, rows, excluded_count:excluded.length};
+  }
+  return {accepting, rows, excluded_count:0};
 }
 
 function inspect_(id, accepting) {
@@ -85,6 +110,18 @@ function previewCourses(ids) {
     } catch (e) {
       return {id, reason:e.message};
     }
+  });
+}
+
+// Re-runnable read-only check. It deliberately does not mint action tickets.
+function dryRunCourses(ids) {
+  if (!Array.isArray(ids) || ids.length > 10) throw new Error('За запрос можно проверить до 10 курсов.');
+  const accepting = account_() === SCHOOL;
+  return [...new Set(ids)].map(id => {
+    try {
+      const row = inspect_(id, accepting);
+      return {...row, ready:!row.reason};
+    } catch (e) { return {id, ready:false, reason:e.message}; }
   });
 }
 

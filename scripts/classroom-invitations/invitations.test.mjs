@@ -39,19 +39,24 @@ function setup(email) {
     }},
   });
   vm.runInContext(code, context);
-  return {context, writes, requests, setInvitation(value) { invitation = value; }};
+  return {context, writes, requests, setInvitation: value => { invitation = value; }};
 }
 
 test('discovery and preview are read-only; active teacher invites need fresh confirmation', () => {
   const {context, writes} = setup('teacher@example.test');
-  assert.equal(context.listCandidates().rows.length, 2);
+  assert.equal(context.listCandidates().rows.length, 1);
   const [ready, teacher, archived] = context.previewCourses(['1','2','3']);
   assert.ok(ready.ticket);
   assert.match(teacher.reason, /Уже преподаватель/);
   assert.match(archived.reason, /неактивен/);
   assert.equal(writes.length, 0);
+  const [dry] = context.dryRunCourses(['1']);
+  assert.equal(dry.ready, true);
+  assert.equal(writes.length, 0);
+  assert.equal(context.dryRunCourses(['1'])[0].ready, true);
   context.applyCourses([ready.ticket, ready.ticket]);
   assert.deepEqual(writes, [['invitations',{courseId:'1', userId:school, role:'TEACHER'}]]);
+  assert.equal(context.listCandidates().rows.length, 0);
   assert.match(context.previewCourses(['1'])[0].reason, /уже существует/);
 });
 
@@ -67,4 +72,14 @@ test('school account accepts only the specific previewed teacher invitation', ()
   assert.equal(writes.length, 0);
   context.applyCourses(context.previewCourses(['1']).map(r => r.ticket));
   assert.deepEqual(writes, [['invitations/57:accept', {}]]);
+});
+
+test('school-account candidate list omits archived courses and dry run never writes', () => {
+  const {context, writes, requests, setInvitation} = setup(school);
+  setInvitation({id:'73', role:'TEACHER', courseId:'1'});
+  context.listCandidates();
+  assert.ok(requests.some(path => path === 'courses/1'));
+  assert.equal(writes.length, 0);
+  context.dryRunCourses(['3']);
+  assert.equal(writes.length, 0);
 });

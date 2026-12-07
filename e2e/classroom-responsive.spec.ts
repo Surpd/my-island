@@ -182,6 +182,45 @@ const items = [
   },
 ];
 
+const directoryGroups = [{
+  id: 'group-8a', name: '8А', display_name: '8А · весь класс', group_type: 'class',
+  base_class_name: '8А', canonical: true,
+}];
+const directoryStudents = [{
+  id: 'synthetic-student', kind: 'student', display_name: 'Алексей Иванов',
+  class_name: '8А', status: 'active', memberships: [],
+}];
+const directoryTeachers = [{
+  id: 'synthetic-teacher', kind: 'teacher', display_name: 'Тестовый преподаватель',
+  status: 'active', subjects: ['Математика'], revision: 1,
+  teacher_assignments: [{ id: 'synthetic-assignment', group_id: 'group-8a', group_name: '8А', subject: 'Математика', active: true }],
+}];
+const studentAccounts = [
+  {
+    google_user_id: 'demo-classroom-student-alexey-8', display_name: 'Alexey Ivanov',
+    roles: ['student'], status: 'reliable', revision: 3, linked_identity_id: null,
+    courses: [{ id: 'local-course-1', title: 'История России · 8 класс' }],
+    candidates: [{ identity_id: 'synthetic-student', display_name: 'Алексей Иванов', reasons: ['Имя и подтверждённая аудитория совпадают'] }],
+  },
+  {
+    google_user_id: 'demo-classroom-student-nick-10', display_name: 'm1shka',
+    roles: ['student'], status: 'unknown', revision: 1,
+    courses: [{ id: 'local-course-2', title: 'Математика · 9А' }], candidates: [],
+  },
+];
+const linkedProfileAccount = {
+  google_user_id: 'demo-classroom-student-alexey-8', display_name: 'Alexey Ivanov',
+  email: 'alexey.ivanov@example.test', roles: ['student'], status: 'linked', revision: 4,
+  linked_identity_id: 'synthetic-student', linked_display_name: 'Алексей Иванов',
+  courses: [{ id: 'local-course-1', title: 'История России · 8 класс', role: 'student' }], candidates: [],
+};
+const linkedTeacherProfileAccount = {
+  google_user_id: 'demo-classroom-teacher-test', display_name: 'Тестовый преподаватель',
+  email: 'teacher@example.test', roles: ['teacher'], status: 'linked', revision: 2,
+  linked_identity_id: 'synthetic-teacher', linked_display_name: 'Тестовый преподаватель',
+  courses: [{ id: 'local-course-1', title: 'История России · 8 класс', role: 'teacher' }], candidates: [],
+};
+
 async function installApi(page: import('@playwright/test').Page) {
   await page.route('**/api/**', async (route) => {
     const url = new URL(route.request().url());
@@ -232,6 +271,19 @@ async function installApi(page: import('@playwright/test').Page) {
     }
     if (path === '/api/admin/classroom/courses')
       return json({ items: courses });
+    if (path === '/api/admin/classroom/accounts/people')
+      return json({ items: [{ identity_id: 'synthetic-student', display_name: 'Алексей Иванов', grade: '8А', roles: ['student'] }] });
+    if (/^\/api\/admin\/classroom\/accounts\/[^/]+\/history$/.test(path))
+      return json({ items: [{ id: 'history-1', action: 'classroom_account.link', created_at: '2026-12-07T08:30:00Z' }] });
+    if (path === '/api/admin/classroom/accounts') {
+      if (url.searchParams.has('identity_id')) {
+        const linked = url.searchParams.get('identity_id') === 'synthetic-teacher' ? linkedTeacherProfileAccount : linkedProfileAccount;
+        return json({ items: [linked], total: 1, counts: { linked: 1 }, courses: linked.courses });
+      }
+      return json({ items: studentAccounts, total: studentAccounts.length, counts: { reliable: 1, unknown: 1 }, courses: courses.slice(0, 3).map((course) => ({ id: course.id, title: course.title })) });
+    }
+    if (path === '/api/admin/classroom/accounts/decisions') return json({ updated: 1 });
+    if (path === '/api/admin/classroom/accounts/confirm-reliable') return json({ updated: 1 });
     if (path === '/api/admin/classroom/items')
       return json({
         items,
@@ -242,7 +294,11 @@ async function installApi(page: import('@playwright/test').Page) {
           error_count: 2,
         },
       });
-    if (path === '/api/admin/groups') return json({ items: groups });
+    if (path === '/api/admin/groups') return json({ items: url.searchParams.has('include_archived') ? directoryGroups : groups });
+    if (path === '/api/admin/people' && url.searchParams.get('kind') === 'student') return json({ items: directoryStudents });
+    if (path === '/api/admin/people' && url.searchParams.get('kind') === 'teacher') return json({ items: directoryTeachers });
+    if (path === '/api/admin/system') return json({ health: { environment: 'local_sqlite' }, settings: { database_configured: false } });
+    if (path === '/api/admin/access') return json({ accounts: [] });
     if (path === '/api/admin/classroom/sync')
       return json({
         status: 'complete',
@@ -308,6 +364,7 @@ async function installApi(page: import('@playwright/test').Page) {
 test('Classroom admin and Campus stay usable at requested widths', async ({
   page,
 }) => {
+  test.setTimeout(180_000);
   await installApi(page);
   await page.goto('/admin/classroom?role=admin');
   await expect(page.locator('.classroom-admin')).toBeVisible();
@@ -348,7 +405,7 @@ test('Classroom admin and Campus stay usable at requested widths', async ({
   await expect(page.getByRole('status')).toContainText(
     'Подтверждено предложений',
   );
-  await page.getByRole('button', { name: 'Синхронизировать' }).click();
+  await page.getByRole('button', { name: 'Обновить задания' }).click();
   await expect(page.getByRole('status')).toContainText(
     'Синхронизация завершена: обновлено 26, ошибок 2',
   );
@@ -364,6 +421,38 @@ test('Classroom admin and Campus stay usable at requested widths', async ({
       fullPage: true,
     });
   }
+
+  await page.getByRole('tab', { name: 'Участники Classroom' }).click();
+  await expect(page.getByRole('heading', { name: 'Сопоставление участников' })).toBeVisible();
+  await expect(page.getByText('Alexey Ivanov')).toBeVisible();
+  for (const width of [360, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
+    await page.screenshot({ path: `.local-test/screenshots/admin-participants-${width}.png`, fullPage: true });
+  }
+  await page.getByRole('button', { name: 'Открыть действия для Alexey Ivanov' }).click();
+  await page.getByLabel('Найти школьный профиль').fill('Алексей');
+  await expect(page.getByRole('button', { name: /Алексей Иванов/ })).toBeVisible();
+
+  await page.goto('/admin/people?kind=student&role=admin');
+  await page.getByRole('button', { name: 'Открыть карточку ученика Алексей Иванов' }).click();
+  await expect(page.getByRole('heading', { name: 'Google Classroom' })).toBeVisible();
+  await expect(page.getByText('Alexey Ivanov')).toBeVisible();
+  await expect(page.getByText('Подтверждён')).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
+  await page.screenshot({ path: '.local-test/screenshots/student-profile-classroom.png', fullPage: true });
+  await page.getByRole('link', { name: 'Управление привязками' }).click();
+  await expect(page.getByRole('heading', { name: 'Сопоставление участников' })).toBeVisible();
+  await expect(page.getByText('Alexey Ivanov')).toBeVisible();
+
+  await page.goto('/admin/teachers?role=admin');
+  await page.getByRole('row', { name: /Тестовый преподаватель/ }).click();
+  await expect(page.getByRole('heading', { name: 'Google Classroom' })).toBeVisible();
+  await expect(page.getByText('teacher@example.test')).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
+  await page.screenshot({ path: '.local-test/screenshots/teacher-profile-classroom.png', fullPage: true });
 
   for (const role of ['student', 'teacher'] as const) {
     for (const width of widths) {

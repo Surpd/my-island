@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections import defaultdict
+from collections import Counter, defaultdict
 from typing import Any
 
 
@@ -185,9 +185,49 @@ def _independent_audiences(
     return result
 
 
+class MatchDirectory:
+    """Request-local lookup of people who share at least one piece of evidence."""
+
+    def __init__(self, people):
+        self.people = {}
+        self.names = defaultdict(set)
+        self.alias_names = defaultdict(set)
+        self.emails = defaultdict(set)
+        self.aliases = defaultdict(set)
+        for person in people:
+            key = str(person.get("identity_id") or "")
+            if not key:
+                continue
+            self.people[key] = person
+            for name in _name_forms(person.get("display_name")):
+                self.names[name].add(key)
+            for alias in _trusted_values(person.get("aliases")):
+                self.aliases[alias].add(key)
+                for name in _name_forms(alias):
+                    self.alias_names[name].add(key)
+            for email in _trusted_values(person.get("emails")):
+                self.emails[email].add(key)
+
+    def relevant(self, names, short_names, emails, aliases, eligible_courses):
+        wanted = set()
+        for terms, index in (
+            (names | short_names, self.names),
+            (names, self.alias_names),
+            (emails, self.emails),
+            (aliases, self.aliases),
+        ):
+            for term in terms:
+                wanted.update(index.get(term, ()))
+        attended = Counter(
+            identity for eligible in eligible_courses for identity in eligible
+        )
+        wanted.update(identity for identity, count in attended.items() if count >= 2)
+        return (self.people[key] for key in wanted if key in self.people)
+
+
 def propose_account_matches(
     account: dict[str, Any],
-    people: list[dict[str, Any]],
+    people: list[dict[str, Any]] | MatchDirectory,
     audiences: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """Return explainable candidates without changing accounts, profiles, or access.
@@ -221,10 +261,20 @@ def propose_account_matches(
     account_aliases = _trusted_values(account.get("aliases"))
     courses = set(map(str, account.get("course_ids") or []))
     confirmed_audiences = _independent_audiences(audiences)
+    eligible_by_course = {}
+    for course_id in sorted(courses):
+        roles = _account_course_roles(account, course_id) or account_roles
+        scope = confirmed_audiences.get(course_id, {})
+        eligible_by_course[course_id] = set().union(
+            *(scope.get(role, set()) for role in roles)
+        )
+    directory = people if isinstance(people, MatchDirectory) else MatchDirectory(people)
     evidence: dict[str, dict[str, Any]] = {}
     incompatible_name_hits = []
 
-    for person in people or []:
+    for person in directory.relevant(
+        names, short_names, account_emails, account_aliases, eligible_by_course.values()
+    ):
         identity_id = str(person.get("identity_id") or "")
         if not identity_id:
             continue
@@ -299,18 +349,7 @@ def propose_account_matches(
                         "source": "confirmed_identity_alias",
                     }
                 )
-        for course_id in sorted(courses):
-            role_set = _account_course_roles(account, course_id) or account_roles
-            eligible = (
-                set().union(
-                    *(
-                        confirmed_audiences.get(course_id, {}).get(role, set())
-                        for role in role_set
-                    )
-                )
-                if role_set
-                else set()
-            )
+        for course_id, eligible in eligible_by_course.items():
             if identity_id in eligible:
                 current["_course_ids"].add(course_id)
             elif eligible:

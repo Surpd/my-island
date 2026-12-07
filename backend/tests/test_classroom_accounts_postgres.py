@@ -271,6 +271,38 @@ class ClassroomAccountsPostgresTests(unittest.TestCase):
             "admin",
         )
 
+        with self.database.connection() as conn:
+            linked_revision = self.database.execute(
+                conn, "SELECT revision FROM classroom_google_accounts WHERE google_user_id=?",
+                (self.google_ids[0],),
+            ).fetchone()["revision"]
+        unlink = [{
+            "google_user_id": self.google_ids[0],
+            "action": "unlink",
+            "expected_revision": linked_revision,
+        }]
+        self.assertEqual(apply_decisions(self.database, unlink, str(self.actor_id)), 1)
+        # A later roster observation must retain an explicit revocation.
+        save_classroom_roster(self.database, course_id, self._members())
+        with self.database.connection() as conn:
+            revoked = self.database.execute(
+                conn, "SELECT decision,identity_id,revision FROM classroom_google_accounts WHERE google_user_id=?",
+                (self.google_ids[0],),
+            ).fetchone()
+        self.assertEqual(revoked["decision"], "revoked")
+        self.assertIsNone(revoked["identity_id"])
+        self.assertEqual(
+            account_history(self.database, self.google_ids[0])[0]["action"],
+            "classroom_account.unlink",
+        )
+        with self.assertRaises(RuntimeError):
+            apply_decisions(self.database, [{
+                "google_user_id": self.google_ids[0],
+                "action": "link",
+                "identity_id": str(self.identity_id),
+                "expected_revision": revoked["revision"],
+            }], str(self.actor_id), reliable_only=True)
+
         with psycopg.connect(self.database.database_url) as conn:
             access = conn.execute("""SELECT c.relrowsecurity,
                     has_table_privilege('anon','public.classroom_google_accounts','SELECT') AS anon_read,

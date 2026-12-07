@@ -7,7 +7,7 @@ header,footer{position:sticky;background:white;padding:8px 0}header{top:0}footer
 </style>
 <header><strong id="heading">Загрузка курсов…</strong><div id="status" role="status"></div></header>
 <fieldset id="choices" disabled><label><input id="all" type="checkbox"> Выбрать все</label><div id="rows"></div></fieldset>
-<ul id="report"></ul><footer><button id="review" disabled>Предпросмотр</button> <button id="apply" hidden>Подтвердить</button> <button id="again" hidden>К выбору курсов</button></footer>
+<ul id="report"></ul><footer><button id="dry" disabled>Проверить без приглашения</button> <button id="review" disabled>Предпросмотр</button> <button id="apply" hidden>Подтвердить</button> <button id="again" hidden>К выбору курсов</button></footer>
 <script>
 const el = id => document.getElementById(id);
 const call = (name, ...args) => new Promise((ok, fail) =>
@@ -24,7 +24,7 @@ async function init() {
     label.append(box, ' ' + row.title); el('rows').append(label);
   }
   el('all').checked = false; el('choices').hidden = false; el('choices').disabled = false;
-  el('review').hidden = false; el('review').disabled = !rows.length;
+  el('review').hidden = false; el('review').disabled = !rows.length; el('dry').disabled = !rows.length;
   el('again').hidden = true; el('apply').hidden = true;
 }
 const boxes = () => [...el('rows').querySelectorAll('input')];
@@ -37,6 +37,18 @@ async function batches(values, fn) {
   }
 }
 function failed(error) { el('status').textContent = error.message; el('again').hidden = false; }
+el('dry').onclick = async () => {
+  const ids = boxes().filter(b => b.checked).map(b => b.value);
+  if (!ids.length) { el('status').textContent = 'Выберите хотя бы один курс.'; return; }
+  el('report').replaceChildren();
+  try {
+    await batches(ids, async group => {
+      for (const row of await call('dryRunCourses', group))
+        line((row.title || row.id) + ' — ' + (row.reason || 'готово к приглашению'));
+    });
+    el('status').textContent = 'Проверка завершена. Приглашения не отправлялись.';
+  } catch(e) { failed(e); }
+};
 el('review').onclick = async () => {
   const ids = boxes().filter(b => b.checked).map(b => b.value);
   if (!ids.length) { el('status').textContent = 'Выберите хотя бы один курс.'; return; }

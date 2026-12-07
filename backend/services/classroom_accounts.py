@@ -235,7 +235,10 @@ def _school_audiences(db, conn, courses):
 
 
 def _catalog(db, conn):
-    from backend.services.classroom_account_matching import propose_account_matches
+    from backend.services.classroom_account_matching import (
+        MatchDirectory,
+        propose_account_matches,
+    )
 
     people = _people(db, conn)
     accounts = [
@@ -263,7 +266,8 @@ def _catalog(db, conn):
         FROM school_source_mappings m JOIN identities i ON i.id=m.identity_id
         WHERE i.status='active' AND m.mapping_type='identity' AND m.manually_confirmed IS TRUE
           AND m.status='confirmed' AND (m.valid_from IS NULL OR m.valid_from<=CURRENT_DATE)
-          AND (m.valid_until IS NULL OR m.valid_until>=CURRENT_DATE) AND m.external_key LIKE 'alias:%'""",
+          AND (m.valid_until IS NULL OR m.valid_until>=CURRENT_DATE) AND m.external_key LIKE ?""",
+        ("alias:%",),
     ):
         people[str(row["identity_id"])]["aliases"].append(
             {"value": row["external_key"].removeprefix("alias:"), "verified": True}
@@ -297,7 +301,7 @@ def _catalog(db, conn):
                 {**label, "role": row["role"], "state": course["external_state"]}
             )
 
-    directory = list(people.values())
+    directory = MatchDirectory(people.values())
     for account in accounts:
         account_id = account["google_user_id"]
         account["courses"] = memberships[account_id]

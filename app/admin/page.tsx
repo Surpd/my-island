@@ -555,7 +555,7 @@ function AppContent({ path, search, navigate, session, diagnostic = false }: {
     sourceId={diagnostic ? undefined : query.get('source_id') || undefined} group={query.get('group_marker') || undefined}
     assessmentId={query.get('assessment_id') || undefined} rowId={query.get('row_id') || undefined}
     returnTo={query.get('return_to') || undefined} navigate={navigate} />;
-  if (path === '/admin/classroom') return <AdminClassroom api={request} diagnostic={diagnostic} />;
+  if (path === '/admin/classroom') return <AdminClassroom key={search} api={request} diagnostic={diagnostic} initialView={query.get('view')} initialIdentityId={query.get('identity_id')} />;
   if (!diagnostic && path === '/admin/analytics') return <AdminAnalytics request={request} navigate={navigate} search={search} />;
   if (!diagnostic && path === '/admin/operations/day') return <OperationalRecord api={request} navigate={navigate} search={search} />;
   if (path === '/admin/settings/access' && !diagnostic) return <AccessAdmin api={request} initialIdentityId={routeQuery().get('identity_id') || undefined} />;
