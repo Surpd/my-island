@@ -298,6 +298,7 @@ async function installApi(page: import('@playwright/test').Page) {
     if (path === '/api/admin/people' && url.searchParams.get('kind') === 'student') return json({ items: directoryStudents });
     if (path === '/api/admin/people' && url.searchParams.get('kind') === 'teacher') return json({ items: directoryTeachers });
     if (path === '/api/admin/directory/version') return json({ actor: 'synthetic-admin', version: 'classroom-fixture-1' });
+    if (path === '/api/admin/analytics/teachers') return json({ teachers: [] });
     if (path === '/api/admin/system') return json({ health: { environment: 'local_sqlite' }, settings: { database_configured: false } });
     if (path === '/api/admin/access') return json({ accounts: [] });
     if (path === '/api/admin/classroom/sync')
