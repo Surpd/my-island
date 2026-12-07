@@ -9,14 +9,21 @@ from __future__ import annotations
 from typing import Any
 
 
-MODES = {"auto", "manual", "excluded"}
+MODES = {"auto", "manual", "deferred", "excluded"}
 
 
 def source_mode(source: dict[str, Any] | None) -> str:
     if not source:
         return "manual"
+    configured = source.get("sync_mode")
+    if configured in MODES and configured != "manual":
+        return str(configured)
     if source.get("excluded_from_journals"):
         return "excluded"
+    if source.get("auto_sync_enabled"):
+        return "auto"
+    if configured == "manual":
+        return "manual"
     return "auto" if source.get("auto_sync_enabled") else "manual"
 
 
@@ -36,6 +43,8 @@ def select_sync_tabs(tabs: list[dict[str, Any]], settings: dict[str, dict[str, A
         mode = source_mode(preference)
         if mode == "excluded":
             excluded += 1
+        elif mode == "deferred":
+            skipped += 1
         elif trigger_kind == "scheduled" and mode != "auto":
             skipped += 1
         else:

@@ -32,6 +32,9 @@
 .admin-connections .google-connection-card { border-left:3px solid var(--admin-select); background:var(--admin-surface); }
 .admin-connections .google-connection-card.is-good { border-left-color:var(--admin-ink); }
 .admin-connections .google-connection-card.is-error { border-left-color:var(--admin-error); }
+.google-journal-cycle { display:grid; gap:4px; margin-block:12px; padding:10px 12px; border:1px solid var(--admin-line); border-radius:9px; background:var(--admin-surface); }
+.google-journal-cycle p { margin:0; }
+.google-journal-cycle small { color:var(--admin-muted); }
 .admin-connections .google-connection-icon { background:var(--admin-subtle); color:var(--admin-ink); }
 .google-account-details { margin-block:8px; }
 .google-account-details summary { cursor:pointer; font-weight:600; }

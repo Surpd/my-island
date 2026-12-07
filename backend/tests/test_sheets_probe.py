@@ -6,7 +6,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from backend.config import Settings
 from backend.handlers.api import create_router
-from backend.services.google_live import GoogleLiveError
+from backend.services.google_live import GoogleApiError, GoogleLiveError
 from backend.services.sheets_probe import read_probe, export_probe
 
 class ProbeTests(unittest.TestCase):
@@ -47,3 +47,14 @@ class ProbeTests(unittest.TestCase):
             with self.assertRaises(GoogleLiveError):
                 export_probe(replace(self.settings,google_sheets_auth_mode="service_account"))
             client.batch_update_spreadsheet.assert_not_called()
+
+
+    def test_denied_export_reports_only_fixed_target_and_permission(self):
+        client = Mock()
+        client.spreadsheet.side_effect = GoogleApiError(403, {"error": "synthetic"})
+        with patch("backend.services.sheets_probe.sheets_client", return_value=(client, "synthetic")):
+            result = export_probe(replace(self.settings, google_sheets_auth_mode="service_account"))
+        self.assertEqual(result["status"], "access_denied")
+        self.assertEqual(result["required_role"], "editor")
+        self.assertFalse(result["readback_matches"])
+        client.batch_update_spreadsheet.assert_not_called()

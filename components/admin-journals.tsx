@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type SubmitEvent } f
 import { AlertTriangle, ArrowLeft, BookOpen, ExternalLink, LoaderCircle, RefreshCw, Search, Settings } from 'lucide-react';
 import { journalCategoryLabel, journalPeriodNameWithNumber, journalPeriodNumbers } from './student-journal-view';
 import { GoogleConnectionCard } from '@/components/google-connection-card';
+import { JournalCycleManagement } from './journal-cycle-management';
 import { AdminArchivedJournalSummary, AdminModernJournal, isArchivedFirstTermJournal, isModernJournalDetail } from './admin-modern-journal';
 import './admin-journal-catalog.css';
 
@@ -13,6 +14,7 @@ type JournalSource = {
   subject: string; sheet_title: string; sheet_id?: string | number | null; status: string;
   academic_year?: string; term_number?: number | null; period_status?: 'current' | 'archived' | 'unassigned';
   last_synced_at?: string | null; last_error?: string | null; last_error_code?: string | null; last_error_details?: string | null; auto_sync_enabled?: boolean | number;
+  sync_mode?: 'auto' | 'manual' | 'deferred' | 'excluded'; deferred_reason?: string | null; deferred_at?: string | null; deferred_by?: string | null;
   classification?: string | null; classification_reason?: string | null;
   excluded_from_journals?: boolean;
   assessment_count?: number; result_count?: number; roster_student_count?: number; team_count?: number;
@@ -138,8 +140,8 @@ function subjectCountLabel(count: number): string {
   return `${count} ${!teen && last === 1 ? 'предмет' : !teen && last >= 2 && last <= 4 ? 'предмета' : 'предметов'}`;
 }
 
-function sourceMode(source: JournalSource, overrides: Record<string, 'auto' | 'manual' | 'excluded'>): 'auto' | 'manual' | 'excluded' {
-  return overrides[String(source.id)] || (source.excluded_from_journals ? 'excluded' : source.auto_sync_enabled ? 'auto' : 'manual');
+function sourceMode(source: JournalSource, overrides: Record<string, 'auto' | 'manual' | 'deferred' | 'excluded'>): 'auto' | 'manual' | 'deferred' | 'excluded' {
+  return overrides[String(source.id)] || source.sync_mode || (source.excluded_from_journals ? 'excluded' : source.auto_sync_enabled ? 'auto' : 'manual');
 }
 
 function sourceHasError(source: JournalSource): boolean {
@@ -244,7 +246,7 @@ export function AdminJournals({ api, apiOrigin, readOnly = false, sourceId, grou
   const [batchPreview, setBatchPreview] = useState<MatchingBatchPreview | null>(null);
   const [createStudent, setCreateStudent] = useState({ surname: '', given_name: '', comment: '' });
   const [createPreview, setCreatePreview] = useState<MatchingBatchPreview | null>(null);
-  const [sourceModes, setSourceModes] = useState<Record<string, 'auto' | 'manual' | 'excluded'>>({});
+  const [sourceModes, setSourceModes] = useState<Record<string, 'auto' | 'manual' | 'deferred' | 'excluded'>>({});
   const detailRequest = useRef(0);
 
   const loadSources = useCallback(async () => {
@@ -693,10 +695,12 @@ export function AdminJournals({ api, apiOrigin, readOnly = false, sourceId, grou
     finally { setBusy(''); }
   }
 
-  async function setSourceMode(source: JournalSource, mode: 'auto' | 'manual' | 'excluded') {
+  async function setSourceMode(source: JournalSource, mode: 'auto' | 'manual' | 'deferred' | 'excluded') {
     setBusy(`source:${source.id}`); setActionError('');
     try {
-      await api('/api/admin/journals/source-settings', { method: 'POST', body: JSON.stringify({ source_id: source.id, mode }) });
+      const reason = mode === 'deferred' ? window.prompt('Причина откладывания вкладки (необязательно)') : null;
+      if (mode === 'deferred' && reason === null) return;
+      await api('/api/admin/journals/source-settings', { method: 'POST', body: JSON.stringify({ source_id: source.id, mode, ...(mode === 'deferred' && reason?.trim() ? { reason: reason.trim() } : {}) }) });
       setSourceModes((current) => ({ ...current, [String(source.id)]: mode }));
       if (mode === 'excluded' && String(selectedId) === String(source.id)) {
         leaveJournal(); setUpdatesOpen(true);
@@ -893,12 +897,13 @@ export function AdminJournals({ api, apiOrigin, readOnly = false, sourceId, grou
               {mode === 'excluded' && source.last_synced_at ? <button type="button" className="admin-link"
                 onClick={() => void loadDetail(source.id)}>Сохранённые оценки</button> : null}
               <select aria-label={'Режим синхронизации: ' + source.sheet_title} value={mode} disabled={Boolean(busy || batchRuns)}
-                onChange={event => void setSourceMode(source, event.target.value as 'auto' | 'manual' | 'excluded')}>
-                <option value="auto">Автоматически</option><option value="manual">Только вручную</option><option value="excluded">Отключена</option>
+                onChange={event => void setSourceMode(source, event.target.value as 'auto' | 'manual' | 'deferred' | 'excluded')}>
+                <option value="auto">Автоматически</option><option value="manual">Только вручную</option><option value="deferred">Отложен</option><option value="excluded">Исключён</option>
               </select>
             </div>;
           })}
         </details> : null}
+        <JournalCycleManagement api={api} sources={sources} onSourcesChanged={() => void loadSources()} />
         <details><summary>Аккаунт Google</summary><GoogleConnectionCard api={api} apiOrigin={apiOrigin} /></details>
       </section> : null}
       {connectionOpen ? <section className="admin-panel journal-connect-panel"><div><h2>Подключить Google Таблицу</h2><p className="admin-help-text">Выберите класс и период, затем проверьте предметные вкладки перед импортом.</p></div><form onSubmit={(event) => void connect(event)}><label htmlFor="journal-grade-select">Класс</label><select id="journal-grade-select" value={connectionGrade} onChange={(event) => { const grade = Number(event.target.value); setConnectionGrade(grade); setConnectionPeriod(activeJournalPeriod(sources.filter(source => source.grade === grade), grade)); setPreflight(null); }}>{gradeList.map((grade) => <option value={grade} key={grade}>{grade} класс</option>)}</select><label htmlFor="journal-period-select">Учебный период</label><select id="journal-period-select" value={connectionPeriod} onChange={event => { setConnectionPeriod(Number(event.target.value)); setPreflight(null); }}>{journalPeriodNumbers(connectionGrade).map(term => <option value={term} key={term}>{journalPeriodNameWithNumber(connectionGrade, term)}</option>)}</select><label htmlFor="journal-source-url">Ссылка на таблицу</label><input id="journal-source-url" value={connectionUrl} onChange={(event) => { setConnectionUrl(event.target.value); setPreflight(null); }} placeholder="https://docs.google.com/spreadsheets/d/…" required />{checked && <fieldset className="journal-import-pick">

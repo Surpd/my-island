@@ -9,7 +9,8 @@ from backend.database import Database
 from backend.services.google_contract import SHEETS_READ_SCOPE, SHEETS_WRITE_SCOPE
 from backend.services.google_live import GoogleLiveError, GoogleApiError, _request_json
 from backend.services.google_sheets_auth import SERVICE_ACCOUNT, ServiceAccountSheetsClient, sheets_client, _service_client
-from backend.services.google_sync_alerts import report_sync_health
+from backend.services.journal_notifications import process_journal_cycle
+from backend.tests.test_journal_cycle_notifications import report, tab
 from backend.services.google_sync_service import _client, refresh_classroom
 from backend.services.schedule_sheet_publishing import export_client
 from backend.services.google_integration_status import sheets_status
@@ -104,13 +105,16 @@ class SyncAlertTests(unittest.TestCase):
             with db.connection() as conn:
                 row = db.execute(conn, "INSERT INTO users(telegram_user_id, role) VALUES (123,'admin') RETURNING id").fetchone()
                 db.execute(conn, "INSERT INTO access_control(id, manager_user_id) VALUES (1,?) ON CONFLICT(id) DO UPDATE SET manager_user_id=excluded.manager_user_id", (row["id"],))
-            settings = SimpleNamespace(local_test_mode=False, telegram_bot_token="synthetic-bot")
-            send = Mock()
-            for _ in range(5):
-                report_sync_health(db, settings, "Журнал 9", False, send=send)
-            self.assertEqual(send.call_count, 1)
-            report_sync_health(Database(Path(folder)/"test.sqlite3"), settings, "Журнал 9", True, send=send)
-            report_sync_health(db, settings, "Журнал 9", True, send=send)
+            settings = SimpleNamespace(telegram_bot_token="fixture", local_test_mode=False)
+            outage = tab(None, "error", code="google_authorization", grade=9)
+            restored = tab("restored-source", "success", grade=9)
+            with patch("backend.services.journal_notifications._telegram_report") as send:
+                process_journal_cycle(db, settings, report(8, outage, status="critical"))
+                self.assertEqual(send.call_count, 1)
+                reopened = Database(Path(folder) / "test.sqlite3")
+                process_journal_cycle(reopened, settings, report(9, outage, status="critical"))
+                self.assertEqual(send.call_count, 1)
+                process_journal_cycle(reopened, settings, report(10, restored, status="success"))
             self.assertEqual(send.call_count, 2)
 from contextlib import nullcontext
 from contextlib import nullcontext

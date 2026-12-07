@@ -59,7 +59,13 @@ def export_probe(settings):
     if settings.google_sheets_auth_mode != "service_account":
         raise GoogleLiveError("Export probe requires service_account mode")
     client, _ = sheets_client(settings, write=True)
-    metadata = client.spreadsheet(TEST_EXPORT_TARGET)
+    result = {"readback_matches": False, "required_role": "editor",
+              "url": f"https://docs.google.com/spreadsheets/d/{TEST_EXPORT_TARGET}/edit"}
+    try:
+        metadata = client.spreadsheet(TEST_EXPORT_TARGET)
+    except GoogleApiError as error:
+        return {**result, "status": "access_denied" if error.status in {403, 404} else "temporary_error",
+                "http_status": error.status, "phase": "metadata"}
     title, sheet_id, marker = "My Island SA verification", 18750061, "My Island service-account verification"
     sheets = [item["properties"] for item in metadata.get("sheets", [])]
     found = next((item for item in sheets if item["sheetId"] == sheet_id or item["title"] == title), None)
@@ -75,6 +81,9 @@ def export_probe(settings):
     # This fixed test cell is idempotent. On a lost response, readback decides.
     try:
         client.batch_update_spreadsheet(TEST_EXPORT_TARGET, requests)
+    except GoogleApiError as error:
+        if error.status in {403, 404}:
+            return {**result, "status": "access_denied", "http_status": error.status, "phase": "write"}
     except GoogleLiveError:
         pass
     matched = client.sheet_values(TEST_EXPORT_TARGET, f"'{title}'!A1:A1") == [[marker]]
