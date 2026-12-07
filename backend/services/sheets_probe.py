@@ -21,7 +21,7 @@ def read_probe(settings, source: str, *, renew: bool = False):
     client._access_token()
     if source == "school":
         target = settings.google_sheets_spreadsheet_id or SCHOOL_SCHEDULE_SPREADSHEET_ID
-        requested = ["Списки по классам 26/27", "списки групп 26-27", "ОГЭ/ЕГЭ", "Структура школы — правила", "Учителя и группы", "2026/27 шаблон"]
+        requested = ["Списки по классам 26/27", "списки групп 26-27", "ОГЭ/ЕГЭ", "Учителя и группы — данные", "2026/27 шаблон"]
     else:
         target = CURRENT_JOURNAL_SPREADSHEETS[int(source)]
         requested = []
@@ -31,10 +31,12 @@ def read_probe(settings, source: str, *, renew: bool = False):
         metadata = client.spreadsheet(target)
         result["title"] = metadata.get("properties", {}).get("title", "")
         tabs = [sheet["properties"]["title"] for sheet in metadata.get("sheets", [])]
+        if source == "school":
+            result["available_tabs"] = tabs
         selected = requested if requested else tabs[:1]
         checks = []
         for wanted in selected:
-            title = next((tab for tab in tabs if tab.strip().casefold() == wanted.casefold()), None)
+            title = next((tab for tab in tabs if tab.strip().casefold() == wanted.strip().casefold()), None)
             if title is None:
                 checks.append({"tab": wanted, "status": "missing"})
                 continue
