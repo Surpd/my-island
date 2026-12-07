@@ -6,7 +6,7 @@ create table if not exists public.google_sync_alerts (
   notified boolean not null default false
 );
 alter table public.google_sync_alerts enable row level security;
-revoke all on public.google_sync_alerts from public, anon, authenticated;
+revoke all on public.google_sync_alerts from public, anon, authenticated, service_role;
 grant select, insert, update on public.google_sync_alerts to service_role;
 
 commit;
