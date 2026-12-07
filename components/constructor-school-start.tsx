@@ -192,7 +192,7 @@ export function ConstructorSchoolStart({ api, drafts, index, hiddenIds, readOnly
   const [view, setView] = useState<{ title: string; loading?: boolean; blocks?: WeekHistoryBlock[]; error?: string } | null>(null);
   const [withdrawTarget, setWithdrawTarget] = useState<EffectiveWeekSummary | null>(null);
   const [verifiedWithdrawals, setVerifiedWithdrawals] = useState<Record<string, WithdrawalReceipt>>({});
-  const withdrawTrigger = useRef<HTMLButtonElement | null>(null);
+  const withdrawTrigger = useRef<HTMLElement | null>(null);
   const weeksHeading = useRef<HTMLHeadingElement | null>(null);
   const primary = drafts.find(item => item.is_primary_template);
   const primaryRevision = primary?.selection_stale ? primary.selected_revision : primary?.revision;
@@ -483,8 +483,9 @@ export function ConstructorSchoolStart({ api, drafts, index, hiddenIds, readOnly
             const publicationCount = weekPublications.length;
             const exported = weekPublications.find(item => item.sheet_delivery_state === 'delivered');
             const latestExport = weekPublications.find(item => item.published_id === latest?.effective_week_id)?.sheet_delivery_state;
-            return <article className="schedule-start-row constructor-week-row" key={week}>
-              <div><h3>{weekPeriod(week)}</h3><div className="schedule-start-week-state">
+            const isCalendarWeek = week === weekForDate(new Date()).weekStart;
+            return <article className="schedule-start-row constructor-week-row" data-current={isCalendarWeek || undefined} key={week}>
+              <div><h3>{weekPeriod(week)}</h3>{isCalendarWeek ? <small>Текущая неделя</small> : null}<div className="schedule-start-week-state">
                 {current ? <span className="is-published">Опубликована</span> : null}
                 {!current ? <span>{withdrawn ? 'Публикация отозвана' : 'Не опубликована'}</span> : null}
                 {saved.length ? <span className="is-draft">Черновик{saved.length > 1 ? ` · ${saved.length}` : ''}</span> : null}
@@ -496,12 +497,12 @@ export function ConstructorSchoolStart({ api, drafts, index, hiddenIds, readOnly
               <div className="schedule-start-actions">
                 {saved.length > 1 ? <button className="schedule-start-button" onClick={() => showHistory(week)}>Выбрать черновик</button> : saved.length ? <button className="schedule-start-button" onClick={() => void onOpen(saved[0].id)}>Открыть черновик</button> : null}
                 {latest ? <button className="schedule-start-button" onClick={() => void showWeek(latest)}>{current ? 'Просмотреть публикацию' : 'Просмотреть сохранённую версию'}</button> : null}
-                {current && !readOnly ? <button className="schedule-start-button" disabled={creating} onClick={() => void editHistoricalWeek(current, Boolean(current.is_current_publication))}>Изменить опубликованную неделю</button> : null}
-                {current && !readOnly && withdrawEnabled ? <button className="schedule-start-button" onClick={event => {
-                  withdrawTrigger.current = event.currentTarget;
-                  setWithdrawTarget(current);
-                }}>Снять с публикации</button> : null}
                 {(latest || publicationCount || saved.length) ? <StartMenu>
+                  {current && !readOnly ? <StartMenuAction disabled={creating} onClick={() => void editHistoricalWeek(current, Boolean(current.is_current_publication))}>Изменить опубликованную неделю</StartMenuAction> : null}
+                  {current && !readOnly && withdrawEnabled ? <StartMenuAction risk onClick={() => {
+                    withdrawTrigger.current = document.activeElement as HTMLElement;
+                    setWithdrawTarget(current);
+                  }}>Снять с публикации</StartMenuAction> : null}
                   <StartMenuAction onClick={() => showHistory(week)}>История публикаций и черновики</StartMenuAction>
                   {saved.length === 1 && lifecycleActions(saved[0])}
                   {!saved.length && latest && !current && !readOnly ? <StartMenuAction disabled={creating} onClick={() => void editHistoricalWeek(latest)}>Создать черновик версии</StartMenuAction> : null}

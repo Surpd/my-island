@@ -211,3 +211,41 @@
 .schedule-withdrawal-edition summary { cursor: pointer; }
 .schedule-withdrawal-edition code { display: block; margin-block-start: 4px; }
 .schedule-start-withdrawal-record { padding-block: 9px; border-top: 1px solid var(--admin-line, #d8dbe1); }
+
+/* The sidebar changes the available width independently of the viewport. */
+.schedule-start { container: schedule-start / inline-size; }
+.schedule-start .constructor-week-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  position: relative;
+}
+.schedule-start .constructor-week-row h3 { overflow-wrap: normal; word-break: normal; }
+.schedule-start .constructor-week-row[data-current] {
+  background: var(--cp-bg, #f2f6f5);
+  box-shadow: inset 3px 0 var(--schedule-start-ink);
+}
+.schedule-start .constructor-week-row small { color: var(--schedule-start-muted); }
+.schedule-start .constructor-week-row .schedule-start-actions { flex-wrap: wrap; }
+.schedule-start .constructor-week-row .schedule-start-actions > button {
+  flex: 0 1 auto;
+  width: auto;
+  max-width: 100%;
+  white-space: normal;
+}
+.schedule-start .constructor-week-row .schedule-start-menu { margin-inline-start: auto; }
+.schedule-start .constructor-week-row .schedule-start-menu > div {
+  max-width: calc(100cqw - 32px);
+  max-height: 320px;
+  overflow-y: auto;
+}
+@container schedule-start (max-width: 900px) {
+  .schedule-start .schedule-start-weeks {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "weeks" "create";
+    gap: 16px;
+  }
+}
+@container schedule-start (min-width: 1100px) {
+  .schedule-start .constructor-week-row { grid-template-columns: minmax(210px, 1fr) minmax(0, 1.5fr); }
+}
