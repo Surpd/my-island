@@ -11,6 +11,7 @@ def run():
     if settings.google_sheets_auth_mode != "service_account":
         raise GoogleLiveError("Explicit service_account mode is required for this probe")
     client, account = sheets_client(settings)
+    client._access_token()
     sources = {value: f"Журнал {grade} класса" for grade, value in CURRENT_JOURNAL_SPREADSHEETS.items()}
     if settings.google_sheets_spreadsheet_id:
         sources.setdefault(settings.google_sheets_spreadsheet_id, "Расписание и справочники")

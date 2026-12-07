@@ -97,7 +97,8 @@ def run(reauthorize: bool) -> int:
         raise GoogleLiveError(f"Authorized account mismatch: {email or 'unknown account'}")
     granted_scopes = set(str(client.token.get("scope", "")).split())
     scope_aliases = {"email": {"email", "https://www.googleapis.com/auth/userinfo.email"}}
-    missing_scopes = sorted(scope for scope in REQUIRED_SCOPES if not (scope in granted_scopes or scope in scope_aliases and granted_scopes.intersection(scope_aliases[scope])))
+    required_scopes = REQUIRED_SCOPES - {SHEETS_READ_SCOPE} if settings.google_sheets_auth_mode == "service_account" else REQUIRED_SCOPES
+    missing_scopes = sorted(scope for scope in required_scopes if not (scope in granted_scopes or scope in scope_aliases and granted_scopes.intersection(scope_aliases[scope])))
     coursework_scopes_granted = sorted(granted_scopes.intersection(CLASSROOM_COURSEWORK_SCOPES))
     store.save(client.token)
 
