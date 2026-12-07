@@ -14,7 +14,7 @@ class ProbeTests(unittest.TestCase):
         self.settings = Settings("development", True, "", None, ":memory:", (), None, None,
                                  "school", None, None, None, None, None, journal_cron_secret="synthetic-probe")
         app = FastAPI()
-        app.include_router(create_router(Mock()), prefix="/api")
+        app.include_router(create_router(Mock()))
         self.client = TestClient(app)
 
     def test_denies_missing_secret_expired_gate_and_bad_source(self):
