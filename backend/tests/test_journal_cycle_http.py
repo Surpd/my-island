@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from starlette.background import BackgroundTasks
 
 from backend.database import Database
 from backend.handlers.api import create_router
@@ -194,6 +195,20 @@ class JournalCycleHTTP(unittest.TestCase):
                 failed_cycle = db.get_journal_school_cycle(failed_response.json()["cycle_id"])
                 self.assertEqual(failed_cycle["status"], "critical")
                 self.assertEqual(failed_cycle["items"][0]["code"], "workbook_sync_failed")
+                self.assertFalse(any(run["status"] == "running" for run in db.journal_sync_history("test-book")))
+                provider.spreadsheet.assert_not_called()
+
+                # If durable run creation succeeds but in-process task dispatch
+                # fails, close both the run and its attached cycle job.
+                with patch.object(BackgroundTasks, "add_task", side_effect=RuntimeError("fixture dispatch failure")):
+                    dispatch_response = http.post(
+                        "/api/admin/journals/cron",
+                        headers={"X-Journal-Cron-Secret": "local-only"},
+                    )
+                self.assertEqual(dispatch_response.status_code, 202, dispatch_response.text)
+                dispatch_cycle = db.get_journal_school_cycle(dispatch_response.json()["cycle_id"])
+                self.assertEqual(dispatch_cycle["status"], "critical")
+                self.assertEqual(dispatch_cycle["items"][0]["code"], "workbook_sync_failed")
                 self.assertFalse(any(run["status"] == "running" for run in db.journal_sync_history("test-book")))
                 provider.spreadsheet.assert_not_called()
                 prefs = http.patch(

@@ -141,6 +141,14 @@ type SheetsStatus = {
   last_success_at?: string;
   sources: { spreadsheet_id: string; title: string; url: string; status: string; required_role?: string; sync_error_codes?: string[] }[];
 };
+const cycleStatusLabels: Record<string, string> = {
+  success: 'Завершён успешно',
+  partial: 'Завершён с ошибками',
+  critical: 'Критический сбой',
+  empty: 'Нет активных вкладок для обновления',
+  running: 'Выполняется',
+};
+
 type LatestJournalCycle = { id: string | number; status: string; started_at?: string; finished_at?: string | null; duration_ms?: number; summary?: { checked?: number; updated?: number; errors?: number; skipped?: number; deferred?: number; excluded?: number } };
 
 export function GoogleConnectionCard(props: {api: ApiRequest; apiOrigin: string; showWhenConnected?: boolean}) {
@@ -190,7 +198,7 @@ export function GoogleConnectionCard(props: {api: ApiRequest; apiOrigin: string;
         {sheets?.last_success_at ? <p>Последняя синхронизация журналов {new Date(sheets.last_success_at).toLocaleString('ru-RU')}</p> : null}
         <section className="google-journal-cycle" aria-label="Состояние последнего цикла журналов">
           <strong>Последний цикл синхронизации</strong>
-          {latestCycle ? <><p>{latestCycle.status === 'success' ? 'Завершён успешно' : latestCycle.status === 'partial' ? 'Завершён с ошибками' : latestCycle.status === 'error' ? 'Критическая ошибка' : latestCycle.status} · {latestCycle.started_at ? new Date(latestCycle.started_at).toLocaleString('ru-RU', {dateStyle:'medium',timeStyle:'short'}) : 'время не указано'}</p>
+          {latestCycle ? <><p>{cycleStatusLabels[latestCycle.status] ?? 'Статус уточняется'} · {latestCycle.started_at ? new Date(latestCycle.started_at).toLocaleString('ru-RU', {dateStyle:'medium',timeStyle:'short'}) : 'время не указано'}</p>
             <small>Проверено {latestCycle.summary?.checked ?? '—'} · обновлено {latestCycle.summary?.updated ?? '—'} · ошибок {latestCycle.summary?.errors ?? '—'} · отложено {latestCycle.summary?.deferred ?? '—'}</small></>
             : <p>{sheets ? `${sheets.sources.length} Google таблиц · цикл ещё не запускался или его данные недоступны.` : 'Загружаем состояние цикла…'}</p>}
         </section>

@@ -504,9 +504,21 @@ def _process_finalized_journal_cycle(database: Database, settings: Any, report: 
         process_journal_cycle(database, settings, report)
         database.mark_journal_cycle_notification_processed(str(report["id"]))
         return True
-    except Exception:
-        logger.exception("Failed to process journal cycle notification cycle_id=%s", report.get("id"))
+    except Exception as error:
+        logger.error("Failed to process journal cycle notification cycle_id=%s error_type=%s",
+                     report.get("id"), type(error).__name__)
         return False
+
+
+def _record_journal_cycle_enqueue_failure(database: Database, settings: Any, cycle_id: str, job: dict[str, Any], run_id: Any) -> None:
+    database.finish_journal_sync(run_id, status="error", error="Journal cycle worker could not be queued")
+    report = database.record_journal_school_cycle_job(
+        cycle_id, str(job["spreadsheet_id"]),
+        {"status": "error", "code": "workbook_sync_failed", "grade": job.get("grade"),
+         "term_number": job.get("term_number"), "previous_data_preserved": True},
+        run_id=run_id,
+    )
+    _process_finalized_journal_cycle(database, settings, report)
 
 
 def _refresh_grade_journal_background(database: Database, settings: Any, grade: int, spreadsheet_id: str, run_id: Any, actor_id: Any = None, trigger_kind: str = "manual", term_number: int | None = None, cycle_id: str | None = None) -> None:
@@ -1536,8 +1548,9 @@ def create_router(database: Database) -> APIRouter:
         for job in jobs:
             try:
                 run_id = database.start_journal_sync(job["spreadsheet_id"], job["grade"], None, "manual", cycle_id=cycle_id)
-            except Exception:
-                logger.exception("Failed to enqueue journal cycle job cycle_id=%s grade=%s", cycle_id, job["grade"])
+            except Exception as error:
+                logger.error("Failed to enqueue journal cycle job cycle_id=%s grade=%s error_type=%s",
+                             cycle_id, job["grade"], type(error).__name__)
                 finalized = database.record_journal_school_cycle_job(cycle_id, job["spreadsheet_id"],
                     {"status": "error", "code": "workbook_sync_failed", "previous_data_preserved": True})
                 _process_finalized_journal_cycle(database, settings, finalized)
@@ -1552,10 +1565,17 @@ def create_router(database: Database) -> APIRouter:
             items.append({**job, "run_id": str(run_id), "status": "running"})
             pending.append((job, run_id))
         for job, run_id in pending:
-            background_tasks.add_task(
-                _refresh_grade_journal_background, database, settings, job["grade"],
-                job["spreadsheet_id"], run_id, actor["id"], term_number=job["term_number"], cycle_id=cycle_id,
-            )
+            try:
+                background_tasks.add_task(
+                    _refresh_grade_journal_background, database, settings, job["grade"],
+                    job["spreadsheet_id"], run_id, actor["id"], term_number=job["term_number"], cycle_id=cycle_id,
+                )
+            except Exception as error:
+                logger.error("Failed to schedule journal cycle worker cycle_id=%s grade=%s error_type=%s",
+                             cycle_id, job["grade"], type(error).__name__)
+                _record_journal_cycle_enqueue_failure(database, settings, cycle_id, job, run_id)
+                next(item for item in items if item["run_id"] == str(run_id))["status"] = "queue_failed"
+                busy.append({**job, "status": "queue_failed"})
         database.record_audit_event("journal_sync.batch_started", "journal_sync", {
             "run_ids": [item["run_id"] for item in items], "cycle_id": cycle_id, "started": len(items),
             "busy": len(busy), "skipped": len(cycle_skipped),
@@ -1874,8 +1894,9 @@ def create_router(database: Database) -> APIRouter:
         for source in jobs:
             try:
                 run_id = database.start_journal_sync(source["spreadsheet_id"], int(source["grade"]), None, "scheduled", cycle_id=cycle_id)
-            except Exception:
-                logger.exception("Failed to enqueue scheduled journal cycle job cycle_id=%s grade=%s", cycle_id, source["grade"])
+            except Exception as error:
+                logger.error("Failed to enqueue scheduled journal cycle job cycle_id=%s grade=%s error_type=%s",
+                             cycle_id, source["grade"], type(error).__name__)
                 report = database.record_journal_school_cycle_job(cycle_id, source["spreadsheet_id"],
                     {"status": "error", "code": "workbook_sync_failed", "grade": int(source["grade"]),
                      "term_number": source.get("term_number"), "previous_data_preserved": True})
@@ -1891,10 +1912,16 @@ def create_router(database: Database) -> APIRouter:
             outcomes.append({**source, "run_id": str(run_id), "status": "running"})
             pending.append((source, run_id))
         for source, run_id in pending:
-            background_tasks.add_task(
-                _refresh_grade_journal_background, database, settings, int(source["grade"]),
-                source["spreadsheet_id"], run_id, None, "scheduled", source.get("term_number"), cycle_id,
-            )
+            try:
+                background_tasks.add_task(
+                    _refresh_grade_journal_background, database, settings, int(source["grade"]),
+                    source["spreadsheet_id"], run_id, None, "scheduled", source.get("term_number"), cycle_id,
+                )
+            except Exception as error:
+                logger.error("Failed to schedule journal cycle worker cycle_id=%s grade=%s error_type=%s",
+                             cycle_id, source["grade"], type(error).__name__)
+                _record_journal_cycle_enqueue_failure(database, settings, cycle_id, source, run_id)
+                next(item for item in outcomes if item.get("run_id") == str(run_id))["status"] = "queue_failed"
         if not pending:
             _process_finalized_journal_cycle(database, settings, database.finalize_empty_journal_school_cycle(cycle_id))
         return {"cycle_id": cycle_id, "items": outcomes, "skipped": skipped}
