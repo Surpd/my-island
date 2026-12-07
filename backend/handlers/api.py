@@ -669,8 +669,6 @@ def _expand_journal_cycle_skips(rows: list[dict[str, Any]], skipped: list[dict[s
         for source in matches:
             mode = source.get("sync_mode") or ("excluded" if source.get("excluded_from_journals") else "auto" if source.get("auto_sync_enabled") else "manual")
             status = "deferred" if mode == "deferred" else "excluded" if mode == "excluded" or source.get("excluded_from_journals") else "skipped"
-            if require_auto and mode != "auto" and status == "skipped":
-                status = "skipped"
             items.append({"source_id": source.get("id"), "spreadsheet_id": source.get("spreadsheet_id"),
                           "grade": source.get("grade"), "subject": source.get("subject"),
                           "sheet_title": source.get("sheet_title"), "term_number": source.get("term_number"),

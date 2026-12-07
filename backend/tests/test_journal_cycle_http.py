@@ -110,6 +110,8 @@ class JournalCycleHTTP(unittest.TestCase):
 
                 first = cycle()
                 self.assertEqual(first["status"], "partial")
+                failed = next(tab for tab in first["items"] if tab["status"] == "error")
+                self.assertRegex(failed["diagnostic_fingerprint"], r"^[a-f0-9]{64}$")
                 self.assertEqual(
                     (first["summary"]["updated"], first["summary"]["errors"]), (1, 1)
                 )

@@ -5365,6 +5365,7 @@ class Database:
                               "term_number": tab.get("term_number", job["term_number"]), "status": tab_status,
                               "counts": tab.get("counts") if isinstance(tab.get("counts"), dict) else {},
                               "code": tab.get("error_code") or tab.get("code"),
+                              "diagnostic_fingerprint": tab.get("diagnostic_fingerprint"),
                               "diagnostics": coordinates(tab.get("diagnostics") or tab.get("error_details")),
                               "last_synced_at": tab.get("last_synced_at"),
                               "previous_data_preserved": bool(tab.get("previous_data_preserved", tab_status != "success")),
