@@ -31,10 +31,12 @@ def read_probe(settings, source: str, *, renew: bool = False):
         metadata = client.spreadsheet(target)
         result["title"] = metadata.get("properties", {}).get("title", "")
         tabs = [sheet["properties"]["title"] for sheet in metadata.get("sheets", [])]
+        if source == "school":
+            result["available_tabs"] = tabs
         selected = requested if requested else tabs[:1]
         checks = []
         for wanted in selected:
-            title = next((tab for tab in tabs if tab.strip().casefold() == wanted.casefold()), None)
+            title = next((tab for tab in tabs if tab.strip().casefold() == wanted.strip().casefold()), None)
             if title is None:
                 checks.append({"tab": wanted, "status": "missing"})
                 continue
