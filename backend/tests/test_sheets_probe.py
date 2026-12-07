@@ -26,7 +26,7 @@ class ProbeTests(unittest.TestCase):
 
     def test_sanitized_read_probe_has_no_cell_values_and_cannot_use_oauth(self):
         client = Mock()
-        client.spreadsheet.return_value = {"properties":{"title":"Synthetic journal"},"sheets":[{"properties":{"title":"Math II"}}]}
+        client.spreadsheet.return_value = {"properties":{"title":"Synthetic journal"},"sheets":[{"properties":{"title":"Math II "}}]}
         client.sheet_values.return_value = [["sensitive-cell-value"]]
         client.credentials.expiry = None
         with patch("backend.services.sheets_probe.sheets_client",return_value=(client,"synthetic")) as factory:
