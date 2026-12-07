@@ -1,89 +1,72 @@
-"""Local-only roster evidence. Matching here never grants Campus access."""
+"""Fetch complete paginated Google rosters before replacing local observations."""
 
-import re
-from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
-
-def name_key(value):
-    tokens = re.findall(r"[^\W\d_]+", str(value or "").casefold().replace("ё", "е"))
-    return tuple(sorted(tokens)) if len(tokens) >= 2 else ()
+from backend.services.classroom_feed import object_value
 
 
-def load_directory(database):
-    directory = defaultdict(list)
-    with database.connection() as conn:
-        for row in database.execute(
-            conn, "SELECT id,kind,display_name FROM identities WHERE status='active'"
-        ):
-            directory[row["kind"], name_key(row["display_name"])].append(str(row["id"]))
-    return directory
+def read_roster(
+    client, external_course_id, *, school_google_id=None, school_email=None
+):
+    members = []
+    for resource, role in (("teachers", "teacher"), ("students", "student")):
+        fields = f"nextPageToken,{resource}(userId,profile(id,name(fullName,givenName,familyName),emailAddress))"
+        params = {"pageSize": "100", "fields": fields}
+        page_tokens = set()
+        while True:
+            response = client.get(
+                "https://classroom.googleapis.com/",
+                f"v1/courses/{quote(str(external_course_id), safe='')}/{resource}",
+                dict(params),
+            )
+            for entry in response.get(resource, []):
+                profile = entry.get("profile") or {}
+                google_id = str(entry.get("userId") or profile.get("id") or "").strip()
+                if not google_id:
+                    raise ValueError(
+                        "Classroom roster entry is missing its stable Google user ID"
+                    )
+                names = profile.get("name") or {}
+                email = str(profile.get("emailAddress") or "").strip() or None
+                members.append(
+                    {
+                        "google_user_id": google_id,
+                        "role": role,
+                        "email": email,
+                        "display_name": str(names.get("fullName") or "").strip(),
+                        "given_name": str(names.get("givenName") or "").strip(),
+                        "family_name": str(names.get("familyName") or "").strip(),
+                        "technical": bool(
+                            (school_google_id and google_id == school_google_id)
+                            or (
+                                school_email
+                                and email
+                                and school_email.casefold() == email.casefold()
+                            )
+                        ),
+                    }
+                )
+            token = response.get("nextPageToken")
+            if not token:
+                break
+            if token in page_tokens:
+                raise ValueError("Classroom roster pagination repeated a page")
+            page_tokens.add(token)
+            params["pageToken"] = token
+    return members
 
 
-def _names(client, course_id, role):
-    params = {"pageSize": "100", "fields": f"nextPageToken,{role}(profile(name(fullName)))"}
-    while True:
-        response = client.get(
-            "https://classroom.googleapis.com/", f"v1/courses/{quote(str(course_id), safe='')}/{role}", params
+def roster_refresh_due(previous):
+    source = object_value(previous)
+    if source.get("roster_unavailable") or not source.get("roster_catalog_version"):
+        return True
+    try:
+        timestamp = datetime.fromisoformat(
+            str(source["roster_checked_at"]).replace("Z", "+00:00")
         )
-        for row in response.get(role, []):
-            yield ((row.get("profile") or {}).get("name") or {}).get("fullName") or ""
-        if not response.get("nextPageToken"):
-            return
-        params["pageToken"] = response["nextPageToken"]
-
-
-def enrich_roster(client, course, directory):
-    result = dict(course)
-    for role, kind in (("teachers", "teacher"), ("students", "student")):
-        names = list(_names(client, course["id"], role))
-        matches = set()
-        for name in names:
-            key = name_key(name)
-            candidates = directory.get((kind, key), []) if key else []
-            if len(candidates) == 1:
-                matches.add(candidates[0])
-        result[f"matched_{kind}_ids"] = sorted(matches)
-        if kind == "teacher":
-            result["teacher_names"] = sorted({name for name in names if name})
-        else:
-            result["student_count"] = len(names)
-    result["roster_checked_at"] = datetime.now(timezone.utc).isoformat()
-    return result
-
-
-def cached_roster(client, course, directory, previous_source=None):
-    """Reuse complete evidence briefly and mark a failed recheck as unknown."""
-    import json
-    from datetime import timedelta
-    from backend.services.google_live import GoogleLiveError
-
-    try:
-        previous = json.loads(previous_source) if isinstance(previous_source, str) else previous_source or {}
-    except (TypeError, json.JSONDecodeError):
-        previous = {}
-    if not isinstance(previous, dict):
-        previous = {}
-    fields = (
-        "matched_teacher_ids",
-        "matched_student_ids",
-        "teacher_names",
-        "student_count",
-        "roster_checked_at",
-    )
-    evidence = {k: previous[k] for k in fields if k in previous}
-    if evidence.get("roster_checked_at"):
-        try:
-            timestamp = datetime.fromisoformat(str(evidence["roster_checked_at"]).replace("Z", "+00:00"))
-            if timestamp.tzinfo is None:
-                timestamp = timestamp.replace(tzinfo=timezone.utc)
-            if datetime.now(timezone.utc) - timestamp < timedelta(hours=6):
-                return {**course, **evidence}
-        except (TypeError, ValueError):
-            pass
-    try:
-        return enrich_roster(client, course, directory)
-    except GoogleLiveError:
-        # Incomplete or stale roster evidence must never promote a suggestion.
-        return {**course, **evidence, "roster_unavailable": True}
+        if timestamp.tzinfo is None:
+            timestamp = timestamp.replace(tzinfo=timezone.utc)
+        return datetime.now(timezone.utc) - timestamp >= timedelta(hours=6)
+    except (KeyError, TypeError, ValueError):
+        return True

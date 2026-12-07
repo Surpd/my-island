@@ -391,6 +391,9 @@ def load_google_client(
         raise GoogleLiveError("Google userinfo did not return an email")
     if expected and account != expected:
         raise GoogleLiveError(f"Подключите аккаунт {expected}")
-    if store.database and not store.database.get_google_oauth_credential():
-        store.save(client.token, account_email=account)
+    if store.database:
+        credential = (store.database.get_classroom_oauth_credential()
+                      if store.credential_key == "classroom" else store.database.get_google_oauth_credential())
+        if not credential:
+            store.save(client.token, account_email=account)
     return client, account

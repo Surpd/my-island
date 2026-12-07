@@ -14,7 +14,7 @@ def _json(value: Any) -> str:
 
 def normalize_course(course: dict[str, Any]) -> dict[str, Any]:
     source = {key: course[key] for key in ("id", "name", "section", "description", "room", "courseState", "updateTime", "alternateLink") if key in course}
-    for key in ("teacher_names", "student_count", "matched_teacher_ids", "matched_student_ids", "roster_checked_at", "roster_unavailable"):
+    for key in ("roster_checked_at", "roster_catalog_version", "roster_unavailable"):
         if key in course:
             source[key] = course[key]
     return {

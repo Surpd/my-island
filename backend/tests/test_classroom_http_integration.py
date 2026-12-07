@@ -43,9 +43,14 @@ class FakeClassroom:
         return [self.course]
 
     def get(self, base, path, params):
-        role = "students" if path.endswith("/students") else "teachers"
-        name = "Тестовый Ученик" if role == "students" else "Тестовый Учитель"
-        return {role: [{"profile": {"name": {"fullName": name}}}]}
+        if path.endswith("/me"):
+            return {"id": "school"}
+        if path.endswith("/students"):
+            return {"students": [{"userId": "pupil-1", "profile": {"name": {"fullName": "Тестовый Ученик"}}}]}
+        return {"teachers": [
+            {"userId": "teacher-1", "profile": {"name": {"fullName": "Тестовый Учитель"}}},
+            {"userId": "school", "profile": {"name": {"fullName": "Служебный аккаунт"}}},
+        ]}
 
     def coursework(self, _course_id):
         return [
@@ -194,6 +199,14 @@ class ClassroomHttpIntegrationTests(unittest.TestCase):
                 headers=self.admin_headers,
                 json={"course_ids": [str(local_course["id"])]},
             )
+            later = {**provider.course, "id": "course-new", "name": "Новая география"}
+            provider.classroom_courses = lambda: [provider.course, later]
+            scoped_sync = self.client.post("/api/admin/classroom/sync", headers=self.admin_headers, json={})
+            self.assertEqual(scoped_sync.json()["synced"], 1)
+            self.assertEqual(len(self.database.list_classroom_courses()), 1)
+            discovery = self.client.post("/api/admin/classroom/refresh", headers=self.admin_headers)
+            self.assertEqual(discovery.json()["discovery"]["discovered"], 2)
+            self.assertEqual(discovery.json()["synced"], 0)
         self.assertEqual(sync.status_code, 200, sync.text)
         self.assertEqual(sync.json()["synced"], 1)
 
@@ -222,6 +235,51 @@ class ClassroomHttpIntegrationTests(unittest.TestCase):
         self.assertEqual(teacher_items.status_code, 200, teacher_items.text)
         self.assertEqual(teacher_items.json()["classroom_state"], "ready")
         self.assertEqual(len(teacher_items.json()["items"]), 2)
+
+
+    def test_account_actions_are_admin_only_and_revision_protected(self):
+        provider = FakeClassroom()
+        base = "/api/admin/classroom/accounts"
+        settings = Mock(google_oauth_allowed_email="school@example.test", google_oauth_token_encryption_key="")
+        with patch("backend.handlers.api.get_settings", return_value=settings), patch(
+            "backend.services.google_sync_service.load_google_client",
+            return_value=(provider, "school@example.test"),
+        ):
+            response = self.client.post("/api/admin/classroom/refresh", headers=self.admin_headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["discovery"]["rosters_updated"], 1)
+        self.assertEqual(response.json()["synced"], 0)
+        self.assertEqual(self.client.get(base, headers=self.student_headers).status_code, 403)
+
+        def accounts():
+            response = self.client.get(base, headers=self.admin_headers)
+            self.assertEqual(response.status_code, 200, response.text)
+            return {row["google_user_id"]: row for row in response.json()["items"]}
+
+        rows = accounts()
+        self.assertEqual(rows["school"]["status"], "technical")
+        self.assertEqual(rows["pupil-1"]["status"], "probable")
+        new_profile = self.database.create_identity("student", "Другое Имя", "8-А")["id"]
+        payload = {"google_user_id": "pupil-1", "expected_revision": rows["pupil-1"]["revision"],
+                   "action": "link", "identity_id": str(new_profile)}
+        denied = self.client.post(base + "/decisions", headers=self.teacher_headers, json={"items": [payload]})
+        self.assertEqual(denied.status_code, 403)
+        confirmed = self.client.post(base + "/decisions", headers=self.admin_headers, json={"items": [payload]})
+        self.assertEqual(confirmed.json(), {"updated": 1})
+        retry = self.client.post(base + "/decisions", headers=self.admin_headers, json={"items": [payload]})
+        self.assertEqual(retry.status_code, 409)
+        for action in ("unlink", "restore"):
+            revision = accounts()["pupil-1"]["revision"]
+            update = self.client.post(base + "/decisions", headers=self.admin_headers,
+                                      json={"items": [{**payload, "expected_revision": revision, "action": action}]})
+            self.assertEqual(update.json(), {"updated": 1})
+        self.assertEqual(accounts()["pupil-1"]["linked_identity_id"], str(new_profile))
+        history = self.client.get(base + "/pupil-1/history", headers=self.admin_headers).json()["items"]
+        self.assertEqual([event["action"] for event in history], [
+            "classroom_account.restore", "classroom_account.unlink", "classroom_account.link",
+        ])
+        self.assertFalse(self.client.get(base + "?status=linked", headers=self.student_headers).is_success)
+        self.assertEqual(self.database.list_classroom_items_for_student(new_profile), [])
 
 
 if __name__ == "__main__":

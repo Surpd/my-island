@@ -1,5 +1,6 @@
 /* oxlint-disable typescript/no-explicit-any, typescript/no-base-to-string, react/react-compiler, react-hooks/exhaustive-deps, jsx-a11y/prefer-tag-over-role */
 'use client';
+import { ClassroomProfileAccounts } from './classroom-profile-accounts';
 import { TelegramAccessBlock, takeDirectoryReturn, useTelegramConnections } from './telegram-access-block';
 
 import { useLiveRevision } from './use-live-revision';
@@ -278,6 +279,7 @@ export function TeacherDirectoryAdmin({ api, analyticsApi = api, schoolMode = fa
       {notice ? <p className="teacher-toast" role="status">{notice}</p> : null}{error ? <p className="admin-error-text" role="alert">{error}</p> : null}
       <div className="teacher-summary-grid"><div><strong>{activeAssignments.length}</strong><span>активных назначений</span></div><div><strong>{displayMetric(workload?.lesson_count, workload?.observed_lesson_count)}</strong><span>занятий за неделю с {dateText(loadWeek.start_day)}</span></div><div><strong>{displayMetric(workload?.scheduled_minutes, workload?.observed_scheduled_minutes, ' мин')}</strong><span>назначено в опубликованном расписании</span></div><div><strong>{(teacher.availability || []).length ? 'Есть' : 'Не заданы'}</strong><span>ограничения по времени</span></div></div>
       {live && selected && !creating ? <TelegramAccessBlock api={api} identityId={String(selected.id)} navigate={navigate} returnState={{ kind: 'teacher', selectedId: String(selected.id), tab, search, subjectFilter, classFilter, statusFilter, telegramFilter, listView, listScrollY: listScrollYRef.current, selectedWeek }} /> : null}
+      {live && selected && !creating ? <ClassroomProfileAccounts api={api} identityId={String(selected.id)} navigate={navigate} /> : null}
       <nav className="teacher-tabs" aria-label="Карточка преподавателя">{([['main', 'Основное'], ['assignments', 'Группы и назначения'], ['schedule', 'Расписание'], ['availability', 'Ограничения']] as [TeacherTab, string][]).map(([key, label]) => <button key={key} className={tab === key ? 'is-active' : ''} onClick={() => { setTab(key); if (key === 'schedule') setSelectedWeek('template'); }}>{label}</button>)}</nav>
       {tab === 'main' ? <section className="admin-panel teacher-panel">
         <div className="teacher-section-heading"><div><h3>Основная информация</h3><p>Предметы и комментарий доступны для редактирования с сохранением аудита.</p></div></div>

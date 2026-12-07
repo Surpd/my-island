@@ -593,6 +593,39 @@ CREATE TABLE IF NOT EXISTS classroom_courses (
   external_state TEXT,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS classroom_google_accounts (
+    google_user_id text PRIMARY KEY,
+    display_name text NOT NULL DEFAULT '',
+    given_name text NOT NULL DEFAULT '',
+    family_name text NOT NULL DEFAULT '',
+    email text,
+    is_school_account boolean NOT NULL DEFAULT false,
+    decision text NOT NULL DEFAULT 'pending'
+        CHECK (decision IN ('pending','linked','technical','external','inactive','deferred','revoked')),
+    identity_id INTEGER REFERENCES identities(id),
+    previous_identity_id INTEGER REFERENCES identities(id),
+    confirmed_name text,
+    confirmed_email text,
+    revision integer NOT NULL DEFAULT 1 CHECK (revision > 0),
+    first_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CHECK ((decision = 'linked') = (identity_id IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS classroom_google_accounts_identity_idx
+    ON classroom_google_accounts (identity_id) WHERE identity_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS classroom_google_course_members (
+    course_id INTEGER NOT NULL REFERENCES classroom_courses(id) ON DELETE CASCADE,
+    google_user_id text NOT NULL REFERENCES classroom_google_accounts(google_user_id),
+    role text NOT NULL CHECK (role IN ('student','teacher')),
+    first_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    active boolean NOT NULL DEFAULT true,
+    PRIMARY KEY (course_id, google_user_id, role)
+);
+CREATE INDEX IF NOT EXISTS classroom_google_course_members_account_idx
+    ON classroom_google_course_members (google_user_id, active);
+
 CREATE TABLE IF NOT EXISTS classroom_coursework (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   course_id INTEGER NOT NULL REFERENCES classroom_courses(id),
@@ -2764,7 +2797,11 @@ class Database:
                 section=excluded.section,description=excluded.description,room=excluded.room,update_time=excluded.update_time,
                 raw_source=excluded.raw_source,last_seen_at=CURRENT_TIMESTAMP,external_state=excluded.external_state,
                 last_synced_at=CASE WHEN excluded.external_state='ARCHIVED' OR classroom_courses.connection_status='access_lost' THEN NULL ELSE classroom_courses.last_synced_at END,
-                connection_status=CASE WHEN classroom_courses.connection_status='disconnected' THEN 'disconnected' WHEN excluded.external_state='ARCHIVED' THEN 'archived' ELSE 'discovered' END""",
+                connection_status=CASE
+                  WHEN classroom_courses.connection_status='disconnected' THEN 'disconnected'
+                  WHEN excluded.external_state='ARCHIVED' THEN 'archived'
+                  WHEN classroom_courses.connection_status='archived' THEN 'discovered'
+                  ELSE classroom_courses.connection_status END""",
                 (course["external_id"], course["title"], teacher_account, course.get("section"), course.get("description"), course.get("room"), course.get("update_time"), course.get("raw_source"), course.get("state")))
             return self.execute(connection,"SELECT * FROM classroom_courses WHERE external_course_id=?",(course["external_id"],)).fetchone()
 

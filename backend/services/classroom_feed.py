@@ -51,6 +51,10 @@ def _teacher_scope(run, identity_id, groups):
         )
     )
 
+    return teacher_assignment_matcher(rows, groups)
+
+
+def teacher_assignment_matcher(rows, groups):
     def matches(course, rule):
         included = set(map(str, rule.get("group_ids", []))) & groups.keys()
         excluded = set(map(str, rule.get("exclude_group_ids", [])))
@@ -126,6 +130,7 @@ def read_feed(database, role, identity_id=None, course_ids=None, *, include_item
                 else _teacher_scope(run, identity_id, groups)
             )
         selected = {}
+        lost_access = False
         catalog = list(
             run("""SELECT id,external_course_id,title,subject,audience_rule,enabled,connection_status,
             external_state,last_synced_at,raw_source FROM classroom_courses""")
@@ -135,13 +140,15 @@ def read_feed(database, role, identity_id=None, course_ids=None, *, include_item
             rule = object_value(c["audience_rule"])
             if not c["enabled"] or not rule or (wanted is not None and str(c["id"]) not in wanted):
                 continue
+            if role != "admin" and not matches(c, rule):
+                continue
+            if c["connection_status"] == "access_lost":
+                lost_access = True
             if c["external_state"] != "ACTIVE" or c["connection_status"] not in {
                 "connected",
                 "synced",
                 "error",
             }:
-                continue
-            if role != "admin" and not matches(c, rule):
                 continue
             included = [groups[k]["label"] for k in map(str, rule.get("group_ids", [])) if k in groups]
             included += [f"{grade} параллель" for grade in rule.get("grade_levels", [])]
@@ -164,6 +171,8 @@ def read_feed(database, role, identity_id=None, course_ids=None, *, include_item
                     for c in selected.values()
                 ]
             }
+        from backend.services.classroom_accounts import roster_evidence
+        observations = roster_evidence(database, conn) if role == "admin" else {}
         items = []
         ids = [key for key, course in selected.items() if course["last_synced_at"]]
         for start in range(0, len(ids), 400):
@@ -207,7 +216,12 @@ def read_feed(database, role, identity_id=None, course_ids=None, *, include_item
                         materials=[],
                     )
                     if role == "admin":
-                        current["teacher_names"] = object_value(c["raw_source"]).get("teacher_names", [])
+                        current["teacher_names"] = observations.get(str(c["id"]), {}).get("teacher_names", [])
+                        current["grade_levels"] = sorted({
+                            *map(str, object_value(c["audience_rule"]).get("grade_levels", [])),
+                            *(groups[str(gid)]["grade"] for gid in object_value(c["audience_rule"]).get("group_ids", [])
+                              if str(gid) in groups and groups[str(gid)]["grade"]),
+                        })
                     items.append(current)
                 if row["attachment"] is not None:
                     current["materials"].append(
@@ -221,6 +235,8 @@ def read_feed(database, role, identity_id=None, course_ids=None, *, include_item
         last_sync = max((c["last_synced_at"] for c in selected.values() if c["last_synced_at"]), default=None)
         if any(c["connection_status"] == "error" for c in selected.values()):
             state = "partial_error" if last_sync else "error"
+        elif lost_access:
+            state = "partial_error" if last_sync else "access_lost"
         elif not catalog:
             state = "not_synced" if database.get_classroom_oauth_credential() else "not_connected"
         elif not any(c["enabled"] for c in catalog):

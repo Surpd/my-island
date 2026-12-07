@@ -9,43 +9,44 @@ from backend.services.classroom_matching import grade_of, normalized, suggest_au
 from backend.services.classroom_snapshot import safe_url
 
 
-def classroom_catalog(db):
-    with db.connection() as conn:
+ACTIVE_DIRECTORY_ROW = """active IS TRUE AND (valid_from IS NULL OR valid_from<=CURRENT_DATE)
+                          AND (valid_until IS NULL OR valid_until>=CURRENT_DATE)"""
 
-        def rows(sql):
-            return [dict(row) for row in db.execute(conn, sql)]
 
-        groups = rows(
-            "SELECT id,name,display_name,group_type,subject,exam_track,subject_subgroup,base_class_name FROM groups WHERE archived_at IS NULL AND canonical IS TRUE"
-        )
-        enrolled = defaultdict(set)
-        valid = """active IS TRUE AND (valid_from IS NULL OR valid_from<=CURRENT_DATE)
-                   AND (valid_until IS NULL OR valid_until>=CURRENT_DATE)"""
-        for r in rows(
-            "SELECT identity_id,group_id FROM memberships WHERE member_role='student' AND "
-            + valid
-        ):
-            enrolled[str(r["group_id"])].add(str(r["identity_id"]))
-        overrides = rows(
-            "SELECT identity_id,group_id,action FROM membership_overrides WHERE member_role='student' AND "
-            + valid
-        )
-        for action in ("include", "exclude"):
-            for r in overrides:
-                if r["action"] == action:
-                    members = enrolled[str(r["group_id"])]
-                    (members.add if action == "include" else members.discard)(
-                        str(r["identity_id"])
-                    )
-        assigned = defaultdict(set)
-        for r in rows(
-            "SELECT teacher_identity_id,group_id FROM teacher_assignments WHERE group_id IS NOT NULL AND capability='teach' AND "
-            + valid
-        ):
-            assigned[str(r["group_id"])].add(str(r["teacher_identity_id"]))
-        students = rows(
-            "SELECT id,class_name FROM identities WHERE status='active' AND kind='student'"
-        )
+def school_context(db, conn):
+    """Use canonical groups and effective memberships for admin evidence."""
+    def rows(sql):
+        return [dict(row) for row in db.execute(conn, sql)]
+
+    groups = rows(
+        "SELECT id,name,display_name,group_type,subject,exam_track,subject_subgroup,base_class_name FROM groups WHERE archived_at IS NULL AND canonical IS TRUE"
+    )
+    enrolled = defaultdict(set)
+    for r in rows(
+        "SELECT identity_id,group_id FROM memberships WHERE member_role='student' AND "
+        + ACTIVE_DIRECTORY_ROW
+    ):
+        enrolled[str(r["group_id"])].add(str(r["identity_id"]))
+    overrides = rows(
+        "SELECT identity_id,group_id,action FROM membership_overrides WHERE member_role='student' AND "
+        + ACTIVE_DIRECTORY_ROW
+    )
+    for action in ("include", "exclude"):
+        for r in overrides:
+            if r["action"] == action:
+                members = enrolled[str(r["group_id"])]
+                (members.add if action == "include" else members.discard)(
+                    str(r["identity_id"])
+                )
+    assigned = defaultdict(set)
+    for r in rows(
+        "SELECT teacher_identity_id,group_id FROM teacher_assignments WHERE group_id IS NOT NULL AND capability='teach' AND "
+        + ACTIVE_DIRECTORY_ROW
+    ):
+        assigned[str(r["group_id"])].add(str(r["teacher_identity_id"]))
+    students = rows(
+        "SELECT id,class_name FROM identities WHERE status='active' AND kind='student'"
+    )
     grades = defaultdict(set)
     everyone = {str(r["id"]) for r in students}
     base_groups = {
@@ -68,7 +69,28 @@ def classroom_catalog(db):
     for g in groups:
         gid = str(g["id"])
         g.update(members=enrolled[gid] & everyone, teacher_ids=assigned[gid])
+    return groups, enrolled, grades, everyone
+
+
+def audience_members(rule, enrolled, grades, everyone):
+    members = everyone.copy() if rule.get("kind") == "all_students" else set()
+    for grade in rule.get("grade_levels", []):
+        members.update(grades.get(str(grade), ()))
+    for gid in rule.get("group_ids", []):
+        members.update(enrolled.get(str(gid), ()))
+    for gid in rule.get("exclude_group_ids", []):
+        members.difference_update(enrolled.get(str(gid), ()))
+    return members & everyone
+
+
+def classroom_catalog(db):
+    from backend.services.classroom_accounts import roster_evidence
+
+    with db.connection() as conn:
+        groups, enrolled, grades, everyone = school_context(db, conn)
+        observations = roster_evidence(db, conn)
     catalog = [dict(row) for row in db.list_classroom_courses()]
+    group_grades = {str(group["id"]): grade_of(group) for group in groups}
     history = defaultdict(dict)
     for c in catalog:
         if (
@@ -87,7 +109,9 @@ def classroom_catalog(db):
         rule = object_value(c.pop("audience_rule", None))
         source = object_value(c.pop("raw_source", None))
         status = c["connection_status"]
-        evidence = {} if source.get("roster_unavailable") else source
+        evidence = observations.get(str(c["id"]), {})
+        if source.get("roster_unavailable") or status in ("access_lost", "archived"):
+            evidence = {}
         c["suggestion"] = None
         if (
             not rule
@@ -98,16 +122,9 @@ def classroom_catalog(db):
             c["suggestion"] = suggest_audience({**c, **evidence}, groups, history)
         suggested = c["suggestion"] or {}
         target = rule or suggested.get("audience") or {}
-        members = everyone.copy() if target.get("kind") == "all_students" else set()
-        for grade in target.get("grade_levels", []):
-            members.update(grades[str(grade)])
-        for gid in target.get("group_ids", []):
-            members.update(enrolled[str(gid)])
-        for gid in target.get("exclude_group_ids", []):
-            members.difference_update(enrolled[str(gid)])
-        members &= everyone
+        members = audience_members(target, enrolled, grades, everyone)
         roster = set(evidence.get("matched_student_ids", []))
-        count = evidence.get("student_count")
+        count = evidence.get("student_count", 0) if source.get("roster_checked_at") and not source.get("roster_unavailable") and status not in ("access_lost", "archived") else None
         if (
             suggested
             and count is not None
@@ -119,10 +136,16 @@ def classroom_catalog(db):
                 suggested["reasons"].append(reason)
                 suggested["reason"] = " · ".join(suggested["reasons"])
         c["audience"] = rule or None
+        c["grade_levels"] = sorted({
+            *map(str, target.get("grade_levels", [])),
+            *(group_grades[str(group_id)] for group_id in target.get("group_ids", [])
+              if group_grades.get(str(group_id))),
+        })
         c["roster_discrepancy"] = {
             "school_audience_students": len(members) if target else None,
             "classroom_students": count,
-            "unmatched_classroom_students": count - len(roster)
+            "matched_classroom_students": evidence.get("matched_student_accounts", 0) if count is not None else None,
+            "unmatched_classroom_students": count - evidence.get("matched_student_accounts", 0)
             if count is not None
             else None,
             "only_school": len(members - roster)
@@ -152,7 +175,7 @@ def classroom_catalog(db):
             )
         c["connection_status"] = display_status
         c.update(
-            teacher_names=source.get("teacher_names", []),
+            teacher_names=evidence.get("teacher_names", []),
             student_count=count,
             roster_checked_at=source.get("roster_checked_at"),
             link=safe_url(source.get("alternateLink")),

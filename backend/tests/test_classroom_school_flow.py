@@ -33,8 +33,11 @@ class SchoolGoogle:
         return self.courses
 
     def get(self, base, path, params):
+        if path.endswith("/me"):
+            return {"id": "school"}
         if path.endswith("/students"):
-            return {"students": [{"profile": {"name": {"fullName": "Условный Ученик"}}}]}
+            return {"students": [{"userId": "school-fixture-pupil",
+                                  "profile": {"name": {"fullName": "Условный Ученик"}}}]}
         return {"teachers": []}
 
     def coursework(self, course_id):
