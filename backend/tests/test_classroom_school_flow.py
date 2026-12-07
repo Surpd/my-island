@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 
 from backend.database import Database
 from backend.services.classroom_feed import read_feed
-from backend.services.google_live import GoogleLiveError
+from backend.services.google_live import GoogleApiError
 from backend.services.google_sync_service import refresh_classroom
 
 
@@ -39,7 +39,7 @@ class SchoolGoogle:
 
     def coursework(self, course_id):
         if course_id in self.fail:
-            raise GoogleLiveError("temporary")
+            raise GoogleApiError(403, {"error": {"errors": [{"reason": "userRateLimitExceeded"}]}})
         return [
             {"id": "same", "state": "PUBLISHED", "title": "Общее " + course_id},
             {"id": "private", "state": "PUBLISHED", "assigneeMode": "INDIVIDUAL_STUDENTS", "title": "Личное"},

@@ -104,7 +104,7 @@ def read_feed(database, role, identity_id=None, course_ids=None, *, include_item
             run("BEGIN")
         groups = {}
         for g in run(
-            "SELECT id,name,display_name,base_class_name,group_type,subject_subgroup,exam_track FROM groups WHERE archived_at IS NULL"
+            "SELECT id,name,display_name,base_class_name,group_type,subject_subgroup,exam_track FROM groups WHERE archived_at IS NULL AND canonical IS TRUE"
         ):
             groups[str(g["id"])] = {
                 **dict(g),

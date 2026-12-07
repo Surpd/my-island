@@ -5,7 +5,7 @@ from collections import defaultdict
 
 from backend.database import _schedule_grade
 from backend.services.classroom_feed import object_value
-from backend.services.classroom_matching import normalized, suggest_audience
+from backend.services.classroom_matching import grade_of, normalized, suggest_audience
 from backend.services.classroom_snapshot import safe_url
 
 
@@ -21,34 +21,65 @@ def classroom_catalog(db):
         enrolled = defaultdict(set)
         valid = """active IS TRUE AND (valid_from IS NULL OR valid_from<=CURRENT_DATE)
                    AND (valid_until IS NULL OR valid_until>=CURRENT_DATE)"""
-        for r in rows("SELECT identity_id,group_id FROM memberships WHERE " + valid):
+        for r in rows(
+            "SELECT identity_id,group_id FROM memberships WHERE member_role='student' AND "
+            + valid
+        ):
             enrolled[str(r["group_id"])].add(str(r["identity_id"]))
-        overrides = rows("SELECT identity_id,group_id,action FROM membership_overrides WHERE " + valid)
+        overrides = rows(
+            "SELECT identity_id,group_id,action FROM membership_overrides WHERE member_role='student' AND "
+            + valid
+        )
         for action in ("include", "exclude"):
             for r in overrides:
                 if r["action"] == action:
                     members = enrolled[str(r["group_id"])]
-                    (members.add if action == "include" else members.discard)(str(r["identity_id"]))
+                    (members.add if action == "include" else members.discard)(
+                        str(r["identity_id"])
+                    )
         assigned = defaultdict(set)
         for r in rows(
-            "SELECT teacher_identity_id,group_id FROM teacher_assignments WHERE group_id IS NOT NULL AND "
+            "SELECT teacher_identity_id,group_id FROM teacher_assignments WHERE group_id IS NOT NULL AND capability='teach' AND "
             + valid
         ):
             assigned[str(r["group_id"])].add(str(r["teacher_identity_id"]))
-        students = rows("SELECT id,class_name FROM identities WHERE status='active' AND kind='student'")
+        students = rows(
+            "SELECT id,class_name FROM identities WHERE status='active' AND kind='student'"
+        )
     grades = defaultdict(set)
     everyone = {str(r["id"]) for r in students}
+    base_groups = {
+        str(g["id"]): grade_of(g) for g in groups if g["group_type"] == "class"
+    }
+    assigned_class = set()
+    for gid, grade in base_groups.items():
+        members = enrolled[gid] & everyone
+        grades[grade].update(members)
+        assigned_class.update(members)
+    excluded_class = {
+        str(r["identity_id"])
+        for r in overrides
+        if r["action"] == "exclude" and str(r["group_id"]) in base_groups
+    }
     for r in students:
-        grades[_schedule_grade(r["class_name"])].add(str(r["id"]))
+        sid = str(r["id"])
+        if sid not in assigned_class and sid not in excluded_class:
+            grades[_schedule_grade(r["class_name"])].add(sid)
     for g in groups:
         gid = str(g["id"])
         g.update(members=enrolled[gid] & everyone, teacher_ids=assigned[gid])
     catalog = [dict(row) for row in db.list_classroom_courses()]
     history = defaultdict(dict)
     for c in catalog:
-        if c.get("mapping_source") == "manual" and c.get("audience_rule") and c.get("enabled"):
+        if (
+            c.get("mapping_source") == "manual"
+            and c.get("audience_rule")
+            and c.get("enabled")
+        ):
             rule = object_value(c["audience_rule"])
-            history[normalized(c["title"])][json.dumps([rule, c["subject"]], sort_keys=True)] = (
+            history[normalized(c["title"])][
+                json.dumps([rule, c["subject"]], sort_keys=True)
+            ] = (
                 rule,
                 c["subject"],
             )
@@ -77,7 +108,11 @@ def classroom_catalog(db):
         members &= everyone
         roster = set(evidence.get("matched_student_ids", []))
         count = evidence.get("student_count")
-        if suggested and count is not None and (len(roster) != count or roster != members):
+        if (
+            suggested
+            and count is not None
+            and (len(roster) != count or roster != members)
+        ):
             suggested.update(confidence="needs_review", needs_review=True)
             reason = "Составы требуют проверки"
             if reason not in suggested["reasons"]:
@@ -87,20 +122,34 @@ def classroom_catalog(db):
         c["roster_discrepancy"] = {
             "school_audience_students": len(members) if target else None,
             "classroom_students": count,
-            "unmatched_classroom_students": count - len(roster) if count is not None else None,
-            "only_school": len(members - roster) if target and count is not None else None,
-            "only_classroom": len(roster - members) if target and count is not None else None,
+            "unmatched_classroom_students": count - len(roster)
+            if count is not None
+            else None,
+            "only_school": len(members - roster)
+            if target and count is not None
+            else None,
+            "only_classroom": len(roster - members)
+            if target and count is not None
+            else None,
         }
         if c["external_state"] == "ARCHIVED":
             display_status = "archived"
         elif status in {"access_lost", "disconnected", "error"}:
-            display_status = {"access_lost": "inaccessible", "disconnected": "disabled", "error": "error"}[
-                status
-            ]
+            display_status = {
+                "access_lost": "inaccessible",
+                "disconnected": "disabled",
+                "error": "error",
+            }[status]
         elif c["enabled"]:
             display_status = "connected"
         else:
-            display_status = "suggested" if suggested else "unmapped" if c["mapping_revision"] > 1 else "new"
+            display_status = (
+                "suggested"
+                if suggested
+                else "unmapped"
+                if c["mapping_revision"] > 1
+                else "new"
+            )
         c["connection_status"] = display_status
         c.update(
             teacher_names=source.get("teacher_names", []),

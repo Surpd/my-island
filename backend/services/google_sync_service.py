@@ -249,7 +249,13 @@ def _refresh_classroom_locked(database: Database, settings: Settings, course_ids
             outcomes.append({"course_id": external_id, "status": "success", "counts": counts})
         except Exception as error:
             # Keep provider payloads out of audit records and return only safe diagnostics.
-            access_lost = isinstance(error, GoogleApiError) and (error.status == 404 or (error.status == 403 and error.reason != "insufficientPermissions"))
+            retained_reasons = {
+                "insufficientPermissions", "rateLimitExceeded", "userRateLimitExceeded",
+                "dailyLimitExceeded", "quotaExceeded", "backendError", "accessNotConfigured",
+            }
+            access_lost = isinstance(error, GoogleApiError) and (
+                error.status == 404 or (error.status == 403 and error.reason not in retained_reasons)
+            )
             status = "access_lost" if access_lost else "error"
             message = ("Course is no longer available to the school account" if access_lost else
                        "Google Classroom authorization needs additional read permissions" if isinstance(error, GoogleApiError) and error.status == 403 and error.reason == "insufficientPermissions" else
