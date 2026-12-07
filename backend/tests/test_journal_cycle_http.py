@@ -161,6 +161,41 @@ class JournalCycleHTTP(unittest.TestCase):
                 provider.spreadsheet.side_effect = metadata
                 self.assertEqual(cycle()["status"], "success")
                 self.assertIn("Восстановлено", send.call_args.args[2])
+
+                # When every source in the workbook is deferred, report each
+                # stable source without requesting workbook metadata.
+                for source in sources.values():
+                    db.set_journal_source_mode(source["id"], "deferred", actor_user_id=uid)
+                active_tabs.clear()
+                provider.spreadsheet.reset_mock()
+                provider.sheet_values.reset_mock()
+                deferred_only = cycle()
+                self.assertEqual(deferred_only["status"], "empty")
+                self.assertEqual(
+                    (deferred_only["summary"]["checked"], deferred_only["summary"]["errors"],
+                     deferred_only["summary"]["deferred"]),
+                    (0, 0, 2),
+                )
+                self.assertEqual({str(item["source_id"]) for item in deferred_only["items"]},
+                                 {str(row["id"]) for row in sources.values()})
+                provider.spreadsheet.assert_not_called()
+                provider.sheet_values.assert_not_called()
+
+                # A queue failure is attached to the durable queued job and
+                # creates no orphan running journal_sync_runs row.
+                for source in sources.values():
+                    db.set_journal_source_mode(source["id"], "auto", actor_user_id=uid)
+                with patch.object(db, "start_journal_sync", side_effect=RuntimeError("fixture enqueue failure")):
+                    failed_response = http.post(
+                        "/api/admin/journals/cron",
+                        headers={"X-Journal-Cron-Secret": "local-only"},
+                    )
+                self.assertEqual(failed_response.status_code, 202, failed_response.text)
+                failed_cycle = db.get_journal_school_cycle(failed_response.json()["cycle_id"])
+                self.assertEqual(failed_cycle["status"], "critical")
+                self.assertEqual(failed_cycle["items"][0]["code"], "workbook_sync_failed")
+                self.assertFalse(any(run["status"] == "running" for run in db.journal_sync_history("test-book")))
+                provider.spreadsheet.assert_not_called()
                 prefs = http.patch(
                     "/api/admin/journals/notifications",
                     headers=admin,

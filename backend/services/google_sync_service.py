@@ -240,8 +240,11 @@ def _refresh_single_journal(database: Database, settings: Settings, grade: int, 
         bound_period = preference.get("term_number") if preference else None
         escaped_title = sheet_title.replace("'", "''")
         preference = load_source_settings(database, spreadsheet_id).get(str(selected.get("sheetId")))
-        if source_mode(preference) == "deferred":
+        latest_mode = source_mode(preference)
+        if latest_mode == "deferred":
             return {"spreadsheet_id":spreadsheet_id,"subject":sheet_title,"sheet_id":selected.get("sheetId"),"status":"deferred","reason":preference.get("deferred_reason")}
+        if latest_mode == "excluded":
+            raise JournalSourceExcluded("Эта вкладка исключена из журналов и не может быть обновлена.")
         values = client.sheet_values(spreadsheet_id, f"'{escaped_title}'!A:ZZ", value_render_option="UNFORMATTED_VALUE")
         auxiliary = classify_journal_values(values, sheet_title=sheet_title)
         if auxiliary:
@@ -521,6 +524,13 @@ def _refresh_scoped_journal(database, client, grade, target_id, title, valid_tab
             continue
         try:
             escaped_title = sheet_title.replace("'", "''")
+            latest_preference = load_source_settings(database, target_id).get(sheet_id)
+            latest_mode = source_mode(latest_preference)
+            if latest_mode in {"deferred", "excluded"}:
+                row.update(status=latest_mode)
+                if latest_mode == "deferred":
+                    row["reason"] = latest_preference.get("deferred_reason")
+                continue
             values = client.sheet_values(target_id, f"'{escaped_title}'!A:ZZ", value_render_option="UNFORMATTED_VALUE")
             auxiliary = classify_journal_values(values, sheet_title=sheet_title)
             if auxiliary:
@@ -646,7 +656,7 @@ def _refresh_scoped_journal(database, client, grade, target_id, title, valid_tab
             counts={"tabs": len(rows) + len(deferred_rows) + len(excluded_rows), "succeeded": succeeded, "failed": failures,
                     "skipped": skipped, "excluded": len(excluded_rows)})
     if not dry_run:
-        for item in rows:
+        for item in [*rows,*deferred_rows]:
             database.record_journal_source_sync_result(target_id,item.get("sheet_id"),item.get("subject") or "(unnamed tab)",
                 run_id=run_id or own_run,trigger_kind=trigger_kind,status=item.get("status","skipped"),
                 error_code=item.get("error_code"),error_details=item.get("error_details"),counts=item.get("counts"))

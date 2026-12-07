@@ -38,7 +38,7 @@ create table if not exists public.journal_source_sync_history (
 create index if not exists journal_source_sync_history_source_idx
   on public.journal_source_sync_history(source_id,finished_at desc);
 alter table public.journal_source_sync_history enable row level security;
-revoke all on public.journal_source_sync_history from public, anon, authenticated;
+revoke all on public.journal_source_sync_history from public, anon, authenticated, service_role;
 grant select,insert,update on public.journal_source_sync_history to service_role;
 
 commit;

@@ -27,21 +27,28 @@ CREATE TABLE IF NOT EXISTS public.journal_school_cycle_jobs (
     grade integer NOT NULL CHECK (grade BETWEEN 5 AND 11),
     term_number integer,
     run_id text,
-    status text NOT NULL DEFAULT 'running' CHECK (status IN ('running','success','error','skipped','deferred','excluded')),
+    status text NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','running','success','error','skipped','deferred','excluded')),
     started_at timestamptz NOT NULL DEFAULT now(),
     finished_at timestamptz,
     payload jsonb NOT NULL DEFAULT '{}'::jsonb,
     UNIQUE(cycle_id, spreadsheet_id)
 );
+ALTER TABLE public.journal_school_cycle_jobs
+    ALTER COLUMN status SET DEFAULT 'queued',
+    DROP CONSTRAINT IF EXISTS journal_school_cycle_jobs_status_check;
+ALTER TABLE public.journal_school_cycle_jobs
+    ADD CONSTRAINT journal_school_cycle_jobs_status_check
+    CHECK (status IN ('queued','running','success','error','skipped','deferred','excluded'));
 CREATE INDEX IF NOT EXISTS journal_school_cycle_jobs_cycle_idx
     ON public.journal_school_cycle_jobs(cycle_id,status);
 
 ALTER TABLE public.journal_school_cycles ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.journal_school_cycles FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.journal_school_cycles FROM PUBLIC, anon, authenticated, service_role;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.journal_school_cycles TO service_role;
 ALTER TABLE public.journal_school_cycle_jobs ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.journal_school_cycle_jobs FROM PUBLIC, anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.journal_school_cycle_jobs TO service_role;
+REVOKE ALL ON TABLE public.journal_school_cycle_jobs FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.journal_school_cycle_jobs TO service_role;
+REVOKE ALL ON SEQUENCE public.journal_school_cycle_jobs_id_seq FROM PUBLIC, anon, authenticated, service_role;
 GRANT USAGE, SELECT ON SEQUENCE public.journal_school_cycle_jobs_id_seq TO service_role;
 
 COMMIT;

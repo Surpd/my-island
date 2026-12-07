@@ -4,9 +4,13 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from backend.database import Database
+from backend.handlers.api import create_router
 from backend.services.google_sync_service import refresh_grade_journal, refresh_journal
 from backend.services.journal_import import sync_journal_values
 
@@ -53,6 +57,8 @@ class DeferredJournalSourceTests(unittest.TestCase):
         self.assertEqual(result["status"], "success")
         self.assertEqual(result["tabs"][0]["status"], "deferred")
         google.sheet_values.assert_not_called()
+        history = self.database.journal_source_sync_history(source["id"])
+        self.assertEqual(history[0]["status"], "deferred")
 
     def test_missing_deferred_tab_is_not_a_sync_error(self):
         source = self.connected_source()
@@ -76,6 +82,33 @@ class DeferredJournalSourceTests(unittest.TestCase):
             audit = self.database.execute(connection, "SELECT action,details FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
         self.assertEqual(audit["action"], "journal_source.settings_bulk_changed")
         self.assertEqual(len(json.loads(audit["details"])["updated"]), 2)
+
+    def test_admin_preflight_checks_only_active_single_source_and_returns_safe_result(self):
+        source = self.connected_source()
+        user = self.database.get_or_create_user(801, "admin")
+        self.database.set_user_roles(user["id"], ["admin"], "admin")
+        provider = Mock()
+        provider.spreadsheet.return_value = {"properties": {"title": "7 класс"}, "sheets": [
+            {"properties": {"sheetId": 41, "title": "Математика"}},
+        ]}
+        provider.sheet_values.return_value = VALUES
+        app = FastAPI()
+        app.include_router(create_router(self.database))
+        http = TestClient(app)
+        with patch("backend.handlers.api.get_settings", return_value=SimpleNamespace()), patch(
+            "backend.handlers.api.resolve_auth", return_value={"id": 801, "dev": True}
+        ), patch("backend.services.google_sync_service._client", return_value=(provider, None)):
+            response = http.post("/api/admin/journals/source-preflight", headers={"X-Dev-Auth": "admin:fixture"},
+                                 json={"source_id": str(source["id"])})
+            self.assertEqual(response.status_code, 200, response.text)
+            payload = response.json()
+            self.assertEqual(payload["mode"], "manual")
+            self.assertEqual(payload["check"]["tabs"][0]["status"], "success")
+            self.assertEqual(self.database.journal_detail(source["id"])["assessments"][0]["title"], "Работа")
+            self.database.set_journal_source_mode(source["id"], "deferred")
+            deferred = http.post("/api/admin/journals/source-preflight", headers={"X-Dev-Auth": "admin:fixture"},
+                                 json={"source_id": str(source["id"])})
+        self.assertEqual(deferred.status_code, 409)
 
 
 if __name__ == "__main__":

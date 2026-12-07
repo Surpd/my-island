@@ -924,7 +924,7 @@ CREATE TABLE IF NOT EXISTS journal_school_cycle_jobs (
   grade INTEGER NOT NULL,
   term_number INTEGER,
   run_id TEXT,
-  status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running','success','error','skipped','deferred','excluded')),
+  status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','running','success','error','skipped','deferred','excluded')),
   started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   finished_at TEXT,
   payload TEXT NOT NULL DEFAULT '{}',
@@ -5218,32 +5218,48 @@ class Database:
                 "students": [{**dict(row), "canonical_classes": sorted(canonical_classes.get(str(row["identity_id"]), set())), "members": members.get(row['id'], []), "summaries": summaries.get(row["id"], []), "results": {str(item["id"]): values.get((row["id"], item["id"])) for item in assignments if not group_marker or item["group_marker"] in {"all", group_marker}}} for row in students],
             }
 
-    def start_journal_sync(self, spreadsheet_id: str, grade: int, subject: str | None = None, trigger_kind: str = "manual", *, book_lock_held: bool = False) -> Any | None:
+    def start_journal_sync(self, spreadsheet_id: str, grade: int, subject: str | None = None, trigger_kind: str = "manual", *, book_lock_held: bool = False, cycle_id: str | None = None) -> Any | None:
         try:
             with self.connection() as connection:
-                # A killed worker leaves its row behind. Reclaim only runs that
-                # have exceeded a generous wall-clock lease; the partial unique
-                # index below remains the cross-process concurrency guard.
-                if self.database_url:
-                    # A verified selection starts its run inside the existing
-                    # workbook session lock; a second connection cannot reacquire it.
-                    if not book_lock_held:
-                        lock = self.execute(connection, "SELECT pg_try_advisory_xact_lock(hashtext(?)) AS acquired", (f"journal-book:{spreadsheet_id}",)).fetchone()
-                        if not lock or not lock["acquired"]:
+                tx = connection.transaction() if self.database_url else nullcontext()
+                with tx:
+                    if not self.database_url:
+                        connection.execute("BEGIN IMMEDIATE")
+                    if self.database_url:
+                        if not book_lock_held:
+                            lock = self.execute(connection, "SELECT pg_try_advisory_xact_lock(hashtext(?)) AS acquired", (f"journal-book:{spreadsheet_id}",)).fetchone()
+                            if not lock or not lock["acquired"]:
+                                return None
+                        # Reclaim only a worker with no heartbeat for the full lease.
+                        self.execute(connection, """UPDATE journal_sync_runs
+                            SET status = 'error', finished_at = CURRENT_TIMESTAMP,
+                                error = 'Recovered stale journal sync after worker interruption (30-minute lease expired)'
+                            WHERE spreadsheet_id = ? AND status = 'running'
+                              AND COALESCE(progress_at,started_at) < CURRENT_TIMESTAMP - INTERVAL '30 minutes'""", (spreadsheet_id,))
+                    else:
+                        self.execute(connection, """UPDATE journal_sync_runs
+                            SET status = 'error', finished_at = CURRENT_TIMESTAMP,
+                                error = 'Recovered stale journal sync after worker interruption (30-minute lease expired)'
+                            WHERE spreadsheet_id = ? AND status = 'running'
+                              AND datetime(COALESCE(progress_at,started_at)) < datetime('now', '-30 minutes')""", (spreadsheet_id,))
+                    if cycle_id:
+                        cycle_suffix = " FOR UPDATE" if self.database_url else ""
+                        cycle = self.execute(connection, "SELECT status FROM journal_school_cycles WHERE id=?" + cycle_suffix, (cycle_id,)).fetchone()
+                        if not cycle or cycle["status"] != "running":
                             return None
-                    self.execute(connection, """UPDATE journal_sync_runs
-                        SET status = 'error', finished_at = CURRENT_TIMESTAMP,
-                            error = 'Recovered stale journal sync after worker interruption (30-minute lease expired)'
-                        WHERE spreadsheet_id = ? AND status = 'running'
-                          AND COALESCE(progress_at,started_at) < CURRENT_TIMESTAMP - INTERVAL '30 minutes'""", (spreadsheet_id,))
-                else:
-                    self.execute(connection, """UPDATE journal_sync_runs
-                        SET status = 'error', finished_at = CURRENT_TIMESTAMP,
-                            error = 'Recovered stale journal sync after worker interruption (30-minute lease expired)'
-                        WHERE spreadsheet_id = ? AND status = 'running'
-                          AND datetime(COALESCE(progress_at,started_at)) < datetime('now', '-30 minutes')""", (spreadsheet_id,))
-                row = self.execute(connection, "INSERT INTO journal_sync_runs(spreadsheet_id, grade, subject, trigger_kind, status, progress_at) VALUES (?, ?, ?, ?, 'running', CURRENT_TIMESTAMP) RETURNING id", (spreadsheet_id, grade, subject, trigger_kind)).fetchone()
-                return row["id"] if row else None
+                        active = self.execute(connection, "SELECT id FROM journal_sync_runs WHERE spreadsheet_id=? AND status='running' LIMIT 1", (spreadsheet_id,)).fetchone()
+                        if active:
+                            return None
+                    row = self.execute(connection, "INSERT INTO journal_sync_runs(spreadsheet_id, grade, subject, trigger_kind, status, progress_at) VALUES (?, ?, ?, ?, 'running', CURRENT_TIMESTAMP) RETURNING id", (spreadsheet_id, grade, subject, trigger_kind)).fetchone()
+                    if not row:
+                        return None
+                    run_id = row["id"]
+                    if cycle_id:
+                        cursor = self.execute(connection, "UPDATE journal_school_cycle_jobs SET run_id=?,status='running',started_at=CURRENT_TIMESTAMP WHERE cycle_id=? AND spreadsheet_id=? AND status='queued'",
+                                              (str(run_id), cycle_id, spreadsheet_id))
+                        if not cursor.rowcount:
+                            raise RuntimeError("Cycle job was not queued; rolling back run creation")
+                    return run_id
         except Exception as error:
             if "unique" in str(error).casefold() or "duplicate key" in str(error).casefold():
                 return None
@@ -5262,7 +5278,7 @@ class Database:
                 "grade": item.get("grade"), "subject": item.get("subject"),
                 "sheet_title": item.get("sheet_title"), "term_number": item.get("term_number"),
                 "status": state if state in {"deferred", "excluded", "skipped"} else "skipped",
-                "code": item.get("code"), "diagnostics": [], "last_synced_at": item.get("last_synced_at"),
+                "code": item.get("code"), "diagnostics": {"rows": [], "columns": [], "cells": []}, "last_synced_at": item.get("last_synced_at"),
                 "previous_data_preserved": True,
             })
         initial = {"items": skipped_items}
@@ -5271,10 +5287,11 @@ class Database:
             tx = connection.transaction() if self.database_url else nullcontext()
             with tx:
                 self.execute(connection, f"INSERT INTO journal_school_cycles(id,trigger_kind,status,started_at,created_by,expected_jobs,report) VALUES (?,?, 'running', ?, ?, ?, {raw_value})",
-                              (cycle_id, trigger_kind, now, str(created_by) if created_by is not None else None, len(jobs), json.dumps(initial, ensure_ascii=False)))
+                              (cycle_id, trigger_kind, now, str(created_by) if created_by is not None else None, len(jobs), json.dumps(initial, ensure_ascii=False, default=str)))
                 for job in jobs:
-                    self.execute(connection, "INSERT INTO journal_school_cycle_jobs(cycle_id,spreadsheet_id,grade,term_number,run_id,status) VALUES (?,?,?,?,?,'running')",
-                                  (cycle_id, str(job["spreadsheet_id"]), int(job["grade"]), job.get("term_number"), str(job.get("run_id")) if job.get("run_id") is not None else None))
+                    initial_status = "running" if job.get("run_id") is not None else "queued"
+                    self.execute(connection, "INSERT INTO journal_school_cycle_jobs(cycle_id,spreadsheet_id,grade,term_number,run_id,status) VALUES (?,?,?,?,?,?)",
+                                  (cycle_id, str(job["spreadsheet_id"]), int(job["grade"]), job.get("term_number"), str(job.get("run_id")) if job.get("run_id") is not None else None, initial_status))
         return cycle_id
 
     def finalize_empty_journal_school_cycle(self, cycle_id: str) -> dict[str, Any] | None:
@@ -5285,9 +5302,12 @@ class Database:
                 cycle = self.execute(connection, "SELECT id,status FROM journal_school_cycles WHERE id=?" + suffix, (cycle_id,)).fetchone()
                 if not cycle or cycle["status"] != "running":
                     return None
+                active = self.execute(connection, "SELECT COUNT(*) AS n FROM journal_school_cycle_jobs WHERE cycle_id=? AND status IN ('queued','running')", (cycle_id,)).fetchone()
+                if int(active["n"] or 0):
+                    return None
                 return self._finalize_journal_school_cycle(connection, cycle_id)
 
-    def record_journal_school_cycle_job(self, cycle_id: str, spreadsheet_id: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+    def record_journal_school_cycle_job(self, cycle_id: str, spreadsheet_id: str, payload: dict[str, Any], *, run_id: Any = None) -> dict[str, Any] | None:
         """Record one workbook's terminal result and finalize if this was the last job."""
         raw_value = "?::jsonb" if self.database_url else "?"
         encoded = json.dumps(payload, ensure_ascii=False, default=str)
@@ -5298,9 +5318,19 @@ class Database:
                 row = self.execute(connection, "SELECT id,status FROM journal_school_cycles WHERE id=?" + suffix, (cycle_id,)).fetchone()
                 if not row or row["status"] != "running":
                     return None
-                self.execute(connection, f"UPDATE journal_school_cycle_jobs SET status=?,finished_at=CURRENT_TIMESTAMP,payload={raw_value} WHERE cycle_id=? AND spreadsheet_id=? AND status='running'",
-                              ("error" if payload.get("status") == "error" else "success", encoded, cycle_id, spreadsheet_id))
-                active = self.execute(connection, "SELECT COUNT(*) AS n FROM journal_school_cycle_jobs WHERE cycle_id=? AND status='running'", (cycle_id,)).fetchone()
+                expected_run = str(run_id) if run_id is not None else None
+                job = self.execute(connection, "SELECT run_id,status FROM journal_school_cycle_jobs WHERE cycle_id=? AND spreadsheet_id=?", (cycle_id, spreadsheet_id)).fetchone()
+                if not job or (expected_run is not None and str(job["run_id"]) != expected_run):
+                    return None
+                if expected_run is not None and job["status"] != "running":
+                    return None
+                if expected_run is None and job["status"] not in {"queued", "running"}:
+                    return None
+                status = payload.get("status")
+                terminal_status = status if status in {"success", "error", "skipped", "deferred", "excluded"} else "error"
+                self.execute(connection, f"UPDATE journal_school_cycle_jobs SET status=?,finished_at=CURRENT_TIMESTAMP,payload={raw_value} WHERE cycle_id=? AND spreadsheet_id=? AND status IN ('queued','running')",
+                              (terminal_status, encoded, cycle_id, spreadsheet_id))
+                active = self.execute(connection, "SELECT COUNT(*) AS n FROM journal_school_cycle_jobs WHERE cycle_id=? AND status IN ('queued','running')", (cycle_id,)).fetchone()
                 if int(active["n"] or 0) > 0:
                     return None
                 return self._finalize_journal_school_cycle(connection, cycle_id)
@@ -5426,9 +5456,9 @@ class Database:
             tx = connection.transaction() if self.database_url else nullcontext()
             with tx:
                 if self.database_url:
-                    rows = self.execute(connection, "SELECT c.id,j.spreadsheet_id FROM journal_school_cycles c JOIN journal_school_cycle_jobs j ON j.cycle_id=c.id LEFT JOIN journal_sync_runs r ON r.id::text=j.run_id WHERE c.status='running' AND j.status='running' AND COALESCE(r.progress_at,r.started_at,j.started_at) < CURRENT_TIMESTAMP - (? * INTERVAL '1 minute')", (max(1, max_age_minutes),)).fetchall()
+                    rows = self.execute(connection, "SELECT c.id,j.spreadsheet_id FROM journal_school_cycles c JOIN journal_school_cycle_jobs j ON j.cycle_id=c.id LEFT JOIN journal_sync_runs r ON r.id::text=j.run_id WHERE c.status='running' AND j.status IN ('queued','running') AND COALESCE(r.progress_at,r.started_at,j.started_at) < CURRENT_TIMESTAMP - (? * INTERVAL '1 minute')", (max(1, max_age_minutes),)).fetchall()
                 else:
-                    rows = self.execute(connection, "SELECT c.id,j.spreadsheet_id FROM journal_school_cycles c JOIN journal_school_cycle_jobs j ON j.cycle_id=c.id LEFT JOIN journal_sync_runs r ON CAST(r.id AS TEXT)=j.run_id WHERE c.status='running' AND j.status='running' AND datetime(COALESCE(r.progress_at,r.started_at,j.started_at)) < datetime('now', ?)", (f"-{max(1, max_age_minutes)} minutes",)).fetchall()
+                    rows = self.execute(connection, "SELECT c.id,j.spreadsheet_id FROM journal_school_cycles c JOIN journal_school_cycle_jobs j ON j.cycle_id=c.id LEFT JOIN journal_sync_runs r ON CAST(r.id AS TEXT)=j.run_id WHERE c.status='running' AND j.status IN ('queued','running') AND datetime(COALESCE(r.progress_at,r.started_at,j.started_at)) < datetime('now', ?)", (f"-{max(1, max_age_minutes)} minutes",)).fetchall()
                 for row in rows:
                     cycle_id = str(row["id"])
                     suffix = " FOR UPDATE" if self.database_url else ""
@@ -5437,9 +5467,9 @@ class Database:
                         continue
                     payload_json = json.dumps({"status": "error", "code": "cycle_interrupted", "diagnostics": {"rows": [], "columns": [], "cells": []}, "previous_data_preserved": True})
                     raw_value = "?::jsonb" if self.database_url else "?"
-                    self.execute(connection, f"UPDATE journal_school_cycle_jobs SET status='error',finished_at=CURRENT_TIMESTAMP,payload={raw_value} WHERE cycle_id=? AND spreadsheet_id=? AND status='running'",
+                    self.execute(connection, f"UPDATE journal_school_cycle_jobs SET status='error',finished_at=CURRENT_TIMESTAMP,payload={raw_value} WHERE cycle_id=? AND spreadsheet_id=? AND status IN ('queued','running')",
                                  (payload_json, cycle_id, str(row["spreadsheet_id"])))
-                    active = self.execute(connection, "SELECT COUNT(*) AS n FROM journal_school_cycle_jobs WHERE cycle_id=? AND status='running'", (cycle_id,)).fetchone()
+                    active = self.execute(connection, "SELECT COUNT(*) AS n FROM journal_school_cycle_jobs WHERE cycle_id=? AND status IN ('queued','running')", (cycle_id,)).fetchone()
                     report = self._finalize_journal_school_cycle(connection, cycle_id) if int(active["n"] or 0) == 0 else None
                     if report:
                         recovered.append(report)
@@ -5539,18 +5569,21 @@ class Database:
         reason = (reason or '').strip()[:1000] or None
         with self.connection() as connection:
             with connection.transaction() if self.database_url else nullcontext():
-                source = self.execute(connection, "SELECT spreadsheet_id,sync_mode,deferred_reason FROM journal_sources WHERE id=?", (source_id,)).fetchone()
-                if not source:
-                    raise ValueError('Источник не найден.')
-                self._journal_mapping_lock(connection, source['spreadsheet_id'])
-                self.execute(connection, """UPDATE journal_sources SET sync_mode=?,auto_sync_enabled=?,excluded_from_journals=?,
-                    deferred_reason=?,deferred_at=CASE WHEN ?='deferred' THEN CURRENT_TIMESTAMP ELSE NULL END,
-                    deferred_by=CASE WHEN ?='deferred' THEN ? ELSE NULL END WHERE id=?""",
-                    (mode, mode == 'auto', mode == 'excluded', reason if mode == 'deferred' else None, mode, mode, actor_user_id, source_id))
-                result = {'source_id':str(source_id),'mode':mode,'auto_sync_enabled':mode == 'auto','excluded_from_journals':mode == 'excluded',
-                          'deferred_reason':reason if mode == 'deferred' else None}
-                self.execute(connection, "INSERT INTO audit_log(actor_user_id,action,entity_type,details) VALUES (?, 'journal_source.settings_changed', 'journal_source', ?)",
-                    (actor_user_id, json.dumps({**result, 'reason':reason}, ensure_ascii=False)))
+                guard = nullcontext() if self.database_url else self._journal_lock_guard
+                with guard:
+                    source = self.execute(connection, "SELECT spreadsheet_id,sync_mode,deferred_reason FROM journal_sources WHERE id=?", (source_id,)).fetchone()
+                    if not source:
+                        raise ValueError('Источник не найден.')
+                    self._journal_mapping_lock(connection, source['spreadsheet_id'], check_local_lock=False)
+                    self.execute(connection, """UPDATE journal_sources SET sync_mode=?,auto_sync_enabled=?,excluded_from_journals=?,
+                        deferred_reason=CASE WHEN ?='deferred' THEN ? ELSE deferred_reason END,
+                        deferred_at=CASE WHEN ?='deferred' THEN CURRENT_TIMESTAMP ELSE deferred_at END,
+                        deferred_by=CASE WHEN ?='deferred' THEN ? ELSE deferred_by END WHERE id=?""",
+                        (mode, mode == 'auto', mode == 'excluded', mode, reason, mode, mode, actor_user_id, source_id))
+                    result = {'source_id':str(source_id),'mode':mode,'auto_sync_enabled':mode == 'auto','excluded_from_journals':mode == 'excluded',
+                              'deferred_reason':reason if mode == 'deferred' else None}
+                    self.execute(connection, "INSERT INTO audit_log(actor_user_id,action,entity_type,details) VALUES (?, 'journal_source.settings_changed', 'journal_source', ?)",
+                        (actor_user_id, json.dumps({**result, 'reason':reason}, ensure_ascii=False)))
             return result
 
     def set_journal_source_modes_bulk(self, source_ids: list[Any], mode: str, *, reason: str | None = None, actor_user_id: Any = None) -> dict[str, Any]:
@@ -5564,24 +5597,27 @@ class Database:
         changed, missing = [], []
         with self.connection() as connection:
             with connection.transaction() if self.database_url else nullcontext():
-                if not self.database_url:
-                    self.execute(connection, 'BEGIN IMMEDIATE')
-                placeholders = ','.join('?' for _ in source_ids)
-                found = [dict(row) for row in self.execute(connection,
-                    f"SELECT id,spreadsheet_id FROM journal_sources WHERE id IN ({placeholders})", tuple(source_ids)).fetchall()]
-                found_ids = {str(row['id']) for row in found}
-                missing = [str(source_id) for source_id in source_ids if str(source_id) not in found_ids]
-                for spreadsheet_id in dict.fromkeys(row['spreadsheet_id'] for row in found):
-                    self._journal_mapping_lock(connection, spreadsheet_id)
-                if found:
-                    self.execute(connection, f"""UPDATE journal_sources SET sync_mode=?,auto_sync_enabled=?,excluded_from_journals=?,
-                        deferred_reason=?,deferred_at=CASE WHEN ?='deferred' THEN CURRENT_TIMESTAMP ELSE NULL END,
-                        deferred_by=CASE WHEN ?='deferred' THEN ? ELSE NULL END WHERE id IN ({placeholders})""",
-                        (mode, mode == 'auto', mode == 'excluded', reason if mode == 'deferred' else None, mode, mode, actor_user_id, *[row['id'] for row in found]))
-                changed = [{'source_id':str(row['id']),'mode':mode,'auto_sync_enabled':mode == 'auto',
-                    'excluded_from_journals':mode == 'excluded','deferred_reason':reason if mode == 'deferred' else None} for row in found]
-                self.execute(connection, "INSERT INTO audit_log(actor_user_id,action,entity_type,details) VALUES (?, 'journal_source.settings_bulk_changed', 'journal_source', ?)",
-                    (actor_user_id, json.dumps({'mode':mode,'updated':changed,'missing_source_ids':missing,'reason':reason}, ensure_ascii=False)))
+                guard = nullcontext() if self.database_url else self._journal_lock_guard
+                with guard:
+                    if not self.database_url:
+                        self.execute(connection, 'BEGIN IMMEDIATE')
+                    placeholders = ','.join('?' for _ in source_ids)
+                    found = [dict(row) for row in self.execute(connection,
+                        f"SELECT id,spreadsheet_id FROM journal_sources WHERE id IN ({placeholders})", tuple(source_ids)).fetchall()]
+                    found_ids = {str(row['id']) for row in found}
+                    missing = [str(source_id) for source_id in source_ids if str(source_id) not in found_ids]
+                    for spreadsheet_id in dict.fromkeys(row['spreadsheet_id'] for row in found):
+                        self._journal_mapping_lock(connection, spreadsheet_id, check_local_lock=False)
+                    if found:
+                        self.execute(connection, f"""UPDATE journal_sources SET sync_mode=?,auto_sync_enabled=?,excluded_from_journals=?,
+                            deferred_reason=CASE WHEN ?='deferred' THEN ? ELSE deferred_reason END,
+                            deferred_at=CASE WHEN ?='deferred' THEN CURRENT_TIMESTAMP ELSE deferred_at END,
+                            deferred_by=CASE WHEN ?='deferred' THEN ? ELSE deferred_by END WHERE id IN ({placeholders})""",
+                            (mode, mode == 'auto', mode == 'excluded', mode, reason, mode, mode, actor_user_id, *[row['id'] for row in found]))
+                    changed = [{'source_id':str(row['id']),'mode':mode,'auto_sync_enabled':mode == 'auto',
+                        'excluded_from_journals':mode == 'excluded','deferred_reason':reason if mode == 'deferred' else None} for row in found]
+                    self.execute(connection, "INSERT INTO audit_log(actor_user_id,action,entity_type,details) VALUES (?, 'journal_source.settings_bulk_changed', 'journal_source', ?)",
+                        (actor_user_id, json.dumps({'mode':mode,'updated':changed,'missing_source_ids':missing,'reason':reason}, ensure_ascii=False)))
         return {'mode':mode,'updated':changed,'missing_source_ids':missing}
 
     def _journal_identity(self, connection: Any, identity_id: Any, grade: int, allow_cross_grade: bool = False) -> dict[str, Any]:
@@ -5847,7 +5883,7 @@ class Database:
             def local_lock():
                 with self._journal_lock_guard:
                     lock = self._journal_locks.setdefault('book:' + spreadsheet_id, threading.Lock())
-                acquired = lock.acquire(blocking=False)
+                    acquired = lock.acquire(blocking=False)
                 try:
                     yield acquired
                 finally:

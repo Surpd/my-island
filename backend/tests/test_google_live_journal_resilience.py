@@ -3,7 +3,7 @@ import json
 import tempfile
 import time
 import unittest
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from urllib.error import HTTPError
 from unittest.mock import Mock, patch
@@ -24,6 +24,9 @@ class _FakePostgresConnection:
         self.lock_acquired = lock_acquired
         self.queries = []
         self.commits = 0
+
+    def transaction(self):
+        return nullcontext()
 
     def commit(self):
         self.commits += 1
@@ -331,12 +334,14 @@ class JournalSyncResilienceTests(unittest.TestCase):
         self.assertIn("term_number =", scoped_sql)
         self.assertIn("last_synced_at IS NOT NULL", scoped_sql)
         self.assertIn("excluded_from_journals IS FALSE", scoped_sql)
-        self.assertEqual(scoped_params, (True, "book-6", 6, 2))
+        self.assertIn("sync_mode <> 'deferred'", scoped_sql)
+        self.assertEqual(scoped_params, (True, True, "book-6", 6, 2))
 
         self.assertEqual(database.set_journal_auto_sync("book-6", False), 1)
         legacy_sql, legacy_params = database.fake_connection.queries[-1]
         self.assertNotIn("grade =", legacy_sql)
-        self.assertEqual(legacy_params, (False, "book-6"))
+        self.assertIn("sync_mode NOT IN ('deferred','excluded')", legacy_sql)
+        self.assertEqual(legacy_params, (False, False, "book-6"))
 
     def test_refresh_all_is_admin_only_and_enqueues_connected_books_sequentially(self):
         user_id = self._create_admin()

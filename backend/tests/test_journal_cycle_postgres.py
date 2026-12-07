@@ -119,4 +119,50 @@ class JournalCyclePostgresTests(unittest.TestCase):
                 (source,),
             ).fetchone()
             self.assertEqual(row["sync_mode"], "manual")
-            self.assertIsNone(row["deferred_at"])
+            self.assertEqual(row["deferred_reason"], "Проверка структуры")
+            self.assertIsNotNone(row["deferred_at"])
+
+    def test_queued_cycle_attaches_run_atomically_and_reports_fully_deferred_uuid(self):
+        token = uuid4().hex
+        book = token + "-8"
+        cycle = self.db.start_journal_school_cycle(
+            "scheduled", [{"spreadsheet_id": book, "grade": 8, "term_number": 2}]
+        )
+        run_id = self.db.start_journal_sync(
+            book, 8, trigger_kind="scheduled", cycle_id=cycle
+        )
+        self.assertIsNotNone(run_id)
+        with self.db.connection() as conn:
+            job = conn.execute(
+                "SELECT run_id,status FROM journal_school_cycle_jobs WHERE cycle_id=%s AND spreadsheet_id=%s",
+                (cycle, book),
+            ).fetchone()
+            self.assertEqual((str(job["run_id"]), job["status"]), (str(run_id), "running"))
+
+        source_id = str(uuid4())
+        report = self.db.record_journal_school_cycle_job(
+            cycle,
+            book,
+            {"status": "success", "tabs": [{"source_id": source_id, "status": "success", "subject": "История"}]},
+            run_id=run_id,
+        )
+        self.assertEqual(report["items"][0]["source_id"], source_id)
+        self.assertEqual(report["items"][0]["run_id"], str(run_id))
+
+        deferred_source_id = str(uuid4())
+        deferred_cycle = self.db.start_journal_school_cycle(
+            "scheduled",
+            [],
+            skipped=[{
+                "source_id": deferred_source_id,
+                "spreadsheet_id": token + "-9",
+                "grade": 9,
+                "subject": "Музыка",
+                "status": "deferred",
+            }],
+        )
+        deferred_report = self.db.finalize_empty_journal_school_cycle(deferred_cycle)
+        self.assertEqual(deferred_report["status"], "empty")
+        item = deferred_report["items"][0]
+        self.assertEqual(item["status"], "deferred")
+        self.assertEqual(item["source_id"], deferred_source_id)
