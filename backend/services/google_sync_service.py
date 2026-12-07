@@ -212,13 +212,21 @@ def _refresh_single_journal(database: Database, settings: Settings, grade: int, 
     if grade not in CURRENT_JOURNAL_SPREADSHEETS and not spreadsheet_id:
         raise ValueError("Journal grade must be between 5 and 11")
     spreadsheet_id = spreadsheet_id or CURRENT_JOURNAL_SPREADSHEETS[grade]
+    source_settings = load_source_settings(database, spreadsheet_id)
+    if sheet_id is not None:
+        preference = source_settings.get(str(sheet_id))
+        mode = source_mode(preference)
+        if mode == "deferred":
+            return {"spreadsheet_id": spreadsheet_id, "subject": subject, "sheet_id": sheet_id,
+                    "status": "deferred", "reason": preference.get("deferred_reason")}
+        if mode == "excluded":
+            raise JournalSourceExcluded("Эта вкладка исключена из журналов и не может быть обновлена.")
     try:
         client, _ = _client(settings, database)
         metadata = client.spreadsheet(spreadsheet_id)
         title = str((metadata.get("properties") or {}).get("title", f"Журнал {grade} класс"))
         sheets = [sheet.get("properties") or {} for sheet in metadata.get("sheets") or []]
         selected = next((sheet for sheet in sheets if sheet_id is not None and str(sheet.get("sheetId")) == str(sheet_id)), None)
-        source_settings = load_source_settings(database, spreadsheet_id)
         if sheet_id is None:
             selected = next((sheet for sheet in sheets if str(sheet.get("title", "")).strip().casefold() == subject.strip().casefold()), None)
             if selected is None:
@@ -226,9 +234,6 @@ def _refresh_single_journal(database: Database, settings: Settings, grade: int, 
                 if source_mode(preference) == "deferred":
                     return {"spreadsheet_id":spreadsheet_id,"subject":subject,"status":"deferred","reason":preference.get("deferred_reason")}
         sheet_title = str(selected.get("title", "")) if selected else None
-        preference = source_settings.get(str(sheet_id)) if sheet_id is not None else None
-        if selected is None and source_mode(preference) == "deferred":
-            return {"spreadsheet_id":spreadsheet_id,"subject":subject,"sheet_id":sheet_id,"status":"deferred","reason":preference.get("deferred_reason")}
         if not selected or not sheet_title:
             raise GoogleLiveError(f"Journal tab {subject} was not found in {title}")
         preference = source_settings.get(str(selected.get("sheetId")))

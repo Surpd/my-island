@@ -68,6 +68,7 @@ class DeferredJournalSourceTests(unittest.TestCase):
         with patch("backend.services.google_sync_service._client", return_value=(google, None)):
             result = refresh_journal(self.database, object(), 7, "Математика", sheet_id=41, spreadsheet_id="grade7")
         self.assertEqual(result["status"], "deferred")
+        google.spreadsheet.assert_not_called()
         google.sheet_values.assert_not_called()
 
     def test_bulk_defer_preserves_optional_reason_and_is_atomic_audit(self):
