@@ -5,6 +5,9 @@ on:
       - 'backend/services/published_week_sheets.py'
       - 'backend/services/constructor_publication.py'
       - 'backend/services/google_live.py'
+      - 'backend/services/sheets_probe.py'
+      - 'backend/tests/test_sheets*.py'
+      - 'backend/migrations/061_google_sync_alerts.sql'
       - 'backend/tests/test_published_week_sheets*.py'
       - 'backend/migrations/056_published_week_sheets.sql'
       - 'components/constructor-publication-panel.tsx'
@@ -36,4 +39,4 @@ jobs:
       - run: |
           psql "$WEEK_SHEETS_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;'
           psql "$WEEK_SHEETS_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f backend/migrations/056_published_week_sheets.sql
-      - run: python -m unittest backend.tests.test_published_week_sheets backend.tests.test_published_week_sheets_postgres backend.tests.test_schedule_sheet_publishing -v
+      - run: python -m unittest backend.tests.test_published_week_sheets backend.tests.test_published_week_sheets_postgres backend.tests.test_schedule_sheet_publishing backend.tests.test_sheets_alerts_postgres backend.tests.test_sheets_probe backend.tests.test_sheets_service_account -v
