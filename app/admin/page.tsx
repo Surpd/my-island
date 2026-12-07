@@ -11,6 +11,7 @@ import {
   AlertTriangle,
   BarChart3,
   BookOpen,
+  ClipboardList,
   CalendarDays,
   ChevronRight,
   Home,
@@ -30,6 +31,7 @@ import { AccessAdmin } from '@/components/access-admin';
 import { SchoolDirectoryAdmin } from '@/components/school-directory-admin';
 import { TeacherDirectoryAdmin } from '@/components/teacher-directory-admin';
 import { AdminJournals } from '@/components/admin-journals';
+import { AdminClassroom } from '@/components/admin-classroom';
 import { AdminToday, OperationalRecord } from '@/components/admin-today';
 import { TodayViewsProvider } from '@/components/admin-today-context';
 import { GoogleConnectionCard } from '@/components/google-connection-card';
@@ -65,6 +67,7 @@ const nav = [
   { href: '/admin/schedule/constructor', label: 'Расписание', icon: CalendarDays },
   { href: '/admin/people', label: 'Ученики и группы', icon: GraduationCap },
   { href: '/admin/journals', label: 'Журналы и оценки', icon: BookOpen },
+  { href: '/admin/classroom', label: 'Задания и материалы', icon: ClipboardList },
   { href: '/admin/analytics', label: 'Аналитика', icon: BarChart3 },
   { href: '/admin/teachers', label: 'Преподаватели', icon: UserRoundCog },
   { href: '/admin/preview', label: 'Предпросмотр', icon: Search },
@@ -552,6 +555,7 @@ function AppContent({ path, search, navigate, session, diagnostic = false }: {
     sourceId={diagnostic ? undefined : query.get('source_id') || undefined} group={query.get('group_marker') || undefined}
     assessmentId={query.get('assessment_id') || undefined} rowId={query.get('row_id') || undefined}
     returnTo={query.get('return_to') || undefined} navigate={navigate} />;
+  if (path === '/admin/classroom') return <AdminClassroom api={request} diagnostic={diagnostic} />;
   if (!diagnostic && path === '/admin/analytics') return <AdminAnalytics request={request} navigate={navigate} search={search} />;
   if (!diagnostic && path === '/admin/operations/day') return <OperationalRecord api={request} navigate={navigate} search={search} />;
   if (path === '/admin/settings/access' && !diagnostic) return <AccessAdmin api={request} initialIdentityId={routeQuery().get('identity_id') || undefined} />;

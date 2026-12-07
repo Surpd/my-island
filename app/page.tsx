@@ -79,9 +79,14 @@ type Homework = {
   alternate_link?: string | null;
   state?: string | null;
   course_title?: string | null;
+  subject?: string | null;
+  audience?: string | null;
+  materials?: Array<{ title?: string; url?: string; type?: string }>;
+  link?: string | null;
+  sync_state?: string | null;
 };
 type Submission = { external_course_id: string; external_coursework_id: string; state?: string; assigned_grade?: number | null; late?: boolean };
-type Coursework = { items: Homework[]; submissions?: Submission[] };
+type Coursework = { items: Homework[]; submissions?: Submission[]; classroom_state?: string | null; last_synced_at?: string | null };
 
 function homeworkKey(item: Homework | Submission) {
   return 'homework:' + (item.external_course_id || '') + ':' + item.external_coursework_id;
@@ -708,16 +713,17 @@ function TeacherSchedule({ schedule, dayModes, selectedDay, onDayChange, detailK
 
 
 
-function HomeworkRoom({ items, submissions, detailKey, open, filter, setFilter }: { items: Homework[]; submissions: Submission[]; detailKey: string | null; open: (key: string) => void; filter: string; setFilter: (value: string) => void }) {
+function HomeworkRoom({ items, submissions, detailKey, open, filter, setFilter, state }: { items: Homework[]; submissions: Submission[]; detailKey: string | null; open: (key: string) => void; filter: string; setFilter: (value: string) => void; state?: string | null }) {
   const selected = items.find(item => homeworkKey(item) === detailKey);
-  if (selected) return <div className="harbor-entry-detail"><h3>{selected.title}</h3><p>{[selected.course_title, formatDue(selected.due_at), courseworkStatus(selected, submissions)].filter(Boolean).join(' · ')}</p>
+  if (selected) return <div className="harbor-entry-detail"><h3>{selected.title}</h3><p>{[selected.course_title, selected.subject, selected.audience, formatDue(selected.due_at), courseworkStatus(selected, submissions)].filter(Boolean).join(' · ')}</p>
     {selected.description ? <p>{selected.description}</p> : null}
-    {selected.alternate_link && /^https:\/\//i.test(selected.alternate_link) ? <a href={selected.alternate_link} target="_blank" rel="noreferrer">Открыть в Classroom <ExternalLink size={15} /></a> : null}
+    {selected.materials?.length ? <div className="campus-classroom-materials"><strong>Материалы</strong>{selected.materials.map((material, index) => /^https:\/\//i.test(material.url || '') ? <a key={`${selected.external_coursework_id}:${index}`} href={material.url} target="_blank" rel="noreferrer" referrerPolicy="no-referrer"><FileText size={15} />{material.title || material.type || 'Открыть материал'}<ExternalLink size={13} /></a> : null)}</div> : null}
+    {(selected.alternate_link || selected.link) && /^https:\/\//i.test(selected.alternate_link || selected.link || '') ? <a href={selected.alternate_link || selected.link || undefined} target="_blank" rel="noreferrer" referrerPolicy="no-referrer">Открыть в Classroom <ExternalLink size={15} /></a> : null}
   </div>;
-  const visible = items.filter(item => (item.title + ' ' + (item.course_title || '')).toLocaleLowerCase('ru').includes(filter.toLocaleLowerCase('ru')));
+  const visible = items.filter(item => (item.title + ' ' + (item.course_title || '') + ' ' + (item.subject || '')).toLocaleLowerCase('ru').includes(filter.toLocaleLowerCase('ru')));
   return <>
     {items.length ? <input className="harbor-filter" aria-label="Поиск задания" placeholder="Поиск задания" type="search" value={filter} onChange={event => setFilter(event.target.value)} /> : null}
-    {visible.length ? <div className="harbor-entry-list">{visible.map(item => <button type="button" key={homeworkKey(item)} data-harbor-record={homeworkKey(item)} onClick={() => open(homeworkKey(item))}><span><strong>{item.title}</strong><small>{[item.course_title, formatDue(item.due_at), courseworkStatus(item, submissions)].filter(Boolean).join(' · ')}</small></span><ChevronRight size={17} aria-hidden="true" /></button>)}</div> : <EmptyState icon={BookOpen} title={items.length ? 'Задания не найдены' : 'Нет опубликованных заданий'} detail={items.length ? 'Измените поисковый запрос.' : 'Задания появятся после публикации в Classroom.'} />}
+    {visible.length ? <div className="harbor-entry-list">{visible.map(item => <button type="button" key={homeworkKey(item)} data-harbor-record={homeworkKey(item)} onClick={() => open(homeworkKey(item))}><span><strong>{item.title}</strong><small>{[item.course_title, item.subject, formatDue(item.due_at), courseworkStatus(item, submissions)].filter(Boolean).join(' · ')}</small></span><ChevronRight size={17} aria-hidden="true" /></button>)}</div> : <EmptyState icon={BookOpen} title={items.length ? 'Задания не найдены' : state === 'not_connected' ? 'Classroom не подключён' : state === 'unmapped' ? 'Курсы ещё не сопоставлены' : state === 'error' || state === 'partial_error' ? 'Не удалось обновить задания' : state === 'not_synced' ? 'Синхронизация ещё не выполнялась' : 'Нет опубликованных заданий'} detail={items.length ? 'Измените поисковый запрос.' : state === 'not_connected' ? 'Обратитесь к администратору школы.' : state === 'unmapped' ? 'Задания появятся после того, как администратор подтвердит аудитории курсов.' : state === 'error' || state === 'partial_error' ? 'Попробуйте обновить данные позже.' : state === 'not_synced' ? 'Данные появятся после первой синхронизации Classroom.' : 'Для ваших подтверждённых аудиторий заданий и материалов пока нет.'} />}
   </>;
 }
 
@@ -733,19 +739,6 @@ function campusGroupName(name: string, fallback = '') {
   const math = /^grade(\d+)-math-([a-z])$/i.exec(name);
   if (math) return math[1] + ' класс · Математика · группа ' + math[2].toUpperCase();
   return /^(grade\d+[:_-]|english:)/i.test(name) ? fallback || 'Школьная группа' : name || fallback;
-}
-
-function CourseRoom({ items, detailKey, open }: { items: Array<Record<string, unknown>>; detailKey: string | null; open: (key: string) => void }) {
-  const courses = [...new Map(items.map(item => [displayValue(item.external_course_id), item])).entries()].filter(([id]) => id);
-  const courseId = detailKey?.split(':')[1];
-  const selected = courses.find(([id]) => id === courseId)?.[1];
-  if (selected) return <div className="harbor-entry-detail">
-    <h3>{campusGroupName(displayValue(selected.title), 'Курс Classroom')}</h3>
-    <p>{[campusGroupName(displayValue(selected.group_name)), displayValue(selected.section)].filter(Boolean).join(' · ')}</p>
-    {selected.description ? <p>{displayValue(selected.description)}</p> : null}
-  </div>;
-  return courses.length ? <div className="harbor-entry-list">{courses.map(([id, item]) => <button type="button" key={id} data-harbor-record={'course:' + id} onClick={() => open('course:' + id)}><span><strong>{campusGroupName(displayValue(item.title), 'Курс Classroom')}</strong><small>{[campusGroupName(displayValue(item.group_name)), displayValue(item.section)].filter(Boolean).join(' · ')}</small></span><ChevronRight size={17} aria-hidden="true" /></button>)}</div> :
-    <EmptyState icon={BookOpen} title="Нет назначенных курсов" detail="Курсы Classroom появятся после привязки к вашим группам." />;
 }
 
 const groupTabs = ['overview', 'students', 'journal', 'analytics'] as const;
@@ -856,7 +849,7 @@ function CampusRoleApp({
   const studentToday = useCampusRequest<StudentToday>(teacher ? null : '/api/student/today?day=' + clock.day + '&summary_only=true', revision, onAccessError);
   const teacherHome = useCampusRequest<TeacherHome>(teacher ? '/api/teacher/home?day=' + clock.day + '&summary_only=true' : null, revision, onAccessError);
   const homework = useCampusRequest<Coursework>(!teacher && navigation.building === 'homework' ? '/api/student/homework' : null, revision, onAccessError);
-  const courses = useCampusRequest<{ items: Array<Record<string, unknown>> }>(teacher && (navigation.building === 'groups' || navigation.building === 'homeroom' || navigation.building === 'courses') ? '/api/teacher/courses' : null, revision, onAccessError);
+  const teacherClassroom = useCampusRequest<Coursework>(teacher && navigation.building === 'courses' ? '/api/teacher/classroom/items' : null, revision, onAccessError);
   const roleApi = useCallback(async function requestRoleData<T>(path: string, options?: RequestInit) {
     try { return await api<T>(path, options); }
     catch (error) {
@@ -901,7 +894,7 @@ function CampusRoleApp({
   const entries: Array<{ id: HarborBuilding; building: CampusBuilding; title: string; label?: string; icon: typeof Users }> = [
     { id: 'schedule', building: 'schedule', title: 'Расписание', icon: CalendarDays },
     { id: 'work', building: teacher ? 'groups' : 'homework', title: teacher ? 'Группы и журналы' : 'Домашние задания', label: teacher ? 'Группы' : 'Задания', icon: teacher ? Users : BookOpen },
-    { id: 'results', building: teacher ? 'courses' : 'grades', title: teacher ? 'Курсы Classroom' : 'Оценки', label: teacher ? 'Курсы' : undefined, icon: teacher ? BookOpen : BarChart3 },
+    { id: 'results', building: teacher ? 'courses' : 'grades', title: teacher ? 'Задания и материалы' : 'Оценки', label: teacher ? 'Задания' : undefined, icon: teacher ? BookOpen : BarChart3 },
     { id: 'news', building: 'information', title: 'Объявления', icon: Megaphone },
     { id: 'profile', building: 'profile', title: 'Профиль', icon: UserRound },
   ];
@@ -944,14 +937,14 @@ function CampusRoleApp({
   let room: React.ReactNode;
   if (section === 'schedule' || section === 'today') room = dayPanel;
   if (section === 'profile') room = profileRoom;
-  if (section === 'homework' && !teacher) room = <><SourceNotice source={homework} retry={onReload} />{homework.value ? <HomeworkRoom items={homeworkItems} submissions={homework.value.submissions || []} detailKey={detailKey} open={openDetail} filter={homeworkFilter} setFilter={setHomeworkFilter} /> : null}</>;
+  if (section === 'homework' && !teacher) room = <><SourceNotice source={homework} retry={onReload} />{homework.value ? <HomeworkRoom items={homeworkItems} submissions={homework.value.submissions || []} state={homework.value.classroom_state} detailKey={detailKey} open={openDetail} filter={homeworkFilter} setFilter={setHomeworkFilter} /> : null}</>;
   if (section === 'information') room = <><SourceNotice source={teacher ? teacherHome : studentToday} retry={onReload} />{teacherHome.value || studentToday.value ? <InformationRoom items={information} detailKey={detailKey} open={openDetail} /> : null}</>;
   if (section === 'groups' || section === 'homeroom') room = <>
     {section === 'groups' && !detailKey ? <div className="subtabs harbor-teacher-work-tabs" data-harbor-scroll-header>{(['groups', 'journals'] as const).map(tab => <button key={tab} type="button" aria-pressed={teacherWorkTab === tab} className={teacherWorkTab === tab ? 'is-active' : ''} onClick={() => setTeacherWorkTab(tab)}>{tab === 'groups' ? 'Мои группы' : 'Журналы'}</button>)}</div> : null}
     {section === 'groups' && teacherWorkTab === 'journals' ? teacherJournals : <>
-    <SourceNotice source={teacherHome} retry={onReload} />{teacherHome.value ? <GroupRoom groups={section === 'homeroom' ? confirmedHomeroom : assignments} courses={courses.value?.items || []} detailKey={detailKey} teachingRevision={revision} tabs={groupTabsState} onTabChange={(group, tab) => setGroupTabs(previous => ({ ...previous, [group]: tab }))} search={groupFilter} setSearch={setGroupFilter} open={openDetail} onAccessError={onAccessError} retry={onReload} /> : null}</>}
+    <SourceNotice source={teacherHome} retry={onReload} />{teacherHome.value ? <GroupRoom groups={section === 'homeroom' ? confirmedHomeroom : assignments} courses={[]} detailKey={detailKey} teachingRevision={revision} tabs={groupTabsState} onTabChange={(group, tab) => setGroupTabs(previous => ({ ...previous, [group]: tab }))} search={groupFilter} setSearch={setGroupFilter} open={openDetail} onAccessError={onAccessError} retry={onReload} /> : null}</>}
   </>;
-  if (section === 'courses' && teacher) room = <><SourceNotice source={courses} retry={onReload} />{courses.value ? <CourseRoom items={courses.value.items || []} detailKey={detailKey} open={openDetail} /> : null}</>;
+  if (section === 'courses' && teacher) room = <><SourceNotice source={teacherClassroom} retry={onReload} />{teacherClassroom.value ? <HomeworkRoom items={teacherClassroom.value.items || []} submissions={[]} state={teacherClassroom.value.classroom_state} detailKey={detailKey} open={openDetail} filter={homeworkFilter} setFilter={setHomeworkFilter} /> : null}</>;
   if (section === 'grades') room = teacher ? teacherJournals : <StudentRoleJournals api={roleApi} revision={revision} selectedPeriod={journalPeriod} onPeriodChange={setJournalPeriod} selectedKey={detailKey} onOpenDetail={openDetail} onBackFromDetail={back} />;
   const title = settings ? 'Настройки' : section === 'directory' ? 'Места острова' : section === 'today' ? 'Сегодня' : selected?.title || (section === 'grades' && teacher ? 'Журналы' : '');
   const openLesson = (lesson: HarborLesson) => {

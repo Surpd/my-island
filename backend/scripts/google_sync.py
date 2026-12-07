@@ -7,10 +7,9 @@ from pathlib import Path
 
 from backend.config import get_settings
 from backend.database import Database
-from backend.services.google_classroom_sync import sync_classroom_course
-from backend.services.google_live import GoogleLiveClient, GoogleLiveError, GoogleTokenStore
+from backend.services.google_live import GoogleLiveError, GoogleTokenStore, load_google_client
 from backend.services.google_oauth import google_config
-from backend.services.google_sync_service import refresh_teacher_directory, refresh_teacher_directory_dry_run, refresh_teacher_directory_reconciliation_apply
+from backend.services.google_sync_service import refresh_classroom, refresh_teacher_directory, refresh_teacher_directory_dry_run, refresh_teacher_directory_reconciliation_apply
 
 
 def run(write: bool, teacher_directory: bool = False, teacher_directory_dry_run: bool = False, teacher_directory_reconcile_apply: bool = False, report_path: str | None = None, json_path: str | None = None) -> int:
@@ -39,35 +38,19 @@ def run(write: bool, teacher_directory: bool = False, teacher_directory_dry_run:
         database = Database(settings.database_path, settings.database_url)
         print(json.dumps(refresh_teacher_directory(database, settings), ensure_ascii=False))
         return 0
-    store = GoogleTokenStore()
-    token = store.load()
-    if not token or not token.get("refresh_token"):
-        raise GoogleLiveError("Stored Google refresh token is required")
-    client = GoogleLiveClient(google_config(settings), token, store)
-    account = client.userinfo()
-    teacher_account = str(account.get("email", "")).strip()
-    if not teacher_account:
-        raise GoogleLiveError("Google userinfo did not return an email")
-
-    courses = client.classroom_courses_for_teacher()
-    course_id = settings.google_classroom_course_id or "800979670564"
-    course = next((item for item in courses if item.get("id") == course_id), None)
-    if course is None:
-        raise GoogleLiveError(f"Configured Classroom course {course_id} was not found for the teacher account")
-
-    if not write:
-        print(json.dumps({"mode": "dry_run", "schedule": "canonical_pipeline_pending_reconciliation", "course_id": course_id, "course_name": course.get("name")}, ensure_ascii=False))
-        return 0
-
     database = Database(settings.database_path, settings.database_url)
-    classroom_counts = sync_classroom_course(database, client, course, teacher_account=teacher_account)
-    print(json.dumps({
-        "mode": "write",
-        "schedule": "canonical_pipeline_pending_reconciliation",
-        "classroom_course_id": course_id,
-        "classroom_course_name": course.get("name"),
-        "classroom": classroom_counts,
-    }, ensure_ascii=False))
+    if not write:
+        store = GoogleTokenStore(database=database if settings.database_url else None,
+                                 encryption_key=settings.google_oauth_token_encryption_key,
+                                 credential_key="classroom")
+        client, teacher_account = load_google_client(google_config(settings), store, settings.google_oauth_allowed_email)
+        courses = client.classroom_courses()
+        print(json.dumps({"mode": "dry_run", "account": teacher_account, "course_count": len(courses),
+                          "courses": [{"id": item.get("id"), "name": item.get("name"), "state": item.get("courseState")}
+                                      for item in courses]}, ensure_ascii=False))
+        return 0
+    result = refresh_classroom(database, settings)
+    print(json.dumps({"mode": "write", "classroom": result}, ensure_ascii=False, default=str))
     return 0
 
 

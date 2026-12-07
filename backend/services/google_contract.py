@@ -11,8 +11,9 @@ GOOGLE_IDENTITY_SCOPES = (
     "email",
 )
 CLASSROOM_READ_SCOPES = (
+    "https://www.googleapis.com/auth/classroom.rosters.readonly",
     "https://www.googleapis.com/auth/classroom.courses.readonly",
-    "https://www.googleapis.com/auth/classroom.student-submissions.students.readonly",
+    "https://www.googleapis.com/auth/classroom.coursework.students.readonly",
     "https://www.googleapis.com/auth/classroom.courseworkmaterials.readonly",
 )
 CLASSROOM_COURSEWORK_SCOPES = (
@@ -40,7 +41,8 @@ class GoogleIntegrationConfig:
 
     @property
     def classroom_ready(self) -> bool:
-        return bool(self.oauth_ready and self.classroom_course_id)
+        # Discovery is school-wide and does not require a configured course ID.
+        return self.oauth_ready
 
     @property
     def redirect_uri_example(self) -> str:

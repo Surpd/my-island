@@ -350,3 +350,6 @@
 .harbor-profile-summary details { margin-top: 6px; color: var(--harbor-muted); }
 .harbor-profile-summary summary { padding-block: 10px; cursor: pointer; color: var(--harbor-accent); }
 .harbor-profile-summary ul { margin: 0; padding-inline-start: 1.4em; }
+.campus-classroom-materials { display: grid; gap: 8px; margin: 14px 0; }
+.campus-classroom-materials > strong { color: var(--ink); font-size: 13px; }
+.campus-classroom-materials > a { display: inline-flex; align-items: center; gap: 7px; width: fit-content; max-width: 100%; color: var(--teal); font-size: 13px; overflow-wrap: anywhere; }

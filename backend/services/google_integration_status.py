@@ -50,17 +50,21 @@ def classroom_status(settings, database):
               "reconnect_available": bool(google_config(settings).oauth_ready and settings.google_oauth_token_encryption_key),
               "message": "Подключите Google Classroom."}
     try:
-        store = GoogleTokenStore(database=database, encryption_key=settings.google_oauth_token_encryption_key)
+        store = GoogleTokenStore(database=database, encryption_key=settings.google_oauth_token_encryption_key, credential_key="classroom")
         client, account = load_google_client(google_config(settings), store, settings.google_oauth_allowed_email)
         result["account_email"] = account
         granted = set(str(client.token.get("scope") or "").split())
         if not set(CLASSROOM_READ_SCOPES).issubset(granted):
             result.update(status="insufficient_permissions", message="Недостаточно разрешений Google Classroom.")
         else:
-            client.classroom_courses_for_teacher()
+            client.classroom_courses()
             result.update(status="connected", message="Google Classroom доступен.")
     except GoogleApiError as error:
-        if error.error_code != "invalid_grant":
+        if error.error_code == "invalid_grant":
+            result.update(status="reauthorization_required", message="Доступ Google Classroom отозван. Переподключите школьный аккаунт.")
+        elif error.status == 403 and error.reason == "insufficientPermissions":
+            result.update(status="insufficient_permissions", message="У аккаунта нет необходимых разрешений Classroom.")
+        else:
             result.update(status="temporary_error", message="Google Classroom временно недоступен.")
     except GoogleLiveError:
         pass

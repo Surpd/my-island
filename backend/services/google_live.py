@@ -89,10 +89,13 @@ def _request_json(request: Request) -> dict[str, Any]:
 class GoogleTokenStore:
     """Google token storage for local tooling and encrypted production persistence."""
 
-    def __init__(self, path: str | Path = "data/google-oauth-token.json", *, database: Database | None = None, encryption_key: str = "") -> None:
-        self.path = Path(path)
+    def __init__(self, path: str | Path = "data/google-oauth-token.json", *, database: Database | None = None, encryption_key: str = "", credential_key: str = "primary") -> None:
+        if credential_key not in {"primary", "classroom"}:
+            raise ValueError("Unknown Google credential key")
+        self.path = Path(path) if credential_key == "primary" else Path(path).with_name("google-classroom-oauth-token.json")
         self.database = database
         self.encryption_key = encryption_key
+        self.credential_key = credential_key
 
     def _fernet(self):
         if not self.encryption_key:
@@ -106,7 +109,8 @@ class GoogleTokenStore:
 
     def load(self) -> dict[str, Any] | None:
         if self.database:
-            stored = self.database.get_google_oauth_credential()
+            stored = (self.database.get_classroom_oauth_credential() if self.credential_key == "classroom"
+                      else self.database.get_google_oauth_credential())
             if stored:
                 try:
                     payload = json.loads(self._fernet().decrypt(str(stored["token_ciphertext"]).encode("ascii")).decode("utf-8"))
@@ -119,14 +123,16 @@ class GoogleTokenStore:
                 return payload
             # A configured refresh token is an explicit one-time bootstrap path.
             # Do not consult Render's ephemeral filesystem when Postgres is the store.
-            refresh_token_value = os.getenv("GOOGLE_OAUTH_REFRESH_TOKEN")
+            refresh_token_value = os.getenv("GOOGLE_CLASSROOM_OAUTH_REFRESH_TOKEN") if self.credential_key == "classroom" else os.getenv("GOOGLE_OAUTH_REFRESH_TOKEN")
             if refresh_token_value:
-                return {"refresh_token": refresh_token_value, "scope": os.getenv("GOOGLE_OAUTH_GRANTED_SCOPES", "")}
+                scope_name = "GOOGLE_CLASSROOM_OAUTH_GRANTED_SCOPES" if self.credential_key == "classroom" else "GOOGLE_OAUTH_GRANTED_SCOPES"
+                return {"refresh_token": refresh_token_value, "scope": os.getenv(scope_name, "")}
             return None
         if not self.path.exists():
-            refresh_token_value = os.getenv("GOOGLE_OAUTH_REFRESH_TOKEN")
+            refresh_token_value = os.getenv("GOOGLE_CLASSROOM_OAUTH_REFRESH_TOKEN") if self.credential_key == "classroom" else os.getenv("GOOGLE_OAUTH_REFRESH_TOKEN")
             if refresh_token_value:
-                return {"refresh_token": refresh_token_value, "scope": os.getenv("GOOGLE_OAUTH_GRANTED_SCOPES", "")}
+                scope_name = "GOOGLE_CLASSROOM_OAUTH_GRANTED_SCOPES" if self.credential_key == "classroom" else "GOOGLE_OAUTH_GRANTED_SCOPES"
+                return {"refresh_token": refresh_token_value, "scope": os.getenv(scope_name, "")}
             return None
         try:
             payload = json.loads(self.path.read_text(encoding="utf-8"))
@@ -139,12 +145,16 @@ class GoogleTokenStore:
     def save(self, token: dict[str, Any], *, updated_by: Any = None, account_email: str | None = None) -> None:
         if self.database:
             ciphertext = self._fernet().encrypt(json.dumps(token, sort_keys=True).encode("utf-8")).decode("ascii")
-            previous = self.database.get_google_oauth_credential() or {}
+            previous = (self.database.get_classroom_oauth_credential() if self.credential_key == "classroom"
+                        else self.database.get_google_oauth_credential()) or {}
             scopes = str(token.get("scope") or previous.get("granted_scopes") or "")
             email = str(account_email or token.get("google_account_email") or previous.get("account_email") or "")
             if not email:
                 raise GoogleLiveError("Google account email is required to save the token")
-            self.database.save_google_oauth_credential(ciphertext, email, scopes, updated_by)
+            if self.credential_key == "classroom":
+                self.database.save_classroom_oauth_credential(ciphertext, email, scopes, updated_by)
+            else:
+                self.database.save_google_oauth_credential(ciphertext, email, scopes, updated_by)
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.path.with_suffix(".tmp")
@@ -157,7 +167,8 @@ class GoogleTokenStore:
 
     def has_refresh_token(self) -> bool:
         if self.database:
-            stored = self.database.get_google_oauth_credential()
+            stored = (self.database.get_classroom_oauth_credential() if self.credential_key == "classroom"
+                      else self.database.get_google_oauth_credential())
             return bool(stored and stored.get("token_ciphertext"))
         token = self.load()
         return bool(token and token.get("refresh_token"))
@@ -305,10 +316,17 @@ class GoogleLiveClient:
         return result
 
     def classroom_courses_for_teacher(self) -> list[dict[str, Any]]:
+        """Backward-compatible active-course list for older command-line tools."""
+        return self.classroom_courses(course_states=("ACTIVE",), teacher_id="me")
+
+    def classroom_courses(self, *, course_states: tuple[str, ...] = ("ACTIVE", "ARCHIVED", "PROVISIONED", "DECLINED", "SUSPENDED"), teacher_id: str | None = "me") -> list[dict[str, Any]]:
+        """List all accessible courses, following every Classroom API page."""
         courses: list[dict[str, Any]] = []
         page_token: str | None = None
         while True:
-            params = {"pageSize": "100", "teacherId": "me", "courseStates": "ACTIVE"}
+            params: dict[str, str | list[str]] = {"pageSize": "100", "courseStates": list(course_states)}
+            if teacher_id:
+                params["teacherId"] = teacher_id
             if page_token:
                 params["pageToken"] = page_token
             payload = self.get("https://classroom.googleapis.com/", "v1/courses", params)

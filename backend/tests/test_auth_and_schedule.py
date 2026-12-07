@@ -7,7 +7,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlparse
 
 from backend.database import Database
 from backend.config import Settings
@@ -52,6 +52,26 @@ class AuthTests(unittest.TestCase):
         self.assertIn("login_hint=antischool.island%40gmail.com", ordinary)
         self.assertNotIn("prompt=consent", ordinary)
         self.assertIn("prompt=consent", build_google_authorization_url(settings, "state", prompt="consent"))
+        classroom = parse_qs(urlparse(build_google_authorization_url(settings, "state", integration="classroom")).query)
+        self.assertIn("https://www.googleapis.com/auth/classroom.courses.readonly", classroom["scope"][0])
+        self.assertIn("https://www.googleapis.com/auth/classroom.rosters.readonly", classroom["scope"][0])
+        self.assertNotIn("spreadsheets", classroom["scope"][0])
+        sheets = parse_qs(urlparse(ordinary).query)
+        self.assertNotIn("classroom.", sheets["scope"][0])
+
+    def test_classroom_token_is_stored_separately_from_sheets_oauth(self):
+        from cryptography.fernet import Fernet
+
+        with tempfile.TemporaryDirectory() as directory:
+            database = Database(os.path.join(directory, "google.db"))
+            database.initialize()
+            key = Fernet.generate_key().decode("ascii")
+            sheets = GoogleTokenStore(database=database, encryption_key=key)
+            classroom = GoogleTokenStore(database=database, encryption_key=key, credential_key="classroom")
+            sheets.save({"refresh_token": "sheets-refresh", "scope": "sheets"}, account_email="antischool.island@gmail.com")
+            classroom.save({"refresh_token": "classroom-refresh", "scope": "classroom"}, account_email="antischool.island@gmail.com")
+            self.assertEqual(sheets.load()["refresh_token"], "sheets-refresh")
+            self.assertEqual(classroom.load()["refresh_token"], "classroom-refresh")
 
     def test_google_refresh_preserves_rotated_credentials_in_database(self):
         from cryptography.fernet import Fernet
@@ -254,7 +274,7 @@ class ScheduleTests(unittest.TestCase):
 
 
 class ClassroomSyncTests(unittest.TestCase):
-    def test_classroom_sync_requires_explicit_internal_mapping(self):
+    def test_discovery_does_not_grant_an_audience(self):
         class EmptyClient:
             def coursework(self, course_id):
                 return []
@@ -268,8 +288,11 @@ class ClassroomSyncTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             database = Database(os.path.join(directory, "test.db"))
             database.initialize()
-            with self.assertRaisesRegex(ValueError, "explicit internal group mapping"):
-                sync_classroom_course(database, EmptyClient(), {"id": "course-1", "name": "Новый курс"}, teacher_account="teacher@example.test")
+            database.upsert_discovered_classroom_course({"external_id": "course-1", "title": "Новый курс", "state":"ACTIVE"})
+            row = database.list_classroom_courses()[0]
+            self.assertFalse(row["enabled"])
+            self.assertIsNone(row["audience_rule"])
+
 
     def test_classroom_sync_is_idempotent_and_keeps_materials_separate(self):
         class FakeClient:
@@ -277,7 +300,7 @@ class ClassroomSyncTests(unittest.TestCase):
                 return [{"id": "cw-1", "title": "Домашнее задание", "materials": [{"link": {"url": "https://example.test/task"}}], "state": "PUBLISHED", "maxPoints": 5}]
 
             def coursework_materials(self, course_id):
-                return [{"id": "material-1", "title": "Памятка", "materials": [{"link": {"url": "https://example.test/guide", "text": "Гайд"}}]}]
+                return [{"id": "material-1", "title": "Памятка", "state": "PUBLISHED", "materials": [{"link": {"url": "https://example.test/guide", "text": "Гайд"}}]}]
 
             def student_submissions(self, course_id, coursework_id):
                 return [{"id": "submission-1", "userId": "student-1", "state": "TURNED_IN", "assignedGrade": 5}]
@@ -294,42 +317,9 @@ class ClassroomSyncTests(unittest.TestCase):
             self.assertEqual(first, second)
             with database.connection() as connection:
                 self.assertEqual(connection.execute("SELECT COUNT(*) FROM classroom_courses").fetchone()[0], 1)
-                self.assertEqual(connection.execute("SELECT COUNT(*) FROM classroom_coursework").fetchone()[0], 1)
+                self.assertEqual(connection.execute("SELECT COUNT(*) FROM classroom_coursework").fetchone()[0], 2)
                 self.assertEqual(connection.execute("SELECT COUNT(*) FROM classroom_coursework_materials").fetchone()[0], 2)
-                self.assertEqual(connection.execute("SELECT COUNT(*) FROM classroom_student_submissions").fetchone()[0], 1)
-
-    def test_student_reads_only_assigned_published_work_and_final_submission_data(self):
-        class FakeClient:
-            def coursework(self, course_id):
-                return [
-                    {"id": f"{course_id}-published", "title": "Published", "state": "PUBLISHED"},
-                    {"id": f"{course_id}-draft", "title": "Draft", "state": "DRAFT"},
-                ]
-
-            def coursework_materials(self, course_id):
-                return []
-
-            def student_submissions(self, course_id, coursework_id):
-                return [{"id": f"{course_id}-{coursework_id}", "userId": "student-1", "state": "RETURNED",
-                         "assignedGrade": 0, "draftGrade": 9}]
-
-        with tempfile.TemporaryDirectory() as directory:
-            database = Database(os.path.join(directory, "test.db"))
-            database.initialize()
-            student = database.create_identity("student", "Student One", "9-В")
-            assigned = database.create_group("Math", "subject_group")
-            unassigned = database.create_group("Physics", "subject_group")
-            with database.connection() as connection:
-                database.execute(connection, "INSERT INTO memberships(identity_id,group_id,member_role,source,active) VALUES (?,?, 'student', 'test', TRUE)",
-                                 (student["id"], assigned["id"]))
-            for external_id, group in (("math", assigned), ("physics", unassigned)):
-                sync_classroom_course(database, FakeClient(), {"id": external_id, "name": external_id},
-                    teacher_account="teacher@example.test", identity_map={"student-1": student["id"]}, group_id=group["id"])
-            user_id = f"identity:{student['id']}"
-            work = [dict(row) for row in database.list_classroom_coursework_for_user(user_id)]
-            submissions = [dict(row) for row in database.list_classroom_submissions_for_user(user_id)]
-            self.assertEqual([(item["external_course_id"], item["external_coursework_id"]) for item in work], [("math", "math-published")])
-            self.assertEqual(submissions, [{"external_course_id": "math", "external_coursework_id": "math-published", "assigned_grade": 0, "late": None, "state": "RETURNED"}])
+                self.assertEqual(connection.execute("SELECT COUNT(*) FROM classroom_student_submissions").fetchone()[0], 0)
 
     def test_existing_classroom_mapping_cannot_be_reassigned_by_sync(self):
         class EmptyClient:
@@ -353,41 +343,10 @@ class ClassroomSyncTests(unittest.TestCase):
                 mapped_group_id = connection.execute("SELECT group_id FROM classroom_courses WHERE external_course_id = 'course-1'").fetchone()[0]
             self.assertEqual(mapped_group_id, first_group["id"])
 
-    def test_unmapped_submission_is_audited_without_exposing_student_data(self):
-        class FakeClient:
-            def coursework(self, course_id):
-                return [{"id": "cw-1", "title": "Домашнее задание", "materials": []}]
-
-            def coursework_materials(self, course_id):
-                return []
-
-            def student_submissions(self, course_id, coursework_id):
-                return [{"id": "submission-unknown", "userId": "google-user-unknown", "state": "TURNED_IN"}]
-
-        with tempfile.TemporaryDirectory() as directory:
-            database = Database(os.path.join(directory, "test.db"))
-            database.initialize()
-            group = database.create_group("9-C Математика", "class")
-            counts = sync_classroom_course(
-                database,
-                FakeClient(),
-                {"id": "course-1", "name": "9-C Математика"},
-                teacher_account="teacher@example.test",
-                identity_map={},
-                group_id=group["id"],
-            )
-            self.assertEqual(counts["unmapped_submissions"], 1)
-            self.assertEqual(counts["student_submissions"], 0)
-            with database.connection() as connection:
-                self.assertEqual(connection.execute("SELECT COUNT(*) FROM classroom_student_submissions").fetchone()[0], 0)
-                audit = connection.execute("SELECT action, details FROM audit_log WHERE action = 'classroom_submission.unmapped'").fetchone()
-                self.assertIsNotNone(audit)
-                self.assertIn("submission-unknown", audit[1])
-
     def test_classroom_read_failure_preserves_previous_snapshot(self):
         class WorkingClient:
             def coursework(self, course_id):
-                return [{"id": "cw-1", "title": "Старое задание", "materials": []}]
+                return [{"id": "cw-1", "title": "Старое задание", "state":"PUBLISHED", "materials": []}]
 
             def coursework_materials(self, course_id):
                 return []

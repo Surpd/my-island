@@ -12,7 +12,9 @@ from backend.services.directory_revisions import directory_import_connection
 from backend.config import Settings
 from backend.database import Database
 from backend.services.google_classroom_sync import sync_classroom_course
-from backend.services.google_live import GoogleLiveClient, GoogleLiveError, GoogleTokenStore, load_google_client
+from backend.services.google_classroom_sync import normalize_course
+from backend.services.classroom_roster import cached_roster, load_directory
+from backend.services.google_live import GoogleApiError, GoogleLiveClient, GoogleLiveError, GoogleTokenStore, load_google_client
 from backend.services.google_oauth import google_config
 from backend.services.journal_group_labels import JournalGroupLabelConflict
 from backend.services.journal_import import (DuplicateJournalStudentRows, classify_journal_values,
@@ -183,15 +185,83 @@ def _reconciliation_inputs(database: Database, connection: Any) -> tuple[list[di
     return teachers, groups, current_assignments, canonical_subjects
 
 
-def refresh_classroom(database: Database, settings: Settings) -> dict[str, Any]:
-    store = GoogleTokenStore(database=database, encryption_key=settings.google_oauth_token_encryption_key)
-    client, teacher_account = load_google_client(google_config(settings), store, settings.google_oauth_allowed_email)
-    courses = client.classroom_courses_for_teacher()
-    course_id = settings.google_classroom_course_id or "800979670564"
-    course = next((item for item in courses if item.get("id") == course_id), None)
-    if course is None:
-        raise GoogleLiveError(f"Configured Classroom course {course_id} was not found for the teacher account")
-    return {"course_id": course_id, "course_name": course.get("name"), "counts": sync_classroom_course(database, client, course, teacher_account=teacher_account)}
+def refresh_classroom(database: Database, settings: Settings, course_ids: list[str] | None = None) -> dict[str, Any]:
+    with database.classroom_sync_lock() as available:
+        if not available:
+            return {"status": "already_running", "discovery": {"discovered": 0}, "items": [], "synced": 0, "failed": 0}
+        return _refresh_classroom_locked(database, settings, course_ids)
+
+
+def _refresh_classroom_locked(database: Database, settings: Settings, course_ids: list[str] | None = None) -> dict[str, Any]:
+    try:
+        store = GoogleTokenStore(database=database, encryption_key=settings.google_oauth_token_encryption_key, credential_key="classroom")
+        client, teacher_account = load_google_client(google_config(settings), store, settings.google_oauth_allowed_email)
+        courses = client.classroom_courses()
+    except Exception as error:
+        message = "Classroom authorization expired; reconnect the school account" if isinstance(error, GoogleApiError) and error.error_code == "invalid_grant" else "Google Classroom is temporarily unavailable; the previous snapshots are retained"
+        for row in database.list_classroom_courses(enabled_only=True):
+            if row["connection_status"] not in {"disconnected", "access_lost", "archived"}:
+                database.set_classroom_sync_status(row["id"], "error", message)
+        database.record_audit_event("classroom_sync.failed", "classroom_sync", {"error": message})
+        if isinstance(error, GoogleLiveError):
+            raise
+        raise GoogleLiveError(message) from error
+    prior_rows = database.list_classroom_courses(enabled_only=False)
+    prior_source = {str(row["external_course_id"]): row["raw_source"] for row in prior_rows}
+    directory = load_directory(database)
+    discovered_by_id: dict[str, dict[str, Any]] = {}
+    for raw_course in courses:
+        course_state = str(raw_course.get("courseState") or "ACTIVE")
+        course = (cached_roster(client, raw_course, directory, prior_source.get(str(raw_course.get("id", ""))))
+                  if course_state == "ACTIVE" else raw_course)
+        normalized = normalize_course(course)
+        if not normalized["external_id"] or not normalized["title"]:
+            continue
+        database.upsert_discovered_classroom_course(normalized, teacher_account)
+        discovered_by_id[normalized["external_id"]] = course
+
+    rows = database.list_classroom_courses(enabled_only=True)
+    requested = {str(item) for item in (course_ids or [])}
+    outcomes: list[dict[str, Any]] = []
+    for row in rows:
+        external_id = str(row["external_course_id"])
+        course = discovered_by_id.get(external_id)
+        if course is None:
+            database.set_classroom_sync_status(row["id"], "access_lost", "Course is no longer available to the school account")
+            outcomes.append({"course_id": external_id, "status": "access_lost"})
+            continue
+        if requested and str(row["id"]) not in requested and external_id not in requested:
+            continue
+        course_state = str(course.get("courseState") or "ACTIVE")
+        if course_state == "ARCHIVED":
+            database.set_classroom_sync_status(row["id"], "archived", None)
+            outcomes.append({"course_id": external_id, "status": "archived"})
+            continue
+        if course_state != "ACTIVE":
+            status = "access_lost" if course_state in {"DECLINED", "SUSPENDED"} else "discovered"
+            if status == "access_lost":
+                database.set_classroom_sync_status(row["id"], status, "Course is not active for the school account")
+            outcomes.append({"course_id": external_id, "status": status})
+            continue
+        try:
+            counts = sync_classroom_course(database, client, course, teacher_account=teacher_account)
+            database.set_classroom_sync_status(row["id"], "synced", None)
+            outcomes.append({"course_id": external_id, "status": "success", "counts": counts})
+        except Exception as error:
+            # Keep provider payloads out of audit records and return only safe diagnostics.
+            status = "access_lost" if isinstance(error, GoogleApiError) and error.status in {403, 404} else "error"
+            message = ("Course is no longer available to the school account" if status == "access_lost" else
+                       "Google temporarily rejected the course read" if isinstance(error, GoogleLiveError) else
+                       "Course snapshot could not be updated")
+            database.set_classroom_sync_status(row["id"], status, message)
+            database.record_audit_event("classroom_sync.failed", "classroom_sync", {"course_id": external_id, "error": message})
+            outcomes.append({"course_id": external_id, "status": status, "message": message})
+
+    summary = {"discovery": {"discovered": len(discovered_by_id)}, "items": outcomes,
+               "synced": sum(item["status"] == "success" for item in outcomes),
+               "failed": sum(item["status"] in {"error", "access_lost"} for item in outcomes)}
+    database.record_audit_event("classroom_sync.run", "classroom_sync", {key: value for key, value in summary.items() if key != "items"})
+    return summary
 
 
 def refresh_journal(database: Database, settings: Settings, grade: int = 9, subject: str = "Математика", sheet_id: int | str | None = None, *, spreadsheet_id: str | None = None) -> dict[str, Any]:

@@ -2,20 +2,9 @@
 
 ## Google OAuth
 
-The technical account is `antischool.island@gmail.com`. A local read-only smoke runner performs one consent, callback/code exchange, account verification, token persistence under ignored `data/`, and Sheets/Classroom reads. Normal runs reuse the stored refresh token; `--reauthorize` is the explicit escape hatch. It does not write Google or database data.
+Classroom uses the school co-teacher account `antischool.island@gmail.com`. Connect it from the Classroom card under Settings. An encrypted Classroom credential is separate from the Sheets service account. Classroom reads courses, rosters, coursework and materials. Campus reads the local snapshot using current school access rules.
 
-Create a Google Cloud OAuth client of type **Web application** when ready. Configure this exact local redirect URI:
-
-`http://localhost:8000/api/integrations/google/callback`
-
-The first read-only consent request should use only:
-
-- `https://www.googleapis.com/auth/spreadsheets.readonly` for schedule and current 2026/27 journal spreadsheets;
-- `https://www.googleapis.com/auth/classroom.courses.readonly`;
-- `https://www.googleapis.com/auth/classroom.coursework.students.readonly`;
-- `https://www.googleapis.com/auth/classroom.student-submissions.students.readonly`.
-
-The Classroom scopes are for the teacher account’s courses, coursework and student submissions. `openid` and `email` are included only to verify the authorized technical account. Do not replace this with a service account. Run `python -m backend.scripts.google_oauth_smoke` for a fresh consent flow, or add `--reuse` to use the ignored local refresh token. Google calls remain outside Student/Teacher request handlers; schedule, Classroom, and journal importers normalize a complete snapshot before transactional database replacement. No Google writes are implemented.
+For an aggregate read-only Classroom check, run `python -m backend.scripts.classroom_access_check` from the workspace with the local school OAuth credential. For local consent with a localhost callback use `python -m backend.scripts.google_oauth_smoke --reauthorize`. For Sheets diagnostics and rollout use [the Sheets service account guide](google-sheets-service-account-rollout.md).
 
 Current journal sync uses the separate 2026/27 grade spreadsheets recorded in the project context. Grade 9 Mathematics is normalized into `journal_sources`, `journal_assessments`, `journal_students`, and `journal_results`; the roster is usable even when `identity_id` is null. Its confirmed canonical instructional groups are A/B/C. Legacy `9-1`/`9-2`/`9-3` source markers normalize to A/B/C in the bounded compatibility path; base class, Classroom course, and exam track remain separate optional mapping fields.
 
@@ -37,4 +26,4 @@ The admin Settings page can start a Google OAuth reconnect. For a hosted deploym
 - Generate one Fernet key with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` and store it as the Render secret `GOOGLE_OAUTH_TOKEN_ENCRYPTION_KEY`. Keep this key stable: it is required to decrypt the token stored in Postgres.
 - Set `GOOGLE_OAUTH_ALLOWED_EMAIL` to the exact school Google account and apply migration `032_google_oauth_self_service.sql`.
 
-The callback validates the one-time state, expected account, Sheets read scope, and access to the configured spreadsheet before replacing the stored credential. It stores the complete token response encrypted in Postgres; refresh tokens never pass through frontend JavaScript or appear in API responses. Existing environment/file tokens remain a fallback until a DB credential is saved. Google OAuth Testing mode still applies Google's token-expiry policy; this flow makes renewal self-service but cannot bypass Google's publishing/verification requirements.
+The callback validates one-time state and school account, checks the permissions for the chosen integration and encrypts the credential on the server. Classroom requires migration 062. See [production OAuth configuration](google-oauth-production-checklist.md) for Google's publishing and consent requirements.

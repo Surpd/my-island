@@ -1,0 +1,114 @@
+"""Build the admin course catalog and its local evidence in bounded SQL reads."""
+
+import json
+from collections import defaultdict
+
+from backend.database import _schedule_grade
+from backend.services.classroom_feed import object_value
+from backend.services.classroom_matching import normalized, suggest_audience
+from backend.services.classroom_snapshot import safe_url
+
+
+def classroom_catalog(db):
+    with db.connection() as conn:
+
+        def rows(sql):
+            return [dict(row) for row in db.execute(conn, sql)]
+
+        groups = rows(
+            "SELECT id,name,display_name,group_type,subject,exam_track,subject_subgroup,base_class_name FROM groups WHERE archived_at IS NULL AND canonical IS TRUE"
+        )
+        enrolled = defaultdict(set)
+        valid = """active IS TRUE AND (valid_from IS NULL OR valid_from<=CURRENT_DATE)
+                   AND (valid_until IS NULL OR valid_until>=CURRENT_DATE)"""
+        for r in rows("SELECT identity_id,group_id FROM memberships WHERE " + valid):
+            enrolled[str(r["group_id"])].add(str(r["identity_id"]))
+        overrides = rows("SELECT identity_id,group_id,action FROM membership_overrides WHERE " + valid)
+        for action in ("include", "exclude"):
+            for r in overrides:
+                if r["action"] == action:
+                    members = enrolled[str(r["group_id"])]
+                    (members.add if action == "include" else members.discard)(str(r["identity_id"]))
+        assigned = defaultdict(set)
+        for r in rows(
+            "SELECT teacher_identity_id,group_id FROM teacher_assignments WHERE group_id IS NOT NULL AND "
+            + valid
+        ):
+            assigned[str(r["group_id"])].add(str(r["teacher_identity_id"]))
+        students = rows("SELECT id,class_name FROM identities WHERE status='active' AND kind='student'")
+    grades = defaultdict(set)
+    everyone = {str(r["id"]) for r in students}
+    for r in students:
+        grades[_schedule_grade(r["class_name"])].add(str(r["id"]))
+    for g in groups:
+        gid = str(g["id"])
+        g.update(members=enrolled[gid] & everyone, teacher_ids=assigned[gid])
+    catalog = [dict(row) for row in db.list_classroom_courses()]
+    history = defaultdict(dict)
+    for c in catalog:
+        if c.get("mapping_source") == "manual" and c.get("audience_rule") and c.get("enabled"):
+            rule = object_value(c["audience_rule"])
+            history[normalized(c["title"])][json.dumps([rule, c["subject"]], sort_keys=True)] = (
+                rule,
+                c["subject"],
+            )
+    for c in catalog:
+        rule = object_value(c.pop("audience_rule", None))
+        source = object_value(c.pop("raw_source", None))
+        status = c["connection_status"]
+        evidence = {} if source.get("roster_unavailable") else source
+        c["suggestion"] = None
+        if (
+            not rule
+            and not c["enabled"]
+            and status not in {"disconnected", "access_lost"}
+            and c["external_state"] == "ACTIVE"
+        ):
+            c["suggestion"] = suggest_audience({**c, **evidence}, groups, history)
+        suggested = c["suggestion"] or {}
+        target = rule or suggested.get("audience") or {}
+        members = everyone.copy() if target.get("kind") == "all_students" else set()
+        for grade in target.get("grade_levels", []):
+            members.update(grades[str(grade)])
+        for gid in target.get("group_ids", []):
+            members.update(enrolled[str(gid)])
+        for gid in target.get("exclude_group_ids", []):
+            members.difference_update(enrolled[str(gid)])
+        members &= everyone
+        roster = set(evidence.get("matched_student_ids", []))
+        count = evidence.get("student_count")
+        if suggested and count is not None and (len(members) != count or not roster.issubset(members)):
+            suggested.update(confidence="needs_review", needs_review=True)
+            reason = "Составы требуют проверки"
+            if reason not in suggested["reasons"]:
+                suggested["reasons"].append(reason)
+                suggested["reason"] = " · ".join(suggested["reasons"])
+        c["audience"] = rule or None
+        c["roster_discrepancy"] = {
+            "school_audience_students": len(members) if target else None,
+            "classroom_students": count,
+            "unmatched_classroom_students": count - len(roster) if count is not None else None,
+            "only_school": len(members - roster) if target and count is not None else None,
+            "only_classroom": len(roster - members) if target and count is not None else None,
+        }
+        if c["external_state"] == "ARCHIVED":
+            display_status = "archived"
+        elif status in {"access_lost", "disconnected", "error"}:
+            display_status = {"access_lost": "inaccessible", "disconnected": "disabled", "error": "error"}[
+                status
+            ]
+        elif c["enabled"]:
+            display_status = "connected"
+        else:
+            display_status = "suggested" if suggested else "unmapped" if c["mapping_revision"] > 1 else "new"
+        c["connection_status"] = display_status
+        c.update(
+            teacher_names=source.get("teacher_names", []),
+            student_count=count,
+            roster_checked_at=source.get("roster_checked_at"),
+            link=safe_url(source.get("alternateLink")),
+            state=c["external_state"],
+            sync_status=status,
+            error=c["sync_error"],
+        )
+    return catalog
