@@ -1,4 +1,4 @@
-import { cp, mkdir, lstat, readlink, readdir, rm, stat, symlink, unlink } from 'node:fs/promises';
+import { cp, mkdir, lstat, readlink, readdir, realpath, rm, stat, symlink, unlink } from 'node:fs/promises';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash, randomBytes } from 'node:crypto';
@@ -31,6 +31,7 @@ const ignored = new Set([
   '.git', '.local-test', 'node_modules', '.next', '.vinext', '.wrangler', 'dist', 'data', 'test-results',
   'archive', 'artifacts', 'docs', 'site-scaffold', '.playwright-mcp',
   '.aws', '.venv', 'venv', '.secrets', 'secrets', 'certs',
+  '.pytest_cache', '.mypy_cache',
   '.release-worktree', '.openai',
   'schedule-studio-draft-inspector.png', 'schedule-studio-main.png',
 ]);
@@ -166,7 +167,12 @@ await mkdir(path.join(workspace, '.openai'), { recursive: true });
 await cp(path.join(projectRoot, '.openai', 'hosting.json'), path.join(workspace, '.openai', 'hosting.json'));
 
 const modules = path.join(workspace, 'node_modules');
-const sourceModules = path.join(projectRoot, 'node_modules');
+const localModules = path.join(projectRoot, 'node_modules');
+const sharedModules = path.resolve(projectRoot, '..', '..', 'node_modules');
+const sourceModules = await realpath(localModules).catch((error) => {
+  if (error.code !== 'ENOENT') throw error;
+  return sharedModules;
+});
 try {
   const details = await lstat(modules);
   if (details.isSymbolicLink()) {
