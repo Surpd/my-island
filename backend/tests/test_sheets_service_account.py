@@ -70,7 +70,10 @@ class SheetsCredentialsTests(unittest.TestCase):
         with patch("backend.services.google_sync_service.google_config"), patch("backend.services.google_sync_service.GoogleTokenStore"), patch(
                 "backend.services.google_sync_service.load_google_client", side_effect=GoogleLiveError("OAuth expired")):
             with self.assertRaisesRegex(GoogleLiveError, "OAuth expired"):
-                refresh_classroom(Mock(), self.settings)
+                fake_database = Mock()
+                fake_database.classroom_sync_lock.return_value = nullcontext(True)
+                fake_database.list_classroom_courses.return_value = []
+                refresh_classroom(fake_database, self.settings)
 
     def test_per_table_access_denied_is_independent(self):
         fake = Mock()
@@ -109,3 +112,6 @@ class SyncAlertTests(unittest.TestCase):
             report_sync_health(Database(Path(folder)/"test.sqlite3"), settings, "Журнал 9", True, send=send)
             report_sync_health(db, settings, "Журнал 9", True, send=send)
             self.assertEqual(send.call_count, 2)
+from contextlib import nullcontext
+from contextlib import nullcontext
+from contextlib import nullcontext

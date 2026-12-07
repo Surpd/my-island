@@ -77,7 +77,7 @@ def classroom_catalog(db):
         members &= everyone
         roster = set(evidence.get("matched_student_ids", []))
         count = evidence.get("student_count")
-        if suggested and count is not None and (len(members) != count or not roster.issubset(members)):
+        if suggested and count is not None and (len(roster) != count or roster != members):
             suggested.update(confidence="needs_review", needs_review=True)
             reason = "Составы требуют проверки"
             if reason not in suggested["reasons"]:

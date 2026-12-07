@@ -1,3 +1,5 @@
+BEGIN;
+
 -- Classroom catalog is independent of school groups until an administrator confirms a mapping.
 ALTER TABLE public.classroom_courses ALTER COLUMN group_id DROP NOT NULL;
 ALTER TABLE public.classroom_courses ADD COLUMN IF NOT EXISTS enabled BOOLEAN NOT NULL DEFAULT FALSE;
@@ -22,4 +24,18 @@ CREATE TABLE IF NOT EXISTS public.google_classroom_oauth_credentials (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 ALTER TABLE public.google_classroom_oauth_credentials ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.google_classroom_oauth_credentials FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.google_classroom_oauth_credentials FROM PUBLIC, anon, authenticated, service_role;
+
+-- Existing explicit group mappings were administrator-confirmed in the previous schema.
+UPDATE public.classroom_courses c
+SET enabled = TRUE,
+    audience_rule = jsonb_build_object('kind','groups','group_ids',jsonb_build_array(c.group_id::text),'grade_levels','[]'::jsonb,'exclude_group_ids','[]'::jsonb),
+    subject = COALESCE(c.subject,g.subject),
+    mapping_source = 'manual',
+    connection_status = CASE WHEN c.connection_status IN ('access_lost','archived') THEN c.connection_status ELSE 'connected' END,
+    external_state = COALESCE(c.external_state,c.raw_source->>'courseState'),
+    last_synced_at = NULL
+FROM public.groups g
+WHERE c.group_id = g.id AND c.audience_rule IS NULL;
+
+COMMIT;

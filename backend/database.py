@@ -13,6 +13,7 @@ from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import urlsplit
+from uuid import UUID
 
 
 def _schedule_grade(value: Any) -> str:
@@ -1085,6 +1086,13 @@ class Database:
             connection.executescript(SCHEMA)
             self._upgrade_sqlite_classroom_catalog(connection)
             self._ensure_sqlite_schema_parity(connection)
+            connection.execute("""UPDATE classroom_courses SET enabled=1,
+                audience_rule=COALESCE(audience_rule,json_object('kind','groups','group_ids',json_array(CAST(group_id AS TEXT)),'grade_levels',json_array(),'exclude_group_ids',json_array())),
+                subject=COALESCE(subject,(SELECT subject FROM groups WHERE groups.id=classroom_courses.group_id)),
+                mapping_source=CASE WHEN mapping_source='suggested' THEN 'manual' ELSE mapping_source END,
+                connection_status=CASE WHEN connection_status IN ('access_lost','archived') THEN connection_status ELSE 'connected' END,
+                external_state=COALESCE(external_state,json_extract(raw_source,'$.courseState'))
+                WHERE group_id IS NOT NULL AND enabled=0 AND audience_rule IS NULL""")
             for table, columns in {
                 "journal_sources": {"academic_year": "TEXT NOT NULL DEFAULT '2026/27'", "term_number": "INTEGER", "period_status": "TEXT NOT NULL DEFAULT 'current'", "last_error_code": "TEXT", "last_error_details": "TEXT", "classification": "TEXT", "classification_reason": "TEXT"},
                 "journal_student_summaries": {"summary_type": "TEXT NOT NULL DEFAULT 'technical'"},
@@ -1428,7 +1436,7 @@ class Database:
             self.execute(connection, "DELETE FROM google_oauth_pending_states WHERE expires_at_epoch <= ?", (int(time.time()),))
             self.execute(connection, "INSERT INTO google_oauth_pending_states(state_hash, actor_user_id, expires_at_epoch, integration_key) VALUES (?, ?, ?, ?)", (state_hash, str(actor_user_id), int(expires_at_epoch), integration))
 
-    def consume_google_oauth_state(self, state_hash: str) -> dict[str, str] | None:
+    def consume_google_oauth_state(self, state_hash: str) -> dict[str, str] | str | None:
         with self.connection() as connection:
             row = self.execute(connection, "DELETE FROM google_oauth_pending_states WHERE state_hash = ? AND expires_at_epoch > ? RETURNING actor_user_id,integration_key", (state_hash, int(time.time()))).fetchone()
             if not row:
@@ -2676,101 +2684,148 @@ class Database:
         if status not in {"connected", "disconnected", "discovered", "error", "synced", "access_lost", "archived"}:
             raise ValueError("Invalid Classroom sync status")
         with self.connection() as connection:
-            self.execute(connection,"UPDATE classroom_courses SET connection_status=?,sync_error=?,last_synced_at=CASE WHEN ?='synced' THEN CURRENT_TIMESTAMP WHEN ? IN ('access_lost','archived') THEN NULL ELSE last_synced_at END WHERE id=?",
+            self.execute(connection,"UPDATE classroom_courses SET connection_status=?,sync_error=?,last_synced_at=CASE WHEN ?='synced' THEN CURRENT_TIMESTAMP WHEN ? IN ('access_lost','archived') THEN NULL ELSE last_synced_at END WHERE id=? AND enabled IS TRUE",
                 (status,error,status,status,course_id))
 
-    def bulk_update_classroom_courses(self, course_ids: list[Any], *, enabled: bool | None = None,
-                                      audience_rule: dict[str, Any] | None = None, subject: str | None = None,
-                                      actor_user_id: Any | None = None, expected_revisions: dict[str, int] | None = None) -> int:
-        if not course_ids or len(course_ids)>500:
-            raise ValueError("Select between 1 and 500 courses")
-        ids=list(dict.fromkeys(course_ids))
-        expected_revisions=expected_revisions or {}
-        with self.connection() as connection:
-            rows={str(row["id"]):row for row in self.execute(connection,"SELECT * FROM classroom_courses WHERE id IN ("+",".join("?" for _ in ids)+")",ids).fetchall()}
-            if len(rows)!=len(ids): raise ValueError("One or more selected Classroom courses are unavailable")
-            for key,row in rows.items():
-                if key not in expected_revisions or int(expected_revisions[key])!=int(row["mapping_revision"]):
-                    raise RuntimeError("Classroom course changed concurrently; reload and retry")
-            if audience_rule is not None:
-                group_ids=list(dict.fromkeys(str(value) for value in (audience_rule.get("group_ids") or [])))
-                grades=list(dict.fromkeys(str(value) for value in (audience_rule.get("grade_levels") or [])))
-                if audience_rule.get("kind") not in {"groups","base_class","grade","union","all_students"} or (audience_rule.get("kind")!="all_students" and not group_ids and not grades): raise ValueError("Audience mapping must identify one or more school groups or grade levels")
-                if group_ids:
-                    count=self.execute(connection,"SELECT COUNT(*) AS n FROM groups WHERE id IN ("+",".join("?" for _ in group_ids)+") AND archived_at IS NULL",group_ids).fetchone()["n"]
-                    if int(count)!=len(group_ids): raise ValueError("Audience mapping contains an unavailable school group")
-            for course_id in ids:
-                row=rows[str(course_id)]
-                if enabled is True and not (audience_rule is not None or row["audience_rule"] or row["group_id"]): raise ValueError("Map this course to a school audience before enabling it")
-                encoded=json.dumps(audience_rule,ensure_ascii=False) if audience_rule is not None else None
-                cursor=self.execute(connection,"""UPDATE classroom_courses SET enabled=COALESCE(?,enabled),audience_rule=COALESCE(?,audience_rule),subject=COALESCE(?,subject),
-                mapping_source=CASE WHEN ? THEN 'manual' ELSE mapping_source END,mapping_revision=mapping_revision+1,
-                    connection_status=CASE WHEN ?=TRUE AND connection_status IN ('access_lost','archived') THEN connection_status WHEN ?=TRUE THEN 'connected' ELSE connection_status END
-                    WHERE id=? AND mapping_revision=?""",(enabled,encoded,subject,audience_rule is not None,enabled,enabled,course_id,row["mapping_revision"]))
-                changed=cursor.rowcount if self.database_url else self.execute(connection,"SELECT changes()").fetchone()[0]
-                if changed!=1: raise RuntimeError("Classroom course changed concurrently; reload and retry")
-                details=json.dumps({"course_id":course_id,"enabled":enabled,"audience_rule":audience_rule,"subject":subject},ensure_ascii=False,sort_keys=True,default=str)
-                self.execute(connection,"INSERT INTO audit_log(actor_user_id,action,entity_type,details) VALUES (?,?,?,?)",(actor_user_id,"classroom_course.mapping_updated","classroom_course",details))
-        return len(ids)
-
-    def update_classroom_course_mapping(self, course_id: Any, *, enabled: bool | None = None, audience_rule: dict[str, Any] | None = None,
-                                        subject: str | None = None, actor_user_id: Any | None = None, expected_revision: int | None = None) -> Any:
-        import json
-        with self.connection() as connection:
-            current = self.execute(connection,"SELECT * FROM classroom_courses WHERE id=?",(course_id,)).fetchone()
-            if not current:
-                return None
-            if expected_revision is not None and int(current["mapping_revision"])!=int(expected_revision):
-                raise RuntimeError("Classroom course changed concurrently; reload and retry")
-            if audience_rule is not None:
-                group_ids=list(dict.fromkeys(str(value) for value in (audience_rule.get("group_ids") or [])))
-                grades=list(dict.fromkeys(str(value) for value in (audience_rule.get("grade_levels") or [])))
-                if audience_rule.get("kind") not in {"groups","base_class","grade","union","all_students"} or (audience_rule.get("kind") != "all_students" and not group_ids and not grades):
-                    raise ValueError("Audience mapping must identify one or more school groups or grade levels")
-                if group_ids:
-                    placeholders=",".join("?" for _ in group_ids)
-                    count=self.execute(connection,f"SELECT COUNT(*) AS n FROM groups WHERE id IN ({placeholders}) AND archived_at IS NULL",group_ids).fetchone()["n"]
-                    if int(count)!=len(group_ids): raise ValueError("Audience mapping contains an unavailable school group")
-            if enabled is True and not (audience_rule is not None or current["audience_rule"] or current["group_id"]):
-                raise ValueError("Map this course to a school audience before enabling it")
-            # Compare-and-set guards against stale admin screens overwriting a newer mapping.
-            cursor=self.execute(connection,"""UPDATE classroom_courses SET enabled=COALESCE(?,enabled), audience_rule=COALESCE(?,audience_rule),
-                subject=COALESCE(?,subject), mapping_source=CASE WHEN ? THEN 'manual' ELSE mapping_source END,
-                mapping_revision=mapping_revision+1,connection_status=CASE WHEN ?=TRUE AND connection_status IN ('access_lost','archived') THEN connection_status WHEN ?=TRUE THEN 'connected' ELSE connection_status END
-                WHERE id=? AND mapping_revision=?""",
-                (enabled, json.dumps(audience_rule,ensure_ascii=False) if audience_rule is not None else None,
-                 subject, audience_rule is not None,
-                 enabled,enabled,course_id,current["mapping_revision"]))
-            changed=cursor.rowcount if self.database_url else self.execute(connection,"SELECT changes()").fetchone()[0]
-            if changed != 1:
-                raise RuntimeError("Classroom course changed concurrently; reload and retry")
-            updated=self.execute(connection,"SELECT * FROM classroom_courses WHERE id=?",(course_id,)).fetchone()
-            details=json.dumps({"course_id":course_id,"enabled":enabled,"audience_rule":audience_rule,"subject":subject},ensure_ascii=False,sort_keys=True,default=str)
-            self.execute(connection,"INSERT INTO audit_log(actor_user_id,action,entity_type,details) VALUES (?,?,?,?)",(actor_user_id,"classroom_course.mapping_updated","classroom_course",details))
+    def _apply_classroom_mappings(self, changes, revisions, actor_user_id, *, confirm=False):
+        if not changes or len(changes) > 500:
+            raise ValueError("Выберите от одного до 500 курсов")
+        updated = []
+        with self.connection() as conn:
+            valid_groups = {
+                str(r["id"])
+                for r in self.execute(
+                    conn, "SELECT id FROM groups WHERE archived_at IS NULL AND canonical IS TRUE"
+                )
+            }
+            for key, change in sorted(changes.items()):
+                if self.database_url:
+                    UUID(str(key))
+                row = self.execute(
+                    conn,
+                    "SELECT * FROM classroom_courses WHERE id=?"
+                    + (" FOR UPDATE" if self.database_url else ""),
+                    (key,),
+                ).fetchone()
+                if not row:
+                    raise ValueError("Курс не найден")
+                revision = revisions.get(key)
+                if revision != row["mapping_revision"]:
+                    raise RuntimeError("Сопоставление изменилось. Обновите список курсов.")
+                if confirm and (
+                    row["audience_rule"]
+                    or row["enabled"]
+                    or row["external_state"] != "ACTIVE"
+                    or row["connection_status"] in {"disconnected", "access_lost", "archived"}
+                ):
+                    raise RuntimeError("Курс изменился. Проверьте предложение ещё раз.")
+                rule, enabled, subject = change.get("audience"), change.get("enabled"), change.get("subject")
+                if rule is not None:
+                    if rule.get("kind") not in {"groups", "grade", "base_class", "union", "all_students"}:
+                        raise ValueError("Неизвестный тип аудитории")
+                    fields = {}
+                    for field in ("group_ids", "grade_levels", "exclude_group_ids"):
+                        values = rule.get(field, [])
+                        if not isinstance(values, list) or not all(isinstance(v, (str, int)) for v in values):
+                            raise ValueError("Некорректный список аудитории")
+                        fields[field] = list(dict.fromkeys(str(v) for v in values))
+                    rule = {"kind": rule["kind"], **fields}
+                    if set(fields["group_ids"] + fields["exclude_group_ids"]) - valid_groups:
+                        raise ValueError("Одна из групп недоступна")
+                    if set(fields["grade_levels"]) - {str(i) for i in range(1, 12)}:
+                        raise ValueError("Некорректная параллель")
+                    if (
+                        rule["kind"] != "all_students"
+                        and not fields["group_ids"]
+                        and not fields["grade_levels"]
+                    ):
+                        raise ValueError("Выберите аудиторию курса")
+                if enabled and not (rule or row["audience_rule"]):
+                    raise ValueError("Сначала укажите аудиторию курса")
+                status = row["connection_status"]
+                last_sync = row["last_synced_at"]
+                if enabled is False:
+                    status, last_sync = "disconnected", None
+                elif enabled is True and not row["enabled"]:
+                    last_sync = None
+                    if status not in {"access_lost", "archived"}:
+                        status = "connected"
+                result = self.execute(
+                    conn,
+                    """UPDATE classroom_courses SET
+                    enabled=COALESCE(?,enabled), audience_rule=COALESCE(?,audience_rule), subject=COALESCE(?,subject),
+                    mapping_source=CASE WHEN ? THEN 'manual' ELSE mapping_source END,
+                    connection_status=?,last_synced_at=?,mapping_revision=mapping_revision+1
+                    WHERE id=? AND mapping_revision=? RETURNING *""",
+                    (
+                        enabled,
+                        json.dumps(rule) if rule is not None else None,
+                        subject,
+                        rule is not None,
+                        status,
+                        last_sync,
+                        key,
+                        revision,
+                    ),
+                ).fetchone()
+                if not result:
+                    raise RuntimeError("Сопоставление изменилось. Обновите список курсов.")
+                action = (
+                    "classroom_course.suggestion_confirmed" if confirm else "classroom_course.mapping_updated"
+                )
+                details = json.dumps(
+                    {"course_id": key, "enabled": enabled, "audience": rule, "subject": subject},
+                    ensure_ascii=False,
+                )
+                self.execute(
+                    conn,
+                    "INSERT INTO audit_log(actor_user_id,action,entity_type,details) VALUES (?,?,?,?)",
+                    (actor_user_id, action, "classroom_course", details),
+                )
+                updated.append(result)
         return updated
 
-    def bulk_confirm_classroom_suggestions(self, mappings: dict[str, dict[str, Any]], expected_revisions: dict[str, int], actor_user_id: Any) -> int:
-        if not mappings or len(mappings)>500: raise ValueError("Select between 1 and 500 courses")
-        import json
-        ids=list(mappings)
-        with self.connection() as connection:
-            rows={str(row["id"]):row for row in self.execute(connection,"SELECT * FROM classroom_courses WHERE id IN ("+",".join("?" for _ in ids)+")",ids).fetchall()}
-            if len(rows)!=len(ids): raise ValueError("One or more selected Classroom courses are unavailable")
-            for key,row in rows.items():
-                if key not in expected_revisions or int(expected_revisions[key])!=int(row["mapping_revision"]): raise RuntimeError("Classroom course changed concurrently; reload and retry")
-                if row["mapping_source"]=="manual": raise RuntimeError("A manually confirmed audience cannot be replaced by a suggestion")
-            for key,proposal in mappings.items():
-                audience=proposal.get("audience",proposal)
-                subject=proposal.get("subject") if isinstance(proposal,dict) else None
-                encoded=json.dumps(audience,ensure_ascii=False)
-                cursor=self.execute(connection,"""UPDATE classroom_courses SET audience_rule=?,subject=COALESCE(?,subject),enabled=TRUE,mapping_source='manual',mapping_revision=mapping_revision+1,
-                    connection_status=CASE WHEN connection_status IN ('access_lost','archived') THEN connection_status ELSE 'connected' END
-                    WHERE id=? AND mapping_revision=? AND mapping_source<>'manual'""",(encoded,subject,key,rows[key]["mapping_revision"]))
-                changed=cursor.rowcount if self.database_url else self.execute(connection,"SELECT changes()").fetchone()[0]
-                if changed!=1: raise RuntimeError("Classroom course changed concurrently; reload and retry")
-                details=json.dumps({"course_id":key,"audience_rule":audience,"subject":subject,"source":"suggestion_confirmation"},ensure_ascii=False,sort_keys=True,default=str)
-                self.execute(connection,"INSERT INTO audit_log(actor_user_id,action,entity_type,details) VALUES (?,?,?,?)",(actor_user_id,"classroom_course.suggestion_confirmed","classroom_course",details))
-        return len(ids)
+    def bulk_update_classroom_courses(
+        self,
+        course_ids,
+        *,
+        enabled=None,
+        audience_rule=None,
+        subject=None,
+        actor_user_id=None,
+        expected_revisions=None,
+    ):
+        change = {"enabled": enabled, "audience": audience_rule, "subject": subject}
+        return len(
+            self._apply_classroom_mappings(
+                {str(key): change for key in course_ids}, expected_revisions or {}, actor_user_id
+            )
+        )
+
+    def update_classroom_course_mapping(
+        self,
+        course_id,
+        *,
+        enabled=None,
+        audience_rule=None,
+        subject=None,
+        actor_user_id=None,
+        expected_revision=None,
+    ):
+        key = str(course_id)
+        current = self.get_classroom_course(course_id)
+        if not current:
+            return None
+        revision = current["mapping_revision"] if expected_revision is None else expected_revision
+        return self._apply_classroom_mappings(
+            {key: {"enabled": enabled, "audience": audience_rule, "subject": subject}},
+            {key: revision},
+            actor_user_id,
+        )[0]
+
+    def bulk_confirm_classroom_suggestions(self, mappings, expected_revisions, actor_user_id):
+        changes = {key: {**proposal, "enabled": True} for key, proposal in mappings.items()}
+        return len(self._apply_classroom_mappings(changes, expected_revisions, actor_user_id, confirm=True))
 
     def list_classroom_items(self, *, course_ids=None, enabled_only=True):
         from backend.services.classroom_feed import read_feed
@@ -2785,6 +2840,11 @@ class Database:
         return read_feed(self, "teacher", identity_id)["items"]
 
     def get_classroom_course(self, course_id: Any) -> Any | None:
+        if self.database_url:
+            try:
+                UUID(str(course_id))
+            except ValueError:
+                return None
         with self.connection() as connection:
             return self.execute(connection, "SELECT * FROM classroom_courses WHERE id = ?", (course_id,)).fetchone()
 

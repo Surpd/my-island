@@ -69,6 +69,21 @@ class ClassroomAudienceTests(unittest.TestCase):
         self.assertEqual(suggestion["audience"]["group_ids"],[str(self.group_id)])
         self.assertTrue(suggestion["reasons"])
 
+    def test_legacy_mapping_waits_for_fresh_classroom_snapshot(self):
+        legacy=self.db.upsert_classroom_course({"external_id":"legacy","title":"Старый курс"},"school@example.test",group_id=self.group_id)
+        self.db.initialize()
+        stored=self.db.get_classroom_course(legacy["id"])
+        self.assertTrue(stored["enabled"])
+        self.assertEqual(stored["mapping_source"],"manual")
+        self.assertIsNone(stored["last_synced_at"])
+        self.assertIsNone(stored["external_state"])
+
+    def test_classroom_sync_lock_is_nonblocking(self):
+        with self.db.classroom_sync_lock() as acquired:
+            self.assertTrue(acquired)
+            with self.db.classroom_sync_lock() as duplicate:
+                self.assertFalse(duplicate)
+
 
 if __name__ == "__main__":
     unittest.main()

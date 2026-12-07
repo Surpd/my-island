@@ -59,7 +59,12 @@ def cached_roster(client, course, directory, previous_source=None):
     from datetime import timedelta
     from backend.services.google_live import GoogleLiveError
 
-    previous = json.loads(previous_source) if isinstance(previous_source, str) else previous_source or {}
+    try:
+        previous = json.loads(previous_source) if isinstance(previous_source, str) else previous_source or {}
+    except (TypeError, json.JSONDecodeError):
+        previous = {}
+    if not isinstance(previous, dict):
+        previous = {}
     fields = (
         "matched_teacher_ids",
         "matched_student_ids",
@@ -69,9 +74,14 @@ def cached_roster(client, course, directory, previous_source=None):
     )
     evidence = {k: previous[k] for k in fields if k in previous}
     if evidence.get("roster_checked_at"):
-        timestamp = datetime.fromisoformat(evidence["roster_checked_at"])
-        if datetime.now(timezone.utc) - timestamp < timedelta(hours=6):
-            return {**course, **evidence}
+        try:
+            timestamp = datetime.fromisoformat(str(evidence["roster_checked_at"]).replace("Z", "+00:00"))
+            if timestamp.tzinfo is None:
+                timestamp = timestamp.replace(tzinfo=timezone.utc)
+            if datetime.now(timezone.utc) - timestamp < timedelta(hours=6):
+                return {**course, **evidence}
+        except (TypeError, ValueError):
+            pass
     try:
         return enrich_roster(client, course, directory)
     except GoogleLiveError:

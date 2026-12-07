@@ -5,6 +5,7 @@ from contextlib import nullcontext
 
 from backend.database import _schedule_grade
 from backend.services.classroom_snapshot import safe_url
+from backend.services.classroom_matching import grade_of
 from backend.services.schedule_subjects import subject_label
 
 
@@ -108,7 +109,7 @@ def read_feed(database, role, identity_id=None, course_ids=None, *, include_item
             groups[str(g["id"])] = {
                 **dict(g),
                 "label": g["display_name"] or g["name"],
-                "grade": _schedule_grade(g["base_class_name"] or g["name"]),
+                "grade": grade_of(dict(g)),
                 "base": g["group_type"] == "class",
             }
         if role != "admin":

@@ -2788,60 +2788,155 @@ def create_router(database: Database) -> APIRouter:
             raise HTTPException(status_code=502, detail=str(error)) from error
 
     @router.get("/admin/classroom/courses")
-    def admin_classroom_courses(init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):
+    def admin_classroom_courses(
+        init_data: str | None = None,
+        x_dev_auth: str | None = Header(default=None),
+        x_telegram_init_data: str | None = Header(
+            default=None, alias="X-Telegram-Init-Data"
+        ),
+    ):
         require_role(authenticate(init_data, x_dev_auth, x_telegram_init_data), "admin")
         return {"items": classroom_catalog(database)}
 
     @router.patch("/admin/classroom/courses/{course_id}")
-    def admin_classroom_course_mapping(course_id: str, payload: ClassroomCourseMappingPayload, init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):
-        actor=authenticate(init_data,x_dev_auth,x_telegram_init_data); admin=require_role(actor,"admin")
+    def admin_classroom_course_mapping(
+        course_id: str,
+        payload: ClassroomCourseMappingPayload,
+        init_data: str | None = None,
+        x_dev_auth: str | None = Header(default=None),
+        x_telegram_init_data: str | None = Header(
+            default=None, alias="X-Telegram-Init-Data"
+        ),
+    ):
+        actor = authenticate(init_data, x_dev_auth, x_telegram_init_data)
+        admin = require_role(actor, "admin")
         try:
-            result=database.update_classroom_course_mapping(course_id,enabled=payload.enabled,audience_rule=payload.audience,subject=payload.subject,actor_user_id=admin["id"],expected_revision=payload.expected_revision)
-        except (ValueError,RuntimeError) as error:
-            raise HTTPException(status_code=409 if isinstance(error,RuntimeError) else 400,detail=str(error)) from error
-        if not result: raise HTTPException(status_code=404,detail="Classroom course not found")
-        return {"item":dict(result)}
+            result = database.update_classroom_course_mapping(
+                course_id,
+                enabled=payload.enabled,
+                audience_rule=payload.audience,
+                subject=payload.subject,
+                actor_user_id=admin["id"],
+                expected_revision=payload.expected_revision,
+            )
+        except (ValueError, RuntimeError) as error:
+            raise HTTPException(
+                status_code=409 if isinstance(error, RuntimeError) else 400,
+                detail=str(error),
+            ) from error
+        if not result:
+            raise HTTPException(status_code=404, detail="Classroom course not found")
+        return {
+            "item": {key: result[key] for key in ("id", "enabled", "mapping_revision")}
+        }
 
     @router.post("/admin/classroom/courses/bulk")
-    def admin_classroom_courses_bulk(payload: ClassroomBulkPayload, init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):
-        actor=authenticate(init_data,x_dev_auth,x_telegram_init_data); admin=require_role(actor,"admin")
+    def admin_classroom_courses_bulk(
+        payload: ClassroomBulkPayload,
+        init_data: str | None = None,
+        x_dev_auth: str | None = Header(default=None),
+        x_telegram_init_data: str | None = Header(
+            default=None, alias="X-Telegram-Init-Data"
+        ),
+    ):
+        actor = authenticate(init_data, x_dev_auth, x_telegram_init_data)
+        admin = require_role(actor, "admin")
         if payload.action == "map" and payload.audience is None:
-            raise HTTPException(status_code=400,detail="Audience mapping is required")
+            raise HTTPException(status_code=400, detail="Audience mapping is required")
         try:
-            count=database.bulk_update_classroom_courses(payload.course_ids,enabled=(payload.action=="enable") if payload.action in {"enable","disable"} else payload.enabled,
-                audience_rule=payload.audience,subject=payload.subject,actor_user_id=admin["id"],expected_revisions=payload.expected_revisions)
-        except (ValueError,RuntimeError) as error:
-            raise HTTPException(status_code=409 if isinstance(error,RuntimeError) else 400,detail=str(error)) from error
-        return {"updated":count}
+            count = database.bulk_update_classroom_courses(
+                payload.course_ids,
+                enabled=(payload.action == "enable")
+                if payload.action in {"enable", "disable"}
+                else payload.enabled,
+                audience_rule=payload.audience,
+                subject=payload.subject,
+                actor_user_id=admin["id"],
+                expected_revisions=payload.expected_revisions,
+            )
+        except (ValueError, RuntimeError) as error:
+            raise HTTPException(
+                status_code=409 if isinstance(error, RuntimeError) else 400,
+                detail=str(error),
+            ) from error
+        return {"updated": count}
 
     @router.post("/admin/classroom/courses/confirm-suggestions")
-    def admin_classroom_confirm_suggestions(payload: ClassroomSuggestionConfirmPayload, init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):
-        actor=authenticate(init_data,x_dev_auth,x_telegram_init_data); admin=require_role(actor,"admin")
+    def admin_classroom_confirm_suggestions(
+        payload: ClassroomSuggestionConfirmPayload,
+        init_data: str | None = None,
+        x_dev_auth: str | None = Header(default=None),
+        x_telegram_init_data: str | None = Header(
+            default=None, alias="X-Telegram-Init-Data"
+        ),
+    ):
+        actor = authenticate(init_data, x_dev_auth, x_telegram_init_data)
+        admin = require_role(actor, "admin")
         wanted = set(payload.course_ids)
-        selected = [course for course in classroom_catalog(database) if str(course["id"]) in wanted]
+        selected = [
+            course
+            for course in classroom_catalog(database)
+            if str(course["id"]) in wanted
+        ]
         if len(selected) != len(wanted):
             raise HTTPException(status_code=404, detail="Выбранный курс не найден")
         mappings = {}
         for course in selected:
             suggestion = course["suggestion"]
             if not suggestion or suggestion["confidence"] != "high":
-                raise HTTPException(status_code=409, detail="Предложение изменилось. Обновите список курсов.")
-            mappings[str(course["id"])] = {"audience":suggestion["audience"],"subject":suggestion["subject"]}
-        try: count=database.bulk_confirm_classroom_suggestions(mappings,payload.expected_revisions,admin["id"])
-        except (ValueError,RuntimeError) as error: raise HTTPException(status_code=409 if isinstance(error,RuntimeError) else 400,detail=str(error)) from error
-        return {"updated":count}
+                raise HTTPException(
+                    status_code=409,
+                    detail="Предложение изменилось. Обновите список курсов.",
+                )
+            mappings[str(course["id"])] = {
+                "audience": suggestion["audience"],
+                "subject": suggestion["subject"],
+            }
+        try:
+            count = database.bulk_confirm_classroom_suggestions(
+                mappings, payload.expected_revisions, admin["id"]
+            )
+        except (ValueError, RuntimeError) as error:
+            raise HTTPException(
+                status_code=409 if isinstance(error, RuntimeError) else 400,
+                detail=str(error),
+            ) from error
+        return {"updated": count}
 
     @router.get("/admin/classroom/items")
-    def admin_classroom_items(init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):
-        require_role(authenticate(init_data,x_dev_auth,x_telegram_init_data),"admin")
+    def admin_classroom_items(
+        init_data: str | None = None,
+        x_dev_auth: str | None = Header(default=None),
+        x_telegram_init_data: str | None = Header(
+            default=None, alias="X-Telegram-Init-Data"
+        ),
+    ):
+        require_role(authenticate(init_data, x_dev_auth, x_telegram_init_data), "admin")
         feed = read_feed(database, "admin")
-        return {"items": feed["items"], "sync_state": {"status":feed["state"], "last_synced_at":feed["last_synced_at"]}}
+        return {
+            "items": feed["items"],
+            "sync_state": {
+                "status": feed["state"],
+                "last_synced_at": feed["last_synced_at"],
+            },
+        }
 
     @router.post("/admin/classroom/sync")
-    def admin_classroom_sync(payload: ClassroomSyncPayload, init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):
-        require_role(authenticate(init_data,x_dev_auth,x_telegram_init_data),"admin")
-        try: return refresh_classroom(database,get_settings(),course_ids=payload.course_ids or None)
-        except (GoogleLiveError,ValueError,RuntimeError) as error: raise HTTPException(status_code=502,detail=str(error)) from error
+    def admin_classroom_sync(
+        payload: ClassroomSyncPayload,
+        init_data: str | None = None,
+        x_dev_auth: str | None = Header(default=None),
+        x_telegram_init_data: str | None = Header(
+            default=None, alias="X-Telegram-Init-Data"
+        ),
+    ):
+        require_role(authenticate(init_data, x_dev_auth, x_telegram_init_data), "admin")
+        try:
+            return refresh_classroom(
+                database, get_settings(), course_ids=payload.course_ids or None
+            )
+        except (GoogleLiveError, ValueError, RuntimeError) as error:
+            raise HTTPException(status_code=502, detail=str(error)) from error
 
     @router.post("/admin/identities")
     def create_student_identity(payload: IdentityPayload, init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):

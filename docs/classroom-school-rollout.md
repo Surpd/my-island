@@ -20,7 +20,7 @@
 
 ## Порядок выпуска после приёмки
 
-1. Сначала принять зависимый PR с Service Account для Sheets, затем перенаправить Classroom PR на актуальный main и повторить проверки. Проверить доступ Sheets с техническим аккаунтом, отдельно проверить журнал.
+1. Убедиться, что целевой main содержит изменения Sheets из PR №75 и №76, и повторить проверки на принятом коммите. Проверить доступ Sheets с техническим аккаунтом, отдельно проверить журнал.
 2. Сверить ресурсы с `.project-identity.json`. Репозиторий `Surpd/my-island`. Supabase organization `jnvelhucxsrjexigmchx`, проект `kmrcbewmxeqqxfauiwyy`. Подготовить резервную копию и применить миграцию 062 к согласованной БД.
 3. Выпустить API в Render workspace `tea-dae3dcgu01pc73culo30`, service `srv-daeie9m7bikc739usge0`, домен `my-island-api.onrender.com`. Проверить ключ шифрования и точный OAuth callback в проекте Google `my-island-507717` (`527485591204`). Состояние OAuth In production и согласование разрешений проверяет владелец проекта. [Настройка OAuth](google-oauth-production-checklist.md)
 4. После проверки API собрать фронтенд с явным `VITE_API_BASE_URL=https://my-island-api.onrender.com`. Обновить источник и выпустить принятую версию в GPT Sites: owner `706c9176-5c88-4cba-9feb-2673bc87e1c7`, project `appgprj_6a9d26108af481918318b34094e1d73b`, домен `my-island.mitya971108.chatgpt.site`.
