@@ -16,4 +16,3 @@
 [Настольный экран](journal-cycles-desktop.png) · [Мобильный экран](journal-cycles-mobile.png)
 
 [Выпуск и проверка следующего реального цикла](operations.md)
-
