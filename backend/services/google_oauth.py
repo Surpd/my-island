@@ -24,7 +24,8 @@ def build_google_authorization_url(settings: Settings, state: str, prompt: str |
     config = google_config(settings)
     if not config.client_id or not config.redirect_uri:
         raise ValueError("Google OAuth client id and redirect URI are required")
-    scopes = (*GOOGLE_IDENTITY_SCOPES, SHEETS_WRITE_SCOPE if schedule_export else SHEETS_READ_SCOPE, *CLASSROOM_READ_SCOPES)
+    sheets_scopes = () if settings.google_sheets_auth_mode == 'service_account' else (SHEETS_WRITE_SCOPE if schedule_export else SHEETS_READ_SCOPE,)
+    scopes = (*GOOGLE_IDENTITY_SCOPES, *sheets_scopes, *CLASSROOM_READ_SCOPES)
     params = {
         'client_id': config.client_id,
         'redirect_uri': config.redirect_uri,

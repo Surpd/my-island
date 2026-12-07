@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from backend.services.google_sheets_auth import sheets_client
+
 import hashlib
 import json
 import logging
@@ -38,20 +40,7 @@ def _resolve_sheet_title(titles: list[str], requested: str) -> str | None:
 
 
 def _client(settings: Settings, database: Database | None = None) -> tuple[GoogleLiveClient, str]:
-    config = google_config(settings)
-    missing_config = [
-        name
-        for name, value in (
-            ("GOOGLE_OAUTH_CLIENT_ID", config.client_id),
-            ("GOOGLE_OAUTH_CLIENT_SECRET", config.client_secret),
-            ("GOOGLE_OAUTH_REDIRECT_URI", config.redirect_uri),
-        )
-        if not value
-    ]
-    if missing_config:
-        raise GoogleLiveError(f"Google OAuth configuration is missing: {', '.join(missing_config)}")
-    store = GoogleTokenStore(database=database, encryption_key=settings.google_oauth_token_encryption_key)
-    return load_google_client(config, store, settings.google_oauth_allowed_email)
+    return sheets_client(settings, database)
 
 
 class TeacherDirectoryApplyBlocked(RuntimeError):
@@ -195,7 +184,8 @@ def _reconciliation_inputs(database: Database, connection: Any) -> tuple[list[di
 
 
 def refresh_classroom(database: Database, settings: Settings) -> dict[str, Any]:
-    client, teacher_account = _client(settings, database)
+    store = GoogleTokenStore(database=database, encryption_key=settings.google_oauth_token_encryption_key)
+    client, teacher_account = load_google_client(google_config(settings), store, settings.google_oauth_allowed_email)
     courses = client.classroom_courses_for_teacher()
     course_id = settings.google_classroom_course_id or "800979670564"
     course = next((item for item in courses if item.get("id") == course_id), None)

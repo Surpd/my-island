@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS google_sync_alerts (
+  source_key TEXT PRIMARY KEY,
+  failures INTEGER NOT NULL DEFAULT 0,
+  notified BOOLEAN NOT NULL DEFAULT FALSE
+);

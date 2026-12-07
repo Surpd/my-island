@@ -15,16 +15,6 @@ from backend.services.google_sync_service import refresh_teacher_directory, refr
 
 def run(write: bool, teacher_directory: bool = False, teacher_directory_dry_run: bool = False, teacher_directory_reconcile_apply: bool = False, report_path: str | None = None, json_path: str | None = None) -> int:
     settings = get_settings()
-    store = GoogleTokenStore()
-    token = store.load()
-    if not token or not token.get("refresh_token"):
-        raise GoogleLiveError("Stored Google refresh token is required")
-    client = GoogleLiveClient(google_config(settings), token, store)
-    account = client.userinfo()
-    teacher_account = str(account.get("email", "")).strip()
-    if not teacher_account:
-        raise GoogleLiveError("Google userinfo did not return an email")
-
     spreadsheet_id = settings.google_sheets_spreadsheet_id or ""
     if teacher_directory_dry_run:
         database = Database(settings.database_path, settings.database_url)
@@ -42,12 +32,6 @@ def run(write: bool, teacher_directory: bool = False, teacher_directory_dry_run:
         database = Database(settings.database_path, settings.database_url)
         print(json.dumps(refresh_teacher_directory_reconciliation_apply(database, settings), ensure_ascii=False, default=str))
         return 0
-    courses = client.classroom_courses_for_teacher()
-    course_id = settings.google_classroom_course_id or "800979670564"
-    course = next((item for item in courses if item.get("id") == course_id), None)
-    if course is None:
-        raise GoogleLiveError(f"Configured Classroom course {course_id} was not found for the teacher account")
-
     if teacher_directory:
         if not write:
             print(json.dumps({"mode": "dry_run", "teacher_directory_tab": "Учителя и группы", "spreadsheet_id": spreadsheet_id}, ensure_ascii=False))
@@ -55,6 +39,22 @@ def run(write: bool, teacher_directory: bool = False, teacher_directory_dry_run:
         database = Database(settings.database_path, settings.database_url)
         print(json.dumps(refresh_teacher_directory(database, settings), ensure_ascii=False))
         return 0
+    store = GoogleTokenStore()
+    token = store.load()
+    if not token or not token.get("refresh_token"):
+        raise GoogleLiveError("Stored Google refresh token is required")
+    client = GoogleLiveClient(google_config(settings), token, store)
+    account = client.userinfo()
+    teacher_account = str(account.get("email", "")).strip()
+    if not teacher_account:
+        raise GoogleLiveError("Google userinfo did not return an email")
+
+    courses = client.classroom_courses_for_teacher()
+    course_id = settings.google_classroom_course_id or "800979670564"
+    course = next((item for item in courses if item.get("id") == course_id), None)
+    if course is None:
+        raise GoogleLiveError(f"Configured Classroom course {course_id} was not found for the teacher account")
+
     if not write:
         print(json.dumps({"mode": "dry_run", "schedule": "canonical_pipeline_pending_reconciliation", "course_id": course_id, "course_name": course.get("name")}, ensure_ascii=False))
         return 0

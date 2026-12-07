@@ -40,6 +40,14 @@ def export_client(database: Database, settings: Any) -> GoogleLiveClient:
         raise ExportAuthorizationRequired("Для экспорта нужен доступ backend к Google Sheets. Локальный тестовый профиль не использует Google-секреты.")
     if os.getenv("MY_ISLAND_SCHOOL_WORKSPACE") == "1":
         raise ExportAuthorizationRequired("Для локальной школьной среды нужно отдельное серверное подключение Google. Подключение production в режиме только чтения не используется.")
+    if getattr(settings, "google_sheets_auth_mode", "oauth") == "service_account":
+        from backend.services.google_sheets_auth import sheets_client
+        try:
+            return sheets_client(settings, database, write=True)[0]
+        except GoogleLiveError:
+            raise ExportAuthorizationRequired("Проверьте серверное подключение Google Sheets.") from None
+    if getattr(settings, "google_sheets_auth_mode", "oauth") != "oauth":
+        raise ExportAuthorizationRequired("Неизвестный режим авторизации Google Sheets.")
     if not google_config(settings).oauth_ready or not settings.google_oauth_token_encryption_key:
         raise ExportAuthorizationRequired("Настройте защищённое серверное подключение Google для экспорта.")
     if not database.get_google_oauth_credential():

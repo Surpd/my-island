@@ -7,6 +7,8 @@ only when the V2 resolver produces a deterministic replacement.
 """
 from __future__ import annotations
 
+from backend.services.google_sheets_auth import sheets_client
+
 from datetime import date, datetime, timedelta, timezone
 from collections import Counter
 from copy import deepcopy
@@ -27,8 +29,7 @@ from backend.services.canonical_schedule import (
     read_canonical_template,
     schedule_admin_observability,
 )
-from backend.services.google_live import GoogleLiveClient, GoogleLiveError, GoogleTokenStore, load_google_client
-from backend.services.google_oauth import google_config
+from backend.services.google_live import GoogleLiveClient, GoogleLiveError
 from backend.services.schedule_drafts import _apply_assignment_changes, get_draft
 from backend.services.schedule_canonical_bootstrap import build_bootstrap_canonical
 from backend.services.weekly_schedule_ingestion import (
@@ -44,9 +45,7 @@ def _title(titles: list[str], wanted: str) -> str | None:
 
 
 def _client(settings: Settings, database: Database | None = None) -> tuple[GoogleLiveClient, str]:
-    config = google_config(settings)
-    store = GoogleTokenStore(database=database, encryption_key=settings.google_oauth_token_encryption_key)
-    return load_google_client(config, store, settings.google_oauth_allowed_email)
+    return sheets_client(settings, database)
 
 
 def _grid_tab(client: GoogleLiveClient, spreadsheet_id: str, title: str, sheet_id: str) -> dict[str, Any]:

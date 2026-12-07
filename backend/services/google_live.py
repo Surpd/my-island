@@ -52,7 +52,7 @@ def _decode_json(response: Any) -> dict[str, Any]:
     return payload
 
 
-def _request_json(request: Request) -> dict[str, Any]:
+def _request_once(request: Request) -> dict[str, Any]:
     try:
         with urlopen(request, timeout=30) as response:
             return _decode_json(response)
@@ -68,6 +68,22 @@ def _request_json(request: Request) -> dict[str, Any]:
         raise GoogleApiError(error.code, body) from error
     except URLError as error:
         raise GoogleLiveError("Google request could not be reached") from error
+
+
+def _request_json(request: Request) -> dict[str, Any]:
+    # Only reads are retryable here. Export writes keep their existing
+    # readback/idempotency logic after ambiguous transport failures.
+    for attempt in range(4):
+        try:
+            return _request_once(request)
+        except GoogleApiError as error:
+            if request.get_method() != "GET" or error.status not in {429, 500, 502, 503, 504} or attempt == 3:
+                raise
+        except GoogleLiveError:
+            if request.get_method() != "GET" or attempt == 3:
+                raise
+        time.sleep(2 ** attempt)
+    raise GoogleLiveError("Google request retry limit reached")
 
 
 class GoogleTokenStore:
