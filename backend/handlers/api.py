@@ -36,7 +36,7 @@ from backend.services.admin import (
 )
 from backend.services.google_live import GoogleApiError, GoogleLiveClient, GoogleLiveError, GoogleTokenStore, exchange_code
 from backend.services.google_oauth import build_google_authorization_url, google_config
-from backend.services.google_contract import CLASSROOM_READ_SCOPES, SHEETS_READ_SCOPE, SHEETS_WRITE_SCOPE
+from backend.services.google_contract import SHEETS_READ_SCOPE, SHEETS_WRITE_SCOPE, missing_classroom_read_scopes
 from backend.services.schedule_sheet_publishing import ExportPreviewConflict, export_saved_schedule, preview_saved_export
 from backend.services.school_template_selection import (
     approve_legacy_template_baseline, open_active_school_template, preview_school_template_selection,
@@ -883,7 +883,7 @@ def create_router(database: Database) -> APIRouter:
             "capabilities": {
                 "sheets_read": bool(granted.intersection({SHEETS_READ_SCOPE, SHEETS_WRITE_SCOPE})),
                 "sheets_write": SHEETS_WRITE_SCOPE in granted,
-                "classroom_read": all(scope in granted for scope in CLASSROOM_READ_SCOPES),
+                "classroom_read": not missing_classroom_read_scopes(granted),
             },
         }
 
@@ -934,7 +934,7 @@ def create_router(database: Database) -> APIRouter:
                 raise GoogleLiveError("Google did not issue a refresh token")
             scopes = set(str(token.get("scope") or "").split())
             if integration == "classroom":
-                missing_scopes = sorted(set(CLASSROOM_READ_SCOPES) - scopes)
+                missing_scopes = missing_classroom_read_scopes(scopes)
                 if missing_scopes:
                     message = "Google не предоставил необходимые разрешения Classroom"
                     database.record_audit_event("google_oauth.reconnect_failed", "google_oauth", {

@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from backend.config import get_settings
-from backend.services.google_contract import CLASSROOM_READ_SCOPES
+from backend.services.google_contract import missing_classroom_read_scopes
 from backend.scripts.classroom_access_check import check
 from backend.services.google_live import GoogleLiveError, GoogleTokenStore, exchange_code
 from backend.services.google_oauth import build_google_authorization_url, google_config
@@ -80,7 +80,7 @@ def run(reauthorize: bool) -> int:
     token = _authorize(config) if reauthorize else store.load()
     if not token or not token.get("refresh_token"):
         raise GoogleLiveError("Run with --reauthorize to connect the school account")
-    if set(CLASSROOM_READ_SCOPES) - set(str(token.get("scope", "")).split()):
+    if missing_classroom_read_scopes(set(str(token.get("scope", "")).split())):
         raise GoogleLiveError("Classroom consent is incomplete; reconnect the school account")
     report = check(config, EXPECTED_ACCOUNT, token)
     if reauthorize:

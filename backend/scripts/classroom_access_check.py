@@ -8,8 +8,8 @@ from dotenv import dotenv_values
 
 from backend.services.classroom_roster import read_roster
 from backend.services.google_contract import (
-    CLASSROOM_READ_SCOPES,
     GoogleIntegrationConfig,
+    missing_classroom_read_scopes,
 )
 from backend.services.google_live import (
     GoogleLiveClient,
@@ -60,7 +60,7 @@ def check(config, expected_email, token, *, requested_course=None):
             sampled_courses=1,
             coursework=len(client.coursework(course_id)),
             standalone_materials=len(client.coursework_materials(course_id)),
-            missing_classroom_scopes=len(set(CLASSROOM_READ_SCOPES) - granted),
+            missing_classroom_scopes=len(missing_classroom_read_scopes(granted)),
         )
         if "https://www.googleapis.com/auth/classroom.rosters.readonly" in granted:
             me = client.get(

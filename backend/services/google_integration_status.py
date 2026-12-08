@@ -1,6 +1,6 @@
 """Independent, read-only connection checks with sanitized per-source failures."""
 import os
-from backend.services.google_contract import CLASSROOM_READ_SCOPES
+from backend.services.google_contract import missing_classroom_read_scopes
 from backend.services.google_live import GoogleApiError, GoogleLiveError, GoogleTokenStore, load_google_client
 from backend.services.google_oauth import google_config
 from backend.services.google_sheets_auth import sheets_client
@@ -54,7 +54,7 @@ def classroom_status(settings, database):
         client, account = load_google_client(google_config(settings), store, settings.google_oauth_allowed_email)
         result["account_email"] = account
         granted = set(str(client.token.get("scope") or "").split())
-        if not set(CLASSROOM_READ_SCOPES).issubset(granted):
+        if missing_classroom_read_scopes(granted):
             result.update(status="insufficient_permissions", message="Недостаточно разрешений Google Classroom.")
         else:
             client.classroom_courses()
