@@ -20,13 +20,14 @@ CLASSROOM_COURSEWORK_SCOPES = (
     "https://www.googleapis.com/auth/classroom.coursework.students.readonly",
     "https://www.googleapis.com/auth/classroom.coursework.students",
 )
+CLASSROOM_SUBMISSIONS_STUDENTS_READ_SCOPE = "https://www.googleapis.com/auth/classroom.student-submissions.students.readonly"
 CLASSROOM_MATERIALS_READ_SCOPE = "https://www.googleapis.com/auth/classroom.courseworkmaterials.readonly"
 
 
 def missing_classroom_read_scopes(granted: set[str]) -> list[str]:
     missing = set(CLASSROOM_READ_SCOPES) - granted
     read_only, read_write = CLASSROOM_COURSEWORK_SCOPES
-    if read_write in granted:
+    if granted.intersection({read_write, CLASSROOM_SUBMISSIONS_STUDENTS_READ_SCOPE}):
         missing.discard(read_only)
     return sorted(missing)
 

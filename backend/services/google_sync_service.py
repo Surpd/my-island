@@ -14,6 +14,7 @@ from backend.database import Database
 from backend.services.google_classroom_sync import sync_classroom_course
 from backend.services.google_classroom_sync import normalize_course
 from backend.services.classroom_accounts import save_classroom_roster
+from backend.services.classroom_oauth_access import classroom_provider_reason
 from backend.services.classroom_roster import read_roster, roster_refresh_due
 from backend.services.google_live import GoogleApiError, GoogleLiveClient, GoogleLiveError, GoogleTokenStore, load_google_client
 from backend.services.google_oauth import google_config
@@ -291,12 +292,16 @@ def _refresh_classroom_locked(database: Database, settings: Settings, course_ids
                 "insufficientPermissions", "rateLimitExceeded", "userRateLimitExceeded",
                 "dailyLimitExceeded", "quotaExceeded", "backendError", "accessNotConfigured",
             }
-            access_lost = isinstance(error, GoogleApiError) and (
-                error.status == 404 or (error.status == 403 and error.reason not in retained_reasons)
+            reason = classroom_provider_reason(error) if isinstance(error, GoogleApiError) else None
+            access_lost = reason == "not_found" or (
+                reason == "forbidden" and error.reason not in retained_reasons
             )
             status = "access_lost" if access_lost else "error"
             message = ("Course is no longer available to the school account" if access_lost else
-                       "Google Classroom authorization needs additional read permissions" if isinstance(error, GoogleApiError) and error.status == 403 and error.reason == "insufficientPermissions" else
+                       "Google Classroom rejected the read because the token lacks a required permission" if reason == "insufficient_scope" else
+                       "Google Classroom API is disabled for this project" if reason == "api_disabled" else
+                       "Google Workspace policy blocked the Classroom read" if reason == "organization_policy" else
+                       "Google Classroom authorization expired; reconnect the school account" if reason == "authorization_expired" else
                        "Google temporarily rejected the course read" if isinstance(error, GoogleLiveError) else
                        "Course snapshot could not be updated")
             database.set_classroom_sync_status(row["id"], status, message)
