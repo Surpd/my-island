@@ -23,6 +23,14 @@ CLASSROOM_COURSEWORK_SCOPES = (
 CLASSROOM_MATERIALS_READ_SCOPE = "https://www.googleapis.com/auth/classroom.courseworkmaterials.readonly"
 
 
+def missing_classroom_read_scopes(granted: set[str]) -> list[str]:
+    missing = set(CLASSROOM_READ_SCOPES) - granted
+    read_only, read_write = CLASSROOM_COURSEWORK_SCOPES
+    if read_write in granted:
+        missing.discard(read_only)
+    return sorted(missing)
+
+
 @dataclass(frozen=True)
 class GoogleIntegrationConfig:
     spreadsheet_id: str | None
