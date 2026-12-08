@@ -18,7 +18,7 @@ from backend.services.account_access import AccessError, bootstrap_manager, revi
 from backend.services.identity import claim_identity
 from backend.services.google_sheets import parse_school_schedule_values, sheet_values_to_rows
 from backend.services.google_oauth import build_google_authorization_url
-from backend.services.google_contract import CLASSROOM_COURSEWORK_SCOPES, CLASSROOM_READ_SCOPES, missing_classroom_read_scopes
+from backend.services.google_contract import CLASSROOM_COURSEWORK_SCOPES, CLASSROOM_READ_SCOPES, CLASSROOM_SUBMISSIONS_STUDENTS_READ_SCOPE, missing_classroom_read_scopes
 from backend.services.schedule_import import sync_schedule, sync_schedule_with_stats
 
 
@@ -58,7 +58,7 @@ class AuthTests(unittest.TestCase):
         self.assertIn("https://www.googleapis.com/auth/classroom.courses.readonly", classroom["scope"][0])
         self.assertIn("https://www.googleapis.com/auth/classroom.rosters.readonly", classroom["scope"][0])
         self.assertNotIn("spreadsheets", classroom["scope"][0])
-        self.assertNotIn(CLASSROOM_COURSEWORK_SCOPES[1], classroom["scope"][0].split())
+        self.assertEqual(set(classroom["scope"][0].split()) - {"openid", "email"}, set(CLASSROOM_READ_SCOPES))
         sheets = parse_qs(urlparse(ordinary).query)
         self.assertNotIn("classroom.", sheets["scope"][0])
 
@@ -68,6 +68,7 @@ class AuthTests(unittest.TestCase):
         other_grants = requested - {read_only}
         self.assertEqual(missing_classroom_read_scopes(requested), [])
         self.assertEqual(missing_classroom_read_scopes(other_grants | {read_write}), [])
+        self.assertEqual(missing_classroom_read_scopes(other_grants | {CLASSROOM_SUBMISSIONS_STUDENTS_READ_SCOPE}), [])
         self.assertEqual(missing_classroom_read_scopes(other_grants), [read_only])
         self.assertEqual(missing_classroom_read_scopes({read_write}), sorted(other_grants))
 

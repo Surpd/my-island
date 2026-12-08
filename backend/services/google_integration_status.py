@@ -1,5 +1,6 @@
 """Independent, read-only connection checks with sanitized per-source failures."""
 import os
+from backend.services.classroom_oauth_access import ClassroomReadError, verify_classroom_coursework_read
 from backend.services.google_contract import missing_classroom_read_scopes
 from backend.services.google_live import GoogleApiError, GoogleLiveError, GoogleTokenStore, load_google_client
 from backend.services.google_oauth import google_config
@@ -57,8 +58,13 @@ def classroom_status(settings, database):
         if missing_classroom_read_scopes(granted):
             result.update(status="insufficient_permissions", message="Недостаточно разрешений Google Classroom.")
         else:
-            client.classroom_courses()
-            result.update(status="connected", message="Google Classroom доступен.")
+            verify_classroom_coursework_read(client)
+            result.update(status="connected", message="Google Classroom доступен, чтение заданий проверено.")
+    except ClassroomReadError as error:
+        status = "reauthorization_required" if error.reason == "authorization_expired" else "insufficient_permissions"
+        if error.reason == "provider_error":
+            status = "temporary_error"
+        result.update(status=status, message=str(error))
     except GoogleApiError as error:
         if error.error_code == "invalid_grant":
             result.update(status="reauthorization_required", message="Доступ Google Classroom отозван. Переподключите школьный аккаунт.")

@@ -36,6 +36,7 @@ from backend.services.admin import (
 )
 from backend.services.google_live import GoogleApiError, GoogleLiveClient, GoogleLiveError, GoogleTokenStore, exchange_code
 from backend.services.google_oauth import build_google_authorization_url, google_config
+from backend.services.classroom_oauth_access import ClassroomReadError, classroom_provider_reason, verify_classroom_coursework_read
 from backend.services.google_contract import SHEETS_READ_SCOPE, SHEETS_WRITE_SCOPE, missing_classroom_read_scopes
 from backend.services.schedule_sheet_publishing import ExportPreviewConflict, export_saved_schedule, preview_saved_export
 from backend.services.school_template_selection import (
@@ -789,7 +790,7 @@ def create_router(database: Database) -> APIRouter:
             return redirect.scheme == "https" and bool(backend.netloc) and redirect.netloc == backend.netloc and frontend.scheme == "https"
         return redirect.scheme == "http" and redirect.hostname in {"localhost", "127.0.0.1"} and frontend.scheme == "http" and frontend.hostname in {"localhost", "127.0.0.1"}
 
-    def google_callback_page(title: str, message: str, status_code: int = 200, *, oauth_result: str | None = None) -> HTMLResponse:
+    def google_callback_page(title: str, message: str, status_code: int = 200, *, oauth_result: str | None = None, keep_open: bool = False) -> HTMLResponse:
         settings = get_settings()
         return_url = (settings.frontend_public_url or "").rstrip("/") + "/admin/settings"
         return_link = f'<p><a href="{escape(return_url, quote=True)}">Вернуться в My Island</a></p>' if return_url else "<p>Можно закрыть эту вкладку и вернуться в админку.</p>"
@@ -802,12 +803,16 @@ def create_router(database: Database) -> APIRouter:
             pass
         notification = ""
         if oauth_result and frontend_origin:
+            payload = {"type": "my-island-google-oauth", "status": oauth_result}
+            if keep_open:
+                payload.update(status="classroom_error", message=message)
+            close_script = "" if keep_open else "setTimeout(()=>window.close(),150);"
             notification = (
                 "<script>if(window.opener){window.opener.postMessage("
-                + json.dumps({"type": "my-island-google-oauth", "status": oauth_result}).replace("<", "\\u003c")
+                + json.dumps(payload).replace("<", "\\u003c")
                 + ","
                 + json.dumps(frontend_origin).replace("<", "\\u003c")
-                + ");setTimeout(()=>window.close(),150);}</script>"
+                + f");{close_script}}}</script>"
             )
         body = f'<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>{escape(title)}</title><main style="font:16px system-ui;max-width:620px;margin:12vh auto;padding:24px;color:#164b50"><h1>{escape(title)}</h1><p>{escape(message)}</p>{return_link}</main>{notification}'
         return HTMLResponse(body, status_code=status_code, headers={
@@ -917,21 +922,28 @@ def create_router(database: Database) -> APIRouter:
     def google_reconnect_callback(state: str = "", code: str | None = None, error: str | None = None):
         state_record = database.consume_google_oauth_state(hashlib.sha256(state.encode("utf-8")).hexdigest()) if state else None
         if state_record is None:
-            return google_callback_page("Не удалось переподключить Google", "Ссылка устарела или уже использована. Вернитесь в админку и начните подключение заново.", 400, oauth_result="error")
+            return google_callback_page("Не удалось переподключить Google", "Ссылка устарела или уже использована. Вернитесь в админку и начните подключение заново.", 400, oauth_result="error", keep_open=True)
         actor_id = state_record["actor_user_id"] if isinstance(state_record,dict) else state_record
         integration = state_record.get("integration", "google") if isinstance(state_record,dict) else "google"
+        classroom = integration == "classroom"
         if error:
             database.record_audit_event("google_oauth.reconnect_cancelled", "google_oauth", {"provider_error": error[:80]}, actor_id)
-            return google_callback_page("Подключение не завершено", "Доступ Google не был подтверждён. Текущее подключение не изменено.", 400, oauth_result="cancelled")
+            return google_callback_page("Подключение не завершено", ("Доступ Google не был подтверждён. Вернитесь в админку и начните подключение заново." if classroom else
+                                         "Доступ Google не был подтверждён. Текущее подключение не изменено."),
+                                        400, oauth_result="cancelled", keep_open=classroom)
         if not code:
-            return google_callback_page("Не удалось переподключить Google", "Google не вернул код авторизации. Текущее подключение не изменено.", 400, oauth_result="error")
+            return google_callback_page("Не удалось переподключить Google", ("Google не вернул код авторизации. Запустите переподключение заново." if classroom else
+                                         "Google не вернул код авторизации. Текущее подключение не изменено."),
+                                        400, oauth_result="error", keep_open=classroom)
         settings = get_settings()
         if not google_reconnect_ready(settings):
-            return google_callback_page("Подключение не настроено", "Администратору сервера нужно завершить одноразовую настройку OAuth.", 503, oauth_result="error")
+            return google_callback_page("Подключение не настроено", "Администратору сервера нужно завершить одноразовую настройку OAuth.", 503, oauth_result="error", keep_open=classroom)
+        operation = "oauth.token"
         try:
             token = exchange_code(google_config(settings), code)
             if not token.get("refresh_token"):
-                raise GoogleLiveError("Google did not issue a refresh token")
+                raise GoogleLiveError("Google did not issue a refresh token" if not classroom else
+                                      "Google не выдал токен для повторного доступа. Начните подключение заново и подтвердите доступ.")
             scopes = set(str(token.get("scope") or "").split())
             if integration == "classroom":
                 missing_scopes = missing_classroom_read_scopes(scopes)
@@ -943,24 +955,36 @@ def create_router(database: Database) -> APIRouter:
                         "missing_scopes": missing_scopes,
                         "scope_field_present": "scope" in token,
                     }, actor_id)
-                    return google_callback_page("Подключение не завершено", message, 400, oauth_result="error")
+                    return google_callback_page("Подключение не завершено",
+                                                message + ". Вернитесь в админку и подтвердите все права Classroom на чтение.",
+                                                400, oauth_result="error", keep_open=True)
             elif not scopes.intersection({SHEETS_READ_SCOPE, SHEETS_WRITE_SCOPE}):
                 raise GoogleLiveError("Google не предоставил доступ на чтение Google Таблиц")
             store = GoogleTokenStore(database=database, encryption_key=settings.google_oauth_token_encryption_key,
                                      credential_key="classroom" if integration == "classroom" else "primary")
             client = GoogleLiveClient(google_config(settings), token, store)
+            operation = "oauth.userinfo"
             account = str(client.userinfo().get("email") or "").strip().casefold()
             if not account or account != settings.google_oauth_allowed_email:
                 raise GoogleLiveError(f"Подключите аккаунт {settings.google_oauth_allowed_email}")
-            if integration == "classroom":
-                client.classroom_courses(course_states=("ACTIVE",), teacher_id="me")
+            if classroom:
+                verify_classroom_coursework_read(client)
             else:
                 client.spreadsheet(CURRENT_JOURNAL_SPREADSHEETS[9])
-            store.save(token, updated_by=actor_id, account_email=account)
+            store.save(client.token if classroom else token, updated_by=actor_id, account_email=account)
+        except ClassroomReadError as exc:
+            database.record_audit_event("google_oauth.reconnect_failed", "google_oauth", {
+                "integration": "classroom", **exc.audit_details(),
+            }, actor_id)
+            return google_callback_page("Подключение не завершено", str(exc), 400, oauth_result="error", keep_open=True)
         except GoogleApiError as exc:
-            if integration == "classroom" and exc.status == 403 and exc.reason == "insufficientPermissions":
-                message = "Google не выдал право чтения Classroom. Запустите переподключение и подтвердите доступ к курсам, заданиям и материалам."
-            elif exc.status == 403 and exc.reason == "insufficientPermissions":
+            if classroom:
+                diagnostic = ClassroomReadError(operation, classroom_provider_reason(exc), exc.status)
+                database.record_audit_event("google_oauth.reconnect_failed", "google_oauth", {
+                    "integration": "classroom", **diagnostic.audit_details(),
+                }, actor_id)
+                return google_callback_page("Подключение не завершено", str(diagnostic), 400, oauth_result="error", keep_open=True)
+            if exc.status == 403 and exc.reason == "insufficientPermissions":
                 message = "Google не выдал право чтения таблиц. Запустите переподключение и подтвердите доступ к Google Таблицам."
             elif exc.status in {403, 404}:
                 message = f"У аккаунта {settings.google_oauth_allowed_email} нет доступа к журналу девятого класса. Откройте таблицу и предоставьте этому аккаунту доступ."
@@ -970,7 +994,10 @@ def create_router(database: Database) -> APIRouter:
             return google_callback_page("Подключение не завершено", message, 400, oauth_result="error")
         except GoogleLiveError as exc:
             database.record_audit_event("google_oauth.reconnect_failed", "google_oauth", {"reason": str(exc)[:180]}, actor_id)
-            return google_callback_page("Подключение не завершено", str(exc), 400, oauth_result="error")
+            message = str(exc)
+            if classroom:
+                message += " Вернитесь в админку и начните подключение заново."
+            return google_callback_page("Подключение не завершено", message, 400, oauth_result="error", keep_open=classroom)
         database.record_audit_event("google_oauth.reconnected", "google_oauth", {"account_email": account, "granted_scopes": sorted(scopes), "integration": integration}, actor_id)
         success_message = (f"Доступ к Google Classroom подтверждён для {account}. Токен сохранён отдельно от Google Таблиц." if integration == "classroom"
                            else f"Доступ к журналу подтверждён для {account}. Токен сохранён защищённо.")

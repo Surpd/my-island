@@ -12,7 +12,7 @@ from cryptography.fernet import Fernet
 from backend.database import Database
 from backend.handlers.api import create_router
 from backend.config import Settings
-from backend.services.google_contract import CLASSROOM_READ_SCOPES
+from backend.services.google_contract import CLASSROOM_COURSEWORK_SCOPES, CLASSROOM_READ_SCOPES, CLASSROOM_SUBMISSIONS_STUDENTS_READ_SCOPE
 from backend.services.google_live import GoogleApiError, GoogleTokenStore
 
 
@@ -316,6 +316,73 @@ class AdminConsoleDatabaseTests(unittest.TestCase):
                 }, str(self.user_id))
                 self.assertNotIn("private-", response.text)
                 self.assertIsNone(self.database.get_classroom_oauth_credential())
+
+    def test_classroom_submissions_scope_requires_successful_coursework_get(self):
+        from fastapi import FastAPI
+
+        app = FastAPI()
+        app.include_router(create_router(self.database))
+        client = TestClient(app)
+        key = Fernet.generate_key().decode("ascii")
+        settings = Settings(
+            app_env="development", dev_auth_enabled=True, telegram_bot_token="", database_url=None,
+            database_path="data/test.db", cors_origins=("http://localhost:3000",),
+            backend_public_url="http://localhost:8000", frontend_public_url="http://localhost:3000",
+            google_sheets_spreadsheet_id="sheet-1", google_classroom_course_id=None,
+            google_oauth_client_id="client", google_oauth_client_secret="secret",
+            google_oauth_redirect_uri="http://localhost:8000/api/integrations/google/callback",
+            google_oauth_refresh_token=None, google_oauth_token_encryption_key=key,
+        )
+        granted = (set(CLASSROOM_READ_SCOPES) - {CLASSROOM_COURSEWORK_SCOPES[0]}) | {CLASSROOM_SUBMISSIONS_STUDENTS_READ_SCOPE}
+        token = {"access_token": "private-access-token", "refresh_token": "private-refresh-token",
+                 "scope": " ".join(sorted(granted)), "expires_at": int(time.time()) + 3600}
+
+        for allowed in (False, True):
+            with self.subTest(allowed=allowed):
+                state = f"classroom-live-{allowed}"
+                self.database.create_google_oauth_state(
+                    hashlib.sha256(state.encode()).hexdigest(), self.user_id, int(time.time()) + 600,
+                    integration="classroom",
+                )
+
+                def request_google(request):
+                    url = urlparse(request.full_url)
+                    self.assertEqual(request.get_method(), "GET")
+                    if url.path == "/v1/courses":
+                        self.assertEqual(parse_qs(url.query)["teacherId"], ["me"])
+                        return {"courses": [{"id": "test-course"}]}
+                    self.assertEqual(url.hostname, "classroom.googleapis.com")
+                    self.assertEqual(url.path, "/v1/courses/test-course/courseWork")
+                    self.assertEqual(parse_qs(url.query)["pageSize"], ["1"])
+                    if not allowed:
+                        raise GoogleApiError(403, {"error": {"details": [{
+                            "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                            "reason": "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
+                            "metadata": {"ignored": "private-provider-value"},
+                        }]}})
+                    return {}
+
+                with patch("backend.handlers.api.get_settings", return_value=settings), \
+                     patch("backend.handlers.api.exchange_code", return_value=token), \
+                     patch("backend.handlers.api.GoogleLiveClient.userinfo", return_value={"email": "antischool.island@gmail.com"}), \
+                     patch("backend.services.google_live._request_json", side_effect=request_google) as google, \
+                     patch.object(self.database, "record_audit_event", wraps=self.database.record_audit_event) as audit:
+                    response = client.get("/api/integrations/google/callback", params={"state": state, "code": "private-code"})
+                self.assertEqual(google.call_count, 2)
+                if allowed:
+                    self.assertEqual(response.status_code, 200)
+                    self.assertIsNotNone(self.database.get_classroom_oauth_credential())
+                else:
+                    self.assertEqual(response.status_code, 400)
+                    self.assertIn("courses.courseWork.list, HTTP 403", response.text)
+                    self.assertIn('"status": "classroom_error"', response.text)
+                    self.assertNotIn("window.close", response.text)
+                    self.assertNotIn("private-", response.text)
+                    self.assertIsNone(self.database.get_classroom_oauth_credential())
+                    audit.assert_called_once_with("google_oauth.reconnect_failed", "google_oauth", {
+                        "integration": "classroom", "operation": "courses.courseWork.list",
+                        "reason_code": "insufficient_scope", "google_http_status": 403,
+                    }, str(self.user_id))
 
     def test_google_status_requires_a_live_refresh_and_journal_access(self):
         from fastapi import FastAPI

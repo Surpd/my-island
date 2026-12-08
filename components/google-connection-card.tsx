@@ -68,11 +68,15 @@ function ClassroomConnectionCard({
     const onMessage = (event: MessageEvent) => {
       const popup = popupRef.current;
       if (!popup || event.source !== popup || !expectedApiOrigin || event.origin !== expectedApiOrigin) return;
-      const data = event.data as { type?: string; status?: string } | null;
-      if (data?.type !== 'my-island-google-oauth' || !['success', 'cancelled', 'error'].includes(data.status || '')) return;
+      const data = event.data as { type?: string; status?: string; message?: string } | null;
+      if (data?.type !== 'my-island-google-oauth' || !['success', 'cancelled', 'error', 'classroom_error'].includes(data.status || '')) return;
       popupRef.current = null;
-      popup.close();
       setBusy(false);
+      if (data.status === 'classroom_error') {
+        setReconnectError(typeof data.message === 'string' ? data.message : 'Откройте окно Google, чтобы увидеть причину отказа.');
+        return;
+      }
+      if (data.status === 'success') popup.close();
       setNotice(data.status === 'success' ? 'Classroom подключён. Проверяю доступ…' : data.status === 'cancelled' ? 'Подключение отменено. Текущие данные не изменены.' : 'Google не удалось подключить. Проверьте настройки и повторите попытку.');
       if (data.status === 'success') void loadStatus();
     };
@@ -95,9 +99,8 @@ function ClassroomConnectionCard({
       }
       popup.location.href = result.authorization_url;
       const popupWatcher = window.setInterval(() => {
-        if (!popup.closed) return;
-        window.clearInterval(popupWatcher);
-        if (popupRef.current !== popup) return;
+        if (popupRef.current !== popup || popup.closed) window.clearInterval(popupWatcher);
+        if (popupRef.current !== popup || !popup.closed) return;
         popupRef.current = null;
         setBusy(false);
         setNotice('Окно Google закрыто. Проверяю состояние подключения…');

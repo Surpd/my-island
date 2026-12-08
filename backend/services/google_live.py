@@ -336,6 +336,14 @@ class GoogleLiveClient:
             if not page_token:
                 return courses
 
+    def probe_coursework_read(self, course_id: str) -> None:
+        # Use the same endpoint as synchronization, with only one ID requested.
+        self.get(
+            "https://classroom.googleapis.com/",
+            f"v1/courses/{quote(course_id, safe='')}/courseWork",
+            {"pageSize": "1", "fields": "courseWork(id)"},
+        )
+
     def coursework(self, course_id: str) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
         page_token: str | None = None
