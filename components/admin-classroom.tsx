@@ -42,7 +42,14 @@ type Course = {
   link?: string;
   teacher_names?: string[];
   student_count?: number;
+  roster_changes?: {
+    checked_at: string;
+    student: { added: number; removed: number };
+    teacher: { added: number; removed: number };
+  } | null;
   roster_discrepancy?: {
+    classroom_teachers?: number | null;
+    ignored_classroom_students?: number | null;
     classroom_students?: number | null;
     school_audience_students?: number | null;
     unmatched_classroom_students?: number | null;
@@ -1111,6 +1118,7 @@ export function AdminClassroom({
           api={api}
           diagnostic={diagnostic}
           initialIdentityId={initialIdentityId}
+          onDecisionsChanged={load}
         />
       ) : view === 'items' ? (
         <>
@@ -1385,6 +1393,34 @@ export function AdminClassroom({
                                   {roster.classroom_students ?? '—'} · школа{' '}
                                   {roster.school_audience_students ?? '—'}
                                 </summary>
+                                {roster.classroom_teachers != null && (
+                                  <p>
+                                    Преподавателей в Classroom:{' '}
+                                    {roster.classroom_teachers}
+                                  </p>
+                                )}
+                                {!!roster.ignored_classroom_students && (
+                                  <p>
+                                    Ученических аккаунтов не учитывается:{' '}
+                                    {roster.ignored_classroom_students}
+                                  </p>
+                                )}
+                                {course.roster_changes && (
+                                  <p>
+                                    Изменения{' '}
+                                    {new Date(
+                                      course.roster_changes.checked_at,
+                                    ).toLocaleDateString('ru-RU', {
+                                      timeZone: 'Europe/Moscow',
+                                    })}{' '}
+                                    · ученики +
+                                    {course.roster_changes.student.added} / −
+                                    {course.roster_changes.student.removed} ·
+                                    преподаватели +
+                                    {course.roster_changes.teacher.added} / −
+                                    {course.roster_changes.teacher.removed}
+                                  </p>
+                                )}
                                 <p>
                                   Несовпадения · не сопоставлено в Classroom:{' '}
                                   {roster.unmatched_classroom_students ?? '—'} ·

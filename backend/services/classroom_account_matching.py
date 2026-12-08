@@ -225,6 +225,10 @@ class MatchDirectory:
         return (self.people[key] for key in wanted if key in self.people)
 
 
+def is_integration_account(email, observed=False):
+    return bool(observed or str(email or "").strip().casefold() in _TECHNICAL_EMAILS)
+
+
 def propose_account_matches(
     account: dict[str, Any],
     people: list[dict[str, Any]] | MatchDirectory,
@@ -239,7 +243,7 @@ def propose_account_matches(
     course_roles identify independent course contexts in audiences.
     """
     email = str(account.get("email") or "").strip().casefold()
-    if account.get("technical") is True or email in _TECHNICAL_EMAILS:
+    if is_integration_account(email, account.get("technical")):
         return {
             "status": "unknown",
             "classification": "technical",
@@ -352,7 +356,12 @@ def propose_account_matches(
         for course_id, eligible in eligible_by_course.items():
             if identity_id in eligible:
                 current["_course_ids"].add(course_id)
-            elif eligible:
+            elif (
+                confirmed_audiences.get(course_id, {}).get("student")
+                and "student" in person_roles
+                and "student" in (_account_course_roles(account, course_id) or account_roles)
+            ):
+                # A Classroom teacher may be present for administrative duties.
                 current["_contradicted_courses"].add(course_id)
         # Names alone are deliberately weaker than a confirmed external anchor.
         current["score"] = (100 if current["_anchors"] else 0) + (

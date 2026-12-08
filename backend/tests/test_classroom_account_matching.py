@@ -39,6 +39,26 @@ class ClassroomAccountMatchProposals(unittest.TestCase):
         )
         self.assertEqual(unverified["status"], "unknown")
 
+    def test_teacher_membership_outside_assignments_is_not_a_conflict(self):
+        administrator = self.person(
+            "director", "Директор", roles=("teacher",),
+            emails=[{"value": "teacher@example.test", "verified": True}],
+        )
+        result = propose_account_matches(
+            self.account(
+                "Директор", roles=("teacher",), email="teacher@example.test",
+                course_ids=["own", "administrative"],
+                course_roles={"own": ["teacher"], "administrative": ["teacher"]},
+            ),
+            [administrator],
+            [
+                {"course_id": "own", "teacher_ids": ["director"]},
+                {"course_id": "administrative", "teacher_ids": ["other-teacher"]},
+            ],
+        )
+        self.assertEqual(result["status"], "reliable")
+        self.assertEqual(result["candidates"][0]["matched_course_ids"], ["own"])
+
     def test_confirmed_alias_matches_and_unverified_alias_does_not(self):
         person = self.person(
             "p1",

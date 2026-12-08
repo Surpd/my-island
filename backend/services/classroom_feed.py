@@ -56,40 +56,43 @@ def _teacher_scope(run, identity_id, groups):
 
 def teacher_assignment_matcher(rows, groups):
     def matches(course, rule):
-        included = set(map(str, rule.get("group_ids", []))) & groups.keys()
+        if any(str(row["classroom_course_id"]) == str(course["id"]) for row in rows
+               if row["classroom_course_id"] is not None):
+            return True
+        if rule.get("kind") == "all_students":
+            return False
+
+        subject = subject_label(course["subject"]).casefold()
         excluded = set(map(str, rule.get("exclude_group_ids", [])))
+        included = set(map(str, rule.get("group_ids", []))) - excluded
         grades = set(map(str, rule.get("grade_levels", [])))
+        covered_groups, covered_grades = set(), set()
         for assignment in rows:
-            if assignment["classroom_course_id"]:
-                if assignment["classroom_course_id"] == course["id"]:
-                    return True
-                continue
-            subject = subject_label(assignment["subject"]).casefold()
-            if not subject or subject != subject_label(course["subject"]).casefold():
+            if (
+                assignment["classroom_course_id"] or not subject
+                or subject_label(assignment["subject"]).casefold() != subject
+            ):
                 continue
             key = str(assignment["group_id"])
-            if key in excluded:
+            if key in groups:
+                covered_groups.add(key)
                 continue
             grade = str(assignment["grade_level"] or "")
-            if grade and (
-                assignment["exam_track"] or assignment["subject_subgroup"] or assignment["base_class_name"]
-            ):
-                # A constrained grade assignment covers only explicitly compatible groups.
-                eligible = [groups[k] for k in included - excluded if groups[k]["grade"] == grade]
-                for field in ("exam_track", "subject_subgroup", "base_class_name"):
-                    if assignment[field]:
-                        eligible = [g for g in eligible if g[field] == assignment[field]]
-                if eligible:
-                    return True
+            if not grade:
                 continue
-            if grade:
-                if grade in grades or any(groups[k]["grade"] == grade for k in included - excluded):
-                    return True
-            elif key in groups and (key in included or groups[key]["grade"] in grades):
-                return True
-            if rule.get("kind") == "all_students":
-                return True
-        return False
+            constraints = {
+                field: assignment[field]
+                for field in ("exam_track", "subject_subgroup", "base_class_name")
+                if assignment[field]
+            }
+            if not constraints:
+                covered_grades.add(grade)
+            covered_groups.update(
+                key for key in included & groups.keys()
+                if groups[key]["grade"] == grade
+                and all(groups[key][field] == value for field, value in constraints.items())
+            )
+        return bool(included or grades) and included <= covered_groups and grades <= covered_grades
 
     return matches
 

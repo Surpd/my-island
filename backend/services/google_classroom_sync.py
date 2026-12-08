@@ -12,9 +12,12 @@ def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
 
 
+ROSTER_METADATA = ("roster_checked_at", "roster_catalog_version", "roster_unavailable", "roster_changes")
+
+
 def normalize_course(course: dict[str, Any]) -> dict[str, Any]:
     source = {key: course[key] for key in ("id", "name", "section", "description", "room", "courseState", "updateTime", "alternateLink") if key in course}
-    for key in ("roster_checked_at", "roster_catalog_version", "roster_unavailable"):
+    for key in ROSTER_METADATA:
         if key in course:
             source[key] = course[key]
     return {

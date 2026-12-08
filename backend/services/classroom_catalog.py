@@ -7,6 +7,7 @@ from backend.database import _schedule_grade
 from backend.services.classroom_feed import object_value
 from backend.services.classroom_matching import grade_of, normalized, suggest_audience
 from backend.services.classroom_snapshot import safe_url
+from backend.services.schedule_subjects import subject_label
 
 
 ACTIVE_DIRECTORY_ROW = """active IS TRUE AND (valid_from IS NULL OR valid_from<=CURRENT_DATE)
@@ -38,12 +39,12 @@ def school_context(db, conn):
                 (members.add if action == "include" else members.discard)(
                     str(r["identity_id"])
                 )
-    assigned = defaultdict(set)
+    assigned = defaultdict(lambda: defaultdict(set))
     for r in rows(
-        "SELECT teacher_identity_id,group_id FROM teacher_assignments WHERE group_id IS NOT NULL AND capability='teach' AND "
-        + ACTIVE_DIRECTORY_ROW
+        "SELECT teacher_identity_id,group_id,subject FROM teacher_assignments "
+        "WHERE group_id IS NOT NULL AND capability='teach' AND " + ACTIVE_DIRECTORY_ROW
     ):
-        assigned[str(r["group_id"])].add(str(r["teacher_identity_id"]))
+        assigned[str(r["group_id"])][subject_label(r["subject"])].add(str(r["teacher_identity_id"]))
     students = rows(
         "SELECT id,class_name FROM identities WHERE status='active' AND kind='student'"
     )
@@ -68,7 +69,7 @@ def school_context(db, conn):
             grades[_schedule_grade(r["class_name"])].add(sid)
     for g in groups:
         gid = str(g["id"])
-        g.update(members=enrolled[gid] & everyone, teacher_ids=assigned[gid])
+        g.update(members=enrolled[gid] & everyone, teacher_ids_by_subject=assigned[gid])
     return groups, enrolled, grades, everyone
 
 
@@ -110,8 +111,14 @@ def classroom_catalog(db):
         source = object_value(c.pop("raw_source", None))
         status = c["connection_status"]
         evidence = observations.get(str(c["id"]), {})
-        if source.get("roster_unavailable") or status in ("access_lost", "archived"):
+        roster_available = bool(source.get("roster_checked_at")) and not (
+            source.get("roster_unavailable") or status in ("access_lost", "archived")
+        )
+        if not roster_available:
             evidence = {}
+        count = evidence.get("student_count", 0) if roster_available else None
+        eligible_count = evidence.get("eligible_student_count", 0) if roster_available else None
+        roster = set(evidence.get("matched_student_ids", ()))
         c["suggestion"] = None
         if (
             not rule
@@ -119,16 +126,17 @@ def classroom_catalog(db):
             and status not in {"disconnected", "access_lost"}
             and c["external_state"] == "ACTIVE"
         ):
-            c["suggestion"] = suggest_audience({**c, **evidence}, groups, history)
+            c["suggestion"] = suggest_audience(
+                {**c, **evidence, "student_count": eligible_count}, groups, history
+            )
         suggested = c["suggestion"] or {}
         target = rule or suggested.get("audience") or {}
         members = audience_members(target, enrolled, grades, everyone)
-        roster = set(evidence.get("matched_student_ids", []))
-        count = evidence.get("student_count", 0) if source.get("roster_checked_at") and not source.get("roster_unavailable") and status not in ("access_lost", "archived") else None
+        matched_count = evidence.get("matched_student_accounts", 0)
         if (
             suggested
-            and count is not None
-            and (len(roster) != count or roster != members)
+            and eligible_count is not None
+            and (len(roster) != eligible_count or roster != members)
         ):
             suggested.update(confidence="needs_review", needs_review=True)
             reason = "Составы требуют проверки"
@@ -144,9 +152,11 @@ def classroom_catalog(db):
         c["roster_discrepancy"] = {
             "school_audience_students": len(members) if target else None,
             "classroom_students": count,
-            "matched_classroom_students": evidence.get("matched_student_accounts", 0) if count is not None else None,
-            "unmatched_classroom_students": count - evidence.get("matched_student_accounts", 0)
-            if count is not None
+            "classroom_teachers": evidence.get("teacher_count", 0) if roster_available else None,
+            "ignored_classroom_students": count - eligible_count if count is not None else None,
+            "matched_classroom_students": matched_count if roster_available else None,
+            "unmatched_classroom_students": eligible_count - matched_count
+            if roster_available
             else None,
             "only_school": len(members - roster)
             if target and count is not None
@@ -178,6 +188,7 @@ def classroom_catalog(db):
             teacher_names=evidence.get("teacher_names", []),
             student_count=count,
             roster_checked_at=source.get("roster_checked_at"),
+            roster_changes=source.get("roster_changes") if roster_available else None,
             link=safe_url(source.get("alternateLink")),
             state=c["external_state"],
             sync_status=status,

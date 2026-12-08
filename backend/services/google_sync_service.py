@@ -11,8 +11,7 @@ from collections import Counter
 from backend.services.directory_revisions import directory_import_connection
 from backend.config import Settings
 from backend.database import Database
-from backend.services.google_classroom_sync import sync_classroom_course
-from backend.services.google_classroom_sync import normalize_course
+from backend.services.google_classroom_sync import ROSTER_METADATA, normalize_course, sync_classroom_course
 from backend.services.classroom_accounts import save_classroom_roster
 from backend.services.classroom_oauth_access import classroom_provider_reason
 from backend.services.classroom_roster import read_roster, roster_refresh_due
@@ -231,7 +230,7 @@ def _refresh_classroom_locked(database: Database, settings: Settings, course_ids
         if not discover_new and external_id not in previously_enabled:
             continue
         previous = prior_source.get(external_id, {})
-        cached_fields = {key: previous[key] for key in ("roster_checked_at", "roster_catalog_version", "roster_unavailable") if key in previous}
+        cached_fields = {key: previous[key] for key in ROSTER_METADATA if key in previous}
         course = {**raw_course, **cached_fields}
         course_row = database.upsert_discovered_classroom_course(normalize_course(course), teacher_account)
         targeted = not requested or external_id in requested or previous_ids.get(external_id) in requested
@@ -245,8 +244,13 @@ def _refresh_classroom_locked(database: Database, settings: Settings, course_ids
                 if not school_google_id:
                     raise ValueError("School Classroom profile is unavailable")
                 members = read_roster(client, external_id, school_google_id=school_google_id, school_email=teacher_account)
-                save_classroom_roster(database, course_row["id"], members)
-                course.update(roster_checked_at=datetime.now(timezone.utc).isoformat(),
+                changes = save_classroom_roster(database, course_row["id"], members)
+                checked_at = datetime.now(timezone.utc).isoformat()
+                if previous.get("roster_checked_at") and any(
+                    change["added"] or change["removed"] for change in changes.values()
+                ):
+                    course["roster_changes"] = {**changes, "checked_at": checked_at}
+                course.update(roster_checked_at=checked_at,
                               roster_catalog_version=1, roster_unavailable=False)
                 roster_updated += 1
             except (GoogleLiveError, ValueError, RuntimeError) as error:

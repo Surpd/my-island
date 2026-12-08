@@ -50,6 +50,7 @@ type Props = {
   api: <T>(path: string, init?: RequestInit) => Promise<T>;
   diagnostic?: boolean;
   initialIdentityId?: string | null;
+  onDecisionsChanged?: () => Promise<void>;
 };
 type PageResult = {
   items: Account[];
@@ -65,47 +66,20 @@ const statusNames: Record<string, string> = {
   ambiguous: 'Несколько кандидатов',
   conflict: 'Конфликт',
   unknown: 'Не сопоставлен',
-  technical: 'Технический',
-  external: 'Посторонний',
-  inactive: 'Неактуальный',
-  deferred: 'Отложен',
+  technical: 'Служебный аккаунт',
+  ignored: 'Не учитывается',
+  out_of_roster: 'Нет в действующих курсах',
+  external: 'Не учитывается',
+  inactive: 'Не учитывается',
+  deferred: 'Не учитывается',
   revoked: 'Связь отменена',
 };
-const statusOrder = [
-  'reliable',
-  'probable',
-  'ambiguous',
-  'conflict',
-  'unknown',
-  'linked',
-  'deferred',
-  'revoked',
-  'technical',
-  'external',
-  'inactive',
-];
-const secondaryActions = [
-  {
-    action: 'technical',
-    label: 'Технический',
-    description: 'Служебный аккаунт без школьного профиля.',
-  },
-  {
-    action: 'external',
-    label: 'Посторонний',
-    description: 'Аккаунт человека вне школьного каталога.',
-  },
-  {
-    action: 'inactive',
-    label: 'Неактуальный',
-    description: 'Аккаунт больше не используется в школе.',
-  },
-  {
-    action: 'defer',
-    label: 'Отложить',
-    description: 'Убрать из текущего разбора и вернуться позже.',
-  },
-];
+const statusOrder = ['reliable', 'linked', 'ignored'];
+
+const isIgnored = (account: Account) =>
+  ['ignored', 'external', 'inactive', 'deferred'].includes(account.status);
+const canIgnore = (account: Account) =>
+  account.status !== 'technical' && !isIgnored(account);
 
 function accountName(account: Account) {
   return (
@@ -118,10 +92,11 @@ function accountName(account: Account) {
 const actionNames: Record<string, string> = {
   'classroom_account.link': 'Связал Google-аккаунт',
   'classroom_account.unlink': 'Отменил привязку',
-  'classroom_account.technical': 'Отметил как технический',
-  'classroom_account.external': 'Отметил как посторонний',
-  'classroom_account.inactive': 'Отметил как неактуальный',
-  'classroom_account.defer': 'Отложил решение',
+  'classroom_account.ignore': 'Исключил из сопоставления',
+  'classroom_account.technical': 'Исключил из сопоставления',
+  'classroom_account.external': 'Исключил из сопоставления',
+  'classroom_account.inactive': 'Исключил из сопоставления',
+  'classroom_account.defer': 'Исключил из сопоставления',
   'classroom_account.restore': 'Восстановил привязку',
   'classroom_account.reopen': 'Вернул аккаунт в работу',
 };
@@ -130,6 +105,7 @@ export function ClassroomParticipants({
   api,
   diagnostic = false,
   initialIdentityId,
+  onDecisionsChanged,
 }: Props) {
   const [identityId] = useState(
     () =>
@@ -292,7 +268,7 @@ export function ClassroomParticipants({
       );
       reviewDialog.current?.close();
       setNotice(`Сохранено решений: ${rows.length}.`);
-      await load(true);
+      await Promise.all([load(true), onDecisionsChanged?.()]);
     } catch (cause) {
       setError(
         cause instanceof Error
@@ -416,7 +392,11 @@ export function ClassroomParticipants({
       })),
     );
   };
-  const selectedCount = selectedLinks.length;
+  const selectedAccounts = visible.filter(
+    (account) =>
+      selected.includes(account.google_user_id) && canIgnore(account),
+  );
+  const selectedCount = selectedAccounts.length;
   const reliableOnPage = visible
     .filter(
       (account) =>
@@ -452,8 +432,6 @@ export function ClassroomParticipants({
       <section
         className="classroom-people-counts"
         aria-label="Состояния сопоставления"
-        // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Horizontal status strip needs keyboard scrolling.
-        tabIndex={0}
       >
         <button
           type="button"
@@ -480,7 +458,7 @@ export function ClassroomParticipants({
               changeFilter(setStatus, status === key ? 'attention' : key)
             }
           >
-            <span>{statusNames[key]}</span>
+            <span>{key === 'reliable' ? 'Надёжные' : statusNames[key]}</span>
             <strong>{counts[key] ?? '—'}</strong>
           </button>
         ))}
@@ -592,15 +570,33 @@ export function ClassroomParticipants({
                 <button
                   type="button"
                   className="admin-button admin-button--quiet"
-                  disabled={working || diagnostic}
-                  onClick={() => {
-                    setError('');
-                    setReview(selectedLinks);
-                    reviewDialog.current?.showModal();
-                  }}
+                  disabled={working}
+                  onClick={() =>
+                    void runDecisions(
+                      selectedAccounts.map((account) => ({
+                        google_user_id: account.google_user_id,
+                        expected_revision: account.revision,
+                        action: 'ignore',
+                      })),
+                    )
+                  }
                 >
-                  Подтвердить выбранные ({selectedCount})
+                  Не учитывать ({selectedCount})
                 </button>
+                {selectedLinks.length > 0 && (
+                  <button
+                    type="button"
+                    className="admin-button admin-button--quiet"
+                    disabled={working || diagnostic}
+                    onClick={() => {
+                      setError('');
+                      setReview(selectedLinks);
+                      reviewDialog.current?.showModal();
+                    }}
+                  >
+                    Подтвердить выбранные ({selectedLinks.length})
+                  </button>
+                )}
                 <button
                   type="button"
                   className="admin-button admin-button--quiet"
@@ -637,13 +633,15 @@ export function ClassroomParticipants({
                 account.courses.map((course) => [course.id, course]),
               ).values(),
             ];
-            const canChoose = !diagnostic && account.status !== 'linked';
+            const canChoose =
+              !diagnostic &&
+              canIgnore(account) &&
+              !['linked', 'out_of_roster'].includes(account.status);
             const openSearch = () => {
               setExpanded(id);
               setManualSearch(id);
             };
-            const canSelect =
-              Boolean(selectedPerson) && account.status !== 'linked';
+            const canSelect = canIgnore(account) && account.status !== 'linked';
             const menuActions: Array<{
               label: string;
               description: string;
@@ -671,29 +669,30 @@ export function ClassroomParticipants({
                     },
                   ]
                 : []),
-              ...secondaryActions.map(({ action, label, description }) => ({
-                label,
-                description:
-                  account.status === 'linked'
-                    ? `${description} Текущая связь будет снята.`
-                    : description,
-                disabled: working || diagnostic,
-                action,
-              })),
-              ...(['technical', 'external', 'inactive', 'deferred'].includes(
-                account.status,
-              )
+              ...(canIgnore(account)
                 ? [
                     {
-                      label: 'Вернуть в работу',
+                      label: 'Не учитывать',
                       description:
-                        'Снова показать аккаунт среди требующих решения.',
+                        account.status === 'linked'
+                          ? 'Снять привязку и исключить аккаунт из сопоставления во всех курсах.'
+                          : 'Исключить аккаунт из сопоставления во всех курсах.',
+                      disabled: working || diagnostic,
+                      action: 'ignore',
+                    },
+                  ]
+                : []),
+              ...(isIgnored(account)
+                ? [
+                    {
+                      label: 'Вернуть к сопоставлению',
+                      description: 'Снова учитывать аккаунт во всех курсах.',
                       disabled: working || diagnostic,
                       action: 'reopen',
                     },
                   ]
                 : []),
-              ...(account.previous_identity_id
+              ...(account.previous_identity_id && account.status !== 'technical'
                 ? [
                     {
                       label: 'Восстановить прежнюю связь',
@@ -716,14 +715,7 @@ export function ClassroomParticipants({
                   <label className="classroom-check">
                     <input
                       type="checkbox"
-                      aria-label={`Выбрать ${name} для подтверждения`}
-                      title={
-                        canSelect
-                          ? undefined
-                          : account.status === 'linked'
-                            ? 'Профиль уже связан'
-                            : 'Сначала выберите школьный профиль'
-                      }
+                      aria-label={`Выбрать ${name}`}
                       checked={canSelect && selected.includes(id)}
                       disabled={!canSelect || diagnostic || working}
                       onChange={() => toggle(id)}

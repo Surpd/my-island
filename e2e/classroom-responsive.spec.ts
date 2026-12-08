@@ -239,6 +239,8 @@ const linkedTeacherProfileAccount = {
 async function installApi(page: import('@playwright/test').Page) {
   let decision = 'probable';
   let reliableLinked = false;
+  const ignored = new Map<string, number>();
+  const reopened = new Map<string, number>();
   await page.route('**/api/**', async (route) => {
     const url = new URL(route.request().url());
     const path = url.pathname;
@@ -299,10 +301,12 @@ async function installApi(page: import('@playwright/test').Page) {
       }
       const accounts = [
         decision === 'linked' ? linkedProfileAccount : { ...studentAccounts[0], status: decision, revision: decision === 'probable' ? 3 : 5 },
-        studentAccounts[1],
+        { ...studentAccounts[1], revision: reopened.get(studentAccounts[1].google_user_id) ?? 1 },
         reliableLinked ? { ...studentAccounts[2], status: 'linked', revision: 2, linked_display_name: 'Точный школьный профиль', candidates: [] } : studentAccounts[2],
         studentAccounts[3],
-      ];
+      ].map((account) => ignored.has(account.google_user_id)
+        ? { ...account, status: 'ignored', revision: ignored.get(account.google_user_id)!, candidates: [] }
+        : { ...account, revision: reopened.get(account.google_user_id) ?? account.revision });
       const status = url.searchParams.get('status');
       const items = accounts.filter((account) => !status || (status === 'attention' ? ['reliable', 'probable', 'unknown', 'ambiguous'].includes(account.status) : account.status === status));
       const counts: Record<string, number> = {};
@@ -312,7 +316,15 @@ async function installApi(page: import('@playwright/test').Page) {
     if (path === '/api/admin/classroom/accounts/decisions') {
       const { items } = route.request().postDataJSON();
       for (const item of items) {
-        if (item.google_user_id === studentAccounts[2].google_user_id) {
+        if (item.action === 'ignore') {
+          expect([studentAccounts[1].google_user_id, studentAccounts[3].google_user_id]).toContain(item.google_user_id);
+          expect(item.expected_revision).toBe(1);
+          ignored.set(item.google_user_id, 2);
+        } else if (item.action === 'reopen') {
+          expect(item.expected_revision).toBe(ignored.get(item.google_user_id));
+          ignored.delete(item.google_user_id);
+          reopened.set(item.google_user_id, 3);
+        } else if (item.google_user_id === studentAccounts[2].google_user_id) {
           expect(item).toMatchObject({ action: 'link', identity_id: 'synthetic-reliable', expected_revision: 1 });
           reliableLinked = true;
         } else {
@@ -476,23 +488,25 @@ test('Classroom admin and Campus stay usable at requested widths', async ({
   for (const width of [360, 390]) {
     await page.setViewportSize({ width, height: 844 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
+    const statuses = page.getByRole('region', { name: 'Состояния сопоставления' });
+    expect(await statuses.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
     await page.screenshot({ path: `.local-test/screenshots/admin-participants-${width}.png`, fullPage: true });
   }
   const alexey = page.locator('article').filter({ has: page.getByRole('heading', { name: 'Alexey Ivanov' }) });
   await expect(alexey.getByRole('button', { name: 'Подтвердить', exact: true })).toBeVisible();
   await expect(page.getByLabel('Найти школьный профиль')).toHaveCount(0);
   const ambiguous = page.locator('article').filter({ has: page.getByRole('heading', { name: 'Тестовый аккаунт 9C' }) });
-  await expect(ambiguous.getByRole('checkbox')).toBeDisabled();
+  await expect(ambiguous.getByRole('checkbox')).toBeEnabled();
   await ambiguous.getByRole('button', { name: 'Выбрать профиль' }).click();
   await ambiguous.getByRole('button', { name: /Второй тестовый профиль/ }).click();
   await expect(ambiguous.getByRole('button', { name: 'Подтвердить', exact: true })).toBeVisible();
   await expect(page.getByLabel('Найти школьный профиль')).toHaveCount(0);
   await ambiguous.getByLabel('Действия для Тестовый аккаунт 9C').click();
-  await expect(ambiguous.getByRole('button', { name: /Отложить/ })).toContainText('вернуться позже');
-  await ambiguous.getByRole('button', { name: /Отложить/ }).press('Escape');
-  await expect(ambiguous.getByRole('button', { name: /Отложить/ })).toBeHidden();
+  await expect(ambiguous.getByRole('button', { name: /Не учитывать/ })).toContainText('во всех курсах');
+  await ambiguous.getByRole('button', { name: /Не учитывать/ }).press('Escape');
+  await expect(ambiguous.getByRole('button', { name: /Не учитывать/ })).toBeHidden();
   await page.getByRole('button', { name: 'Выбрать надёжные на странице' }).click();
-  await alexey.getByLabel('Выбрать Alexey Ivanov для подтверждения').check();
+  await alexey.getByLabel('Выбрать Alexey Ivanov').check();
   await expect(page.getByText('Выбрано: 2')).toBeVisible();
   await page.getByRole('button', { name: 'Подтвердить выбранные (2)' }).click();
   const review = page.getByRole('dialog', { name: 'Проверьте выбранные соответствия' });
@@ -509,6 +523,17 @@ test('Classroom admin and Campus stay usable at requested widths', async ({
   await page.getByRole('button', { name: /^Привязан 2$/ }).click();
   await alexey.getByRole('button', { name: 'Отменить привязку' }).click();
   await expect(alexey).toHaveCount(0);
+  await page.getByRole('button', { name: /^Требуют решения/ }).click();
+  const unknown = page.locator('article').filter({ has: page.getByRole('heading', { name: studentAccounts[1].display_name }) });
+  await unknown.getByRole('checkbox').check();
+  await ambiguous.getByRole('checkbox').check();
+  await page.getByRole('button', { name: 'Не учитывать (2)', exact: true }).click();
+  await expect(unknown).toHaveCount(0);
+  await expect(ambiguous).toHaveCount(0);
+  await page.getByRole('button', { name: 'Не учитывается 2', exact: true }).click();
+  await unknown.getByLabel(new RegExp('Действия для')).click();
+  await unknown.getByRole('button', { name: /Вернуть к сопоставлению/ }).click();
+  await expect(unknown).toHaveCount(0);
   await page.getByRole('button', { name: /^Требуют решения/ }).click();
   await page.getByRole('button', { name: 'Найти профиль' }).click();
   await page.getByLabel('Найти школьный профиль').fill('Алексей');
