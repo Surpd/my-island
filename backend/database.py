@@ -13,6 +13,7 @@ from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from backend.services.journal_diagnostics import assessment_conflict, coordinates
 
@@ -519,7 +520,8 @@ CREATE TABLE IF NOT EXISTS google_oauth_pending_states (
   state_hash TEXT PRIMARY KEY,
   actor_user_id TEXT NOT NULL,
   expires_at_epoch INTEGER NOT NULL,
-  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  integration_key TEXT NOT NULL DEFAULT 'google'
 );
 CREATE TABLE IF NOT EXISTS google_oauth_credentials (
   credential_key TEXT PRIMARY KEY CHECK (credential_key = 'primary'),
@@ -527,6 +529,11 @@ CREATE TABLE IF NOT EXISTS google_oauth_credentials (
   account_email TEXT NOT NULL,
   granted_scopes TEXT NOT NULL DEFAULT '',
   updated_by TEXT,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS google_classroom_oauth_credentials (
+  credential_key TEXT PRIMARY KEY CHECK (credential_key = 'classroom'), token_ciphertext TEXT NOT NULL,
+  account_email TEXT NOT NULL, granted_scopes TEXT NOT NULL DEFAULT '', updated_by TEXT,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS admin_reconciliation_runs (
@@ -565,7 +572,7 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE TABLE IF NOT EXISTS classroom_courses (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  group_id INTEGER NOT NULL REFERENCES groups(id),
+  group_id INTEGER REFERENCES groups(id),
   external_course_id TEXT NOT NULL UNIQUE,
   title TEXT NOT NULL,
   teacher_account TEXT,
@@ -574,8 +581,51 @@ CREATE TABLE IF NOT EXISTS classroom_courses (
   room TEXT,
   update_time TEXT,
   raw_source TEXT,
+  enabled INTEGER NOT NULL DEFAULT 0,
+  audience_rule TEXT,
+  subject TEXT,
+  mapping_source TEXT NOT NULL DEFAULT 'suggested',
+  connection_status TEXT NOT NULL DEFAULT 'discovered',
+  last_seen_at TEXT,
+  last_synced_at TEXT,
+  sync_error TEXT,
+  mapping_revision INTEGER NOT NULL DEFAULT 1,
+  external_state TEXT,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS classroom_google_accounts (
+    google_user_id text PRIMARY KEY,
+    display_name text NOT NULL DEFAULT '',
+    given_name text NOT NULL DEFAULT '',
+    family_name text NOT NULL DEFAULT '',
+    email text,
+    is_school_account boolean NOT NULL DEFAULT false,
+    decision text NOT NULL DEFAULT 'pending'
+        CHECK (decision IN ('pending','linked','technical','external','inactive','deferred','revoked')),
+    identity_id INTEGER REFERENCES identities(id),
+    previous_identity_id INTEGER REFERENCES identities(id),
+    confirmed_name text,
+    confirmed_email text,
+    revision integer NOT NULL DEFAULT 1 CHECK (revision > 0),
+    first_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CHECK ((decision = 'linked') = (identity_id IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS classroom_google_accounts_identity_idx
+    ON classroom_google_accounts (identity_id) WHERE identity_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS classroom_google_course_members (
+    course_id INTEGER NOT NULL REFERENCES classroom_courses(id) ON DELETE CASCADE,
+    google_user_id text NOT NULL REFERENCES classroom_google_accounts(google_user_id),
+    role text NOT NULL CHECK (role IN ('student','teacher')),
+    first_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    active boolean NOT NULL DEFAULT true,
+    PRIMARY KEY (course_id, google_user_id, role)
+);
+CREATE INDEX IF NOT EXISTS classroom_google_course_members_account_idx
+    ON classroom_google_course_members (google_user_id, active);
+
 CREATE TABLE IF NOT EXISTS classroom_coursework (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   course_id INTEGER NOT NULL REFERENCES classroom_courses(id),
@@ -589,6 +639,7 @@ CREATE TABLE IF NOT EXISTS classroom_coursework (
   max_points REAL,
   update_time TEXT,
   raw_source TEXT,
+  is_individual INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS classroom_student_submissions (
@@ -1156,7 +1207,15 @@ class Database:
             return
         with self.connection() as connection:
             connection.executescript(SCHEMA)
+            self._upgrade_sqlite_classroom_catalog(connection)
             self._ensure_sqlite_schema_parity(connection)
+            connection.execute("""UPDATE classroom_courses SET enabled=1,
+                audience_rule=COALESCE(audience_rule,json_object('kind','groups','group_ids',json_array(CAST(group_id AS TEXT)),'grade_levels',json_array(),'exclude_group_ids',json_array())),
+                subject=COALESCE(subject,(SELECT subject FROM groups WHERE groups.id=classroom_courses.group_id)),
+                mapping_source=CASE WHEN mapping_source='suggested' THEN 'manual' ELSE mapping_source END,
+                connection_status=CASE WHEN connection_status IN ('access_lost','archived') THEN connection_status ELSE 'connected' END,
+                external_state=COALESCE(external_state,json_extract(raw_source,'$.courseState'))
+                WHERE group_id IS NOT NULL AND enabled=0 AND audience_rule IS NULL""")
             for table, columns in {
                 "journal_sources": {"academic_year": "TEXT NOT NULL DEFAULT '2026/27'", "term_number": "INTEGER", "period_status": "TEXT NOT NULL DEFAULT 'current'", "last_error_code": "TEXT", "last_error_details": "TEXT", "classification": "TEXT", "classification_reason": "TEXT"},
                 "journal_sync_runs": {"progress_at": "TEXT"},
@@ -1280,6 +1339,32 @@ class Database:
         connection.execute("CREATE INDEX IF NOT EXISTS teacher_assignments_group_idx ON teacher_assignments(group_id, active)")
         connection.execute("CREATE INDEX IF NOT EXISTS teacher_assignments_classroom_course_idx ON teacher_assignments(classroom_course_id)")
 
+    def _upgrade_sqlite_classroom_catalog(self, connection):
+        columns = list(connection.execute("PRAGMA table_info(classroom_courses)"))
+        if not any(row["name"] == "group_id" and row["notnull"] for row in columns):
+            return
+        start = SCHEMA.index("CREATE TABLE IF NOT EXISTS classroom_courses (")
+        ddl = SCHEMA[start:SCHEMA.index(");", start) + 1].replace("classroom_courses (", "classroom_courses_new (", 1)
+        fields = ",".join(row["name"] for row in columns)
+        indexes = list(connection.execute("SELECT sql FROM sqlite_master WHERE tbl_name='classroom_courses' AND type IN ('index','trigger') AND sql IS NOT NULL"))
+        connection.execute("PRAGMA foreign_keys=OFF")
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(ddl)
+            connection.execute(f"INSERT INTO classroom_courses_new({fields}) SELECT {fields} FROM classroom_courses")
+            connection.execute("DROP TABLE classroom_courses")
+            connection.execute("ALTER TABLE classroom_courses_new RENAME TO classroom_courses")
+            for row in indexes:
+                connection.execute(row["sql"])
+            if connection.execute("PRAGMA foreign_key_check(classroom_courses)").fetchone():
+                raise ValueError("Invalid legacy Classroom course reference")
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.execute("PRAGMA foreign_keys=ON")
+
     def _ensure_sqlite_schema_parity(self, connection: Any) -> None:
         """Apply only additive compatibility changes to an existing local SQLite store.
 
@@ -1300,6 +1385,12 @@ class Database:
                 "semantic_dimension": "TEXT",
                 "canonical": "INTEGER NOT NULL DEFAULT 1",
             },
+            "classroom_courses": {
+                "enabled": "INTEGER NOT NULL DEFAULT 0", "audience_rule": "TEXT", "subject": "TEXT",
+                "mapping_source": "TEXT NOT NULL DEFAULT 'suggested'", "connection_status": "TEXT NOT NULL DEFAULT 'discovered'",
+                "last_seen_at": "TEXT", "last_synced_at": "TEXT", "sync_error": "TEXT", "mapping_revision": "INTEGER NOT NULL DEFAULT 1", "external_state": "TEXT",
+            },
+            "classroom_coursework": {"is_individual": "INTEGER NOT NULL DEFAULT 0"},
             "memberships": {
                 "source_ref": "TEXT NOT NULL DEFAULT ''",
                 "created_by": "INTEGER",
@@ -1375,8 +1466,11 @@ class Database:
                     connection.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
         connection.execute("CREATE TABLE IF NOT EXISTS admin_login_challenges (id INTEGER PRIMARY KEY AUTOINCREMENT, token_hash TEXT NOT NULL UNIQUE, actor_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at TEXT NOT NULL, consumed_at TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
         connection.execute("CREATE TABLE IF NOT EXISTS admin_browser_sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, token_hash TEXT NOT NULL UNIQUE, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at TEXT NOT NULL, last_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, revoked_at TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
-        connection.execute("CREATE TABLE IF NOT EXISTS google_oauth_pending_states (state_hash TEXT PRIMARY KEY, actor_user_id TEXT NOT NULL, expires_at_epoch INTEGER NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
+        connection.execute("CREATE TABLE IF NOT EXISTS google_oauth_pending_states (state_hash TEXT PRIMARY KEY, actor_user_id TEXT NOT NULL, expires_at_epoch INTEGER NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, integration_key TEXT NOT NULL DEFAULT 'google')")
+        if "integration_key" not in {row[1] for row in connection.execute("PRAGMA table_info(google_oauth_pending_states)").fetchall()}:
+            connection.execute("ALTER TABLE google_oauth_pending_states ADD COLUMN integration_key TEXT NOT NULL DEFAULT 'google'")
         connection.execute("CREATE TABLE IF NOT EXISTS google_oauth_credentials (credential_key TEXT PRIMARY KEY CHECK (credential_key = 'primary'), token_ciphertext TEXT NOT NULL, account_email TEXT NOT NULL, granted_scopes TEXT NOT NULL DEFAULT '', updated_by TEXT, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
+        connection.execute("CREATE TABLE IF NOT EXISTS google_classroom_oauth_credentials (credential_key TEXT PRIMARY KEY CHECK (credential_key = 'classroom'), token_ciphertext TEXT NOT NULL, account_email TEXT NOT NULL, granted_scopes TEXT NOT NULL DEFAULT '', updated_by TEXT, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
         connection.execute("CREATE TABLE IF NOT EXISTS admin_reconciliation_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, actor_user_id INTEGER REFERENCES users(id), status TEXT NOT NULL, payload TEXT NOT NULL, result TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, reviewed_at TEXT, applied_at TEXT)")
         connection.execute("CREATE TABLE IF NOT EXISTS schedule_editor_drafts (draft_key TEXT PRIMARY KEY, scope_kind TEXT NOT NULL CHECK (scope_kind IN ('template','week')), scope_key TEXT NOT NULL, base_version_id TEXT REFERENCES canonical_schedule_versions(version_id) ON DELETE RESTRICT, base_effective_week_id TEXT REFERENCES canonical_effective_weeks(effective_week_id) ON DELETE RESTRICT, revision INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0), payload TEXT NOT NULL DEFAULT '{\"changes\":[]}', source_context TEXT NOT NULL DEFAULT '{}', created_by INTEGER REFERENCES users(id) ON DELETE SET NULL, updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(scope_kind, scope_key))")
         connection.execute("CREATE INDEX IF NOT EXISTS schedule_editor_drafts_updated_idx ON schedule_editor_drafts(updated_at DESC)")
@@ -1465,15 +1559,30 @@ class Database:
         with self.connection() as connection:
             self.execute(connection, "UPDATE admin_browser_sessions SET revoked_at = CURRENT_TIMESTAMP WHERE token_hash = ? AND revoked_at IS NULL", (self._token_hash(token),))
 
-    def create_google_oauth_state(self, state_hash: str, actor_user_id: Any, expires_at_epoch: int) -> None:
+    def create_google_oauth_state(self, state_hash: str, actor_user_id: Any, expires_at_epoch: int, integration: str = "google") -> None:
         with self.connection() as connection:
             self.execute(connection, "DELETE FROM google_oauth_pending_states WHERE expires_at_epoch <= ?", (int(time.time()),))
-            self.execute(connection, "INSERT INTO google_oauth_pending_states(state_hash, actor_user_id, expires_at_epoch) VALUES (?, ?, ?)", (state_hash, str(actor_user_id), int(expires_at_epoch)))
+            self.execute(connection, "INSERT INTO google_oauth_pending_states(state_hash, actor_user_id, expires_at_epoch, integration_key) VALUES (?, ?, ?, ?)", (state_hash, str(actor_user_id), int(expires_at_epoch), integration))
 
-    def consume_google_oauth_state(self, state_hash: str) -> str | None:
+    def consume_google_oauth_state(self, state_hash: str) -> dict[str, str] | str | None:
         with self.connection() as connection:
-            row = self.execute(connection, "DELETE FROM google_oauth_pending_states WHERE state_hash = ? AND expires_at_epoch > ? RETURNING actor_user_id", (state_hash, int(time.time()))).fetchone()
-            return str(row["actor_user_id"]) if row else None
+            row = self.execute(connection, "DELETE FROM google_oauth_pending_states WHERE state_hash = ? AND expires_at_epoch > ? RETURNING actor_user_id,integration_key", (state_hash, int(time.time()))).fetchone()
+            if not row:
+                return None
+            actor_id=str(row["actor_user_id"])
+            return actor_id if str(row["integration_key"])=="google" else {"actor_user_id":actor_id,"integration":str(row["integration_key"])}
+
+    def get_classroom_oauth_credential(self) -> dict[str, Any] | None:
+        with self.connection() as connection:
+            row = self.execute(connection, "SELECT * FROM google_classroom_oauth_credentials WHERE credential_key = 'classroom'").fetchone()
+            return dict(row) if row else None
+
+    def save_classroom_oauth_credential(self, token_ciphertext: str, account_email: str, granted_scopes: str, updated_by: Any = None) -> None:
+        with self.connection() as connection:
+            self.execute(connection, """INSERT INTO google_classroom_oauth_credentials(credential_key,token_ciphertext,account_email,granted_scopes,updated_by)
+                VALUES ('classroom',?,?,?,?) ON CONFLICT(credential_key) DO UPDATE SET token_ciphertext=excluded.token_ciphertext,
+                account_email=excluded.account_email,granted_scopes=excluded.granted_scopes,updated_by=COALESCE(excluded.updated_by,google_classroom_oauth_credentials.updated_by),updated_at=CURRENT_TIMESTAMP""",
+                (token_ciphertext, account_email, granted_scopes, str(updated_by) if updated_by is not None else None))
 
     def get_google_oauth_credential(self) -> dict[str, Any] | None:
         with self.connection() as connection:
@@ -1975,18 +2084,14 @@ class Database:
             return {"user": user, "groups": enriched_groups}
 
     def list_teacher_courses(self, user_id: Any) -> list[Any]:
-        with self.connection() as connection:
-            identity_id = str(user_id).removeprefix("identity:") if str(user_id).startswith("identity:") else None
-            sql = """SELECT c.external_course_id, c.title, c.section, c.description, c.group_id, g.name AS group_name
-                     FROM classroom_courses c JOIN groups g ON g.id = c.group_id
-                      JOIN teacher_assignments ta ON ta.group_id = g.id AND ta.active IS TRUE
-                      WHERE ta.teacher_identity_id = ?
-                       AND (ta.valid_from IS NULL OR ta.valid_from <= CURRENT_DATE)
-                       AND (ta.valid_until IS NULL OR ta.valid_until >= CURRENT_DATE)
-                    ORDER BY c.title"""
-            if identity_id is None:
-                sql = sql.replace("WHERE ta.teacher_identity_id = ?", "JOIN users u ON u.identity_id = ta.teacher_identity_id WHERE u.id = ?")
-            return self.execute(connection, sql, (identity_id or user_id,)).fetchall()
+        from backend.services.classroom_feed import read_feed
+        if str(user_id).startswith("identity:"):
+            identity_id = str(user_id).removeprefix("identity:")
+        else:
+            with self.connection() as conn:
+                user = self.execute(conn, "SELECT identity_id FROM users WHERE id=?", (user_id,)).fetchone()
+            identity_id = user["identity_id"] if user else None
+        return read_feed(self, "teacher", identity_id, include_items=False).get("courses", [])
 
     def list_users_with_groups(self) -> list[Any]:
         with self.connection() as connection:
@@ -2683,21 +2788,209 @@ class Database:
             )
             return self.execute(connection, "SELECT * FROM classroom_courses WHERE external_course_id = ?", (course["external_id"],)).fetchone()
 
+    def upsert_discovered_classroom_course(self, course: dict[str, Any], teacher_account: str | None = None) -> Any:
+        """Refresh Google metadata without changing an administrator's mapping or opt-out."""
+        with self.connection() as connection:
+            self.execute(connection, """INSERT INTO classroom_courses(external_course_id,group_id,title,teacher_account,section,description,room,update_time,raw_source,last_seen_at,external_state)
+                VALUES (?,NULL,?,?,?,?,?,?,?,CURRENT_TIMESTAMP,?)
+                ON CONFLICT(external_course_id) DO UPDATE SET title=excluded.title,teacher_account=excluded.teacher_account,
+                section=excluded.section,description=excluded.description,room=excluded.room,update_time=excluded.update_time,
+                raw_source=excluded.raw_source,last_seen_at=CURRENT_TIMESTAMP,external_state=excluded.external_state,
+                last_synced_at=CASE WHEN excluded.external_state='ARCHIVED' OR classroom_courses.connection_status='access_lost' THEN NULL ELSE classroom_courses.last_synced_at END,
+                connection_status=CASE
+                  WHEN classroom_courses.connection_status='disconnected' THEN 'disconnected'
+                  WHEN excluded.external_state='ARCHIVED' THEN 'archived'
+                  WHEN classroom_courses.connection_status='archived' THEN 'discovered'
+                  ELSE classroom_courses.connection_status END""",
+                (course["external_id"], course["title"], teacher_account, course.get("section"), course.get("description"), course.get("room"), course.get("update_time"), course.get("raw_source"), course.get("state")))
+            return self.execute(connection,"SELECT * FROM classroom_courses WHERE external_course_id=?",(course["external_id"],)).fetchone()
+
+    def list_classroom_courses(self, enabled_only: bool = False) -> list[Any]:
+        with self.connection() as connection:
+            condition = "WHERE c.enabled IS TRUE" if enabled_only else ""
+            return self.execute(connection, f"""SELECT c.*,g.name AS group_name,g.display_name AS group_display_name,
+                (SELECT COUNT(*) FROM classroom_coursework cw WHERE cw.course_id=c.id AND cw.state='PUBLISHED') AS coursework_count
+                FROM classroom_courses c LEFT JOIN groups g ON g.id=c.group_id {condition} ORDER BY c.title,c.id""").fetchall()
+
+    def set_classroom_sync_status(self, course_id: Any, status: str, error: str | None = None) -> None:
+        if status not in {"connected", "disconnected", "discovered", "error", "synced", "access_lost", "archived"}:
+            raise ValueError("Invalid Classroom sync status")
+        with self.connection() as connection:
+            self.execute(connection,"UPDATE classroom_courses SET connection_status=?,sync_error=?,last_synced_at=CASE WHEN ?='synced' THEN CURRENT_TIMESTAMP WHEN ? IN ('access_lost','archived') THEN NULL ELSE last_synced_at END WHERE id=? AND enabled IS TRUE",
+                (status,error,status,status,course_id))
+
+    def _apply_classroom_mappings(self, changes, revisions, actor_user_id, *, confirm=False):
+        if not changes or len(changes) > 500:
+            raise ValueError("Выберите от одного до 500 курсов")
+        updated = []
+        with self.connection() as conn:
+            valid_groups = {
+                str(r["id"])
+                for r in self.execute(
+                    conn, "SELECT id FROM groups WHERE archived_at IS NULL AND canonical IS TRUE"
+                )
+            }
+            for key, change in sorted(changes.items()):
+                if self.database_url:
+                    UUID(str(key))
+                row = self.execute(
+                    conn,
+                    "SELECT * FROM classroom_courses WHERE id=?"
+                    + (" FOR UPDATE" if self.database_url else ""),
+                    (key,),
+                ).fetchone()
+                if not row:
+                    raise ValueError("Курс не найден")
+                revision = revisions.get(key)
+                if revision != row["mapping_revision"]:
+                    raise RuntimeError("Сопоставление изменилось. Обновите список курсов.")
+                if confirm and (
+                    row["audience_rule"]
+                    or row["enabled"]
+                    or row["external_state"] != "ACTIVE"
+                    or row["connection_status"] in {"disconnected", "access_lost", "archived"}
+                ):
+                    raise RuntimeError("Курс изменился. Проверьте предложение ещё раз.")
+                rule, enabled, subject = change.get("audience"), change.get("enabled"), change.get("subject")
+                if rule is not None:
+                    if rule.get("kind") not in {"groups", "grade", "base_class", "union", "all_students"}:
+                        raise ValueError("Неизвестный тип аудитории")
+                    fields = {}
+                    for field in ("group_ids", "grade_levels", "exclude_group_ids"):
+                        values = rule.get(field, [])
+                        if not isinstance(values, list) or not all(isinstance(v, (str, int)) for v in values):
+                            raise ValueError("Некорректный список аудитории")
+                        fields[field] = list(dict.fromkeys(str(v) for v in values))
+                    rule = {"kind": rule["kind"], **fields}
+                    if set(fields["group_ids"] + fields["exclude_group_ids"]) - valid_groups:
+                        raise ValueError("Одна из групп недоступна")
+                    if set(fields["grade_levels"]) - {str(i) for i in range(1, 12)}:
+                        raise ValueError("Некорректная параллель")
+                    if (
+                        rule["kind"] != "all_students"
+                        and not fields["group_ids"]
+                        and not fields["grade_levels"]
+                    ):
+                        raise ValueError("Выберите аудиторию курса")
+                if enabled and not (rule or row["audience_rule"]):
+                    raise ValueError("Сначала укажите аудиторию курса")
+                status = row["connection_status"]
+                last_sync = row["last_synced_at"]
+                if enabled is False:
+                    status, last_sync = "disconnected", None
+                elif enabled is True and not row["enabled"]:
+                    last_sync = None
+                    if status not in {"access_lost", "archived"}:
+                        status = "connected"
+                result = self.execute(
+                    conn,
+                    """UPDATE classroom_courses SET
+                    enabled=COALESCE(?,enabled), audience_rule=COALESCE(?,audience_rule), subject=COALESCE(?,subject),
+                    mapping_source=CASE WHEN ? THEN 'manual' ELSE mapping_source END,
+                    connection_status=?,last_synced_at=?,mapping_revision=mapping_revision+1
+                    WHERE id=? AND mapping_revision=? RETURNING *""",
+                    (
+                        enabled,
+                        json.dumps(rule) if rule is not None else None,
+                        subject,
+                        rule is not None,
+                        status,
+                        last_sync,
+                        key,
+                        revision,
+                    ),
+                ).fetchone()
+                if not result:
+                    raise RuntimeError("Сопоставление изменилось. Обновите список курсов.")
+                action = (
+                    "classroom_course.suggestion_confirmed" if confirm else "classroom_course.mapping_updated"
+                )
+                details = json.dumps(
+                    {"course_id": key, "enabled": enabled, "audience": rule, "subject": subject},
+                    ensure_ascii=False,
+                )
+                self.execute(
+                    conn,
+                    "INSERT INTO audit_log(actor_user_id,action,entity_type,details) VALUES (?,?,?,?)",
+                    (actor_user_id, action, "classroom_course", details),
+                )
+                updated.append(result)
+        return updated
+
+    def bulk_update_classroom_courses(
+        self,
+        course_ids,
+        *,
+        enabled=None,
+        audience_rule=None,
+        subject=None,
+        actor_user_id=None,
+        expected_revisions=None,
+    ):
+        change = {"enabled": enabled, "audience": audience_rule, "subject": subject}
+        return len(
+            self._apply_classroom_mappings(
+                {str(key): change for key in course_ids}, expected_revisions or {}, actor_user_id
+            )
+        )
+
+    def update_classroom_course_mapping(
+        self,
+        course_id,
+        *,
+        enabled=None,
+        audience_rule=None,
+        subject=None,
+        actor_user_id=None,
+        expected_revision=None,
+    ):
+        key = str(course_id)
+        current = self.get_classroom_course(course_id)
+        if not current:
+            return None
+        revision = current["mapping_revision"] if expected_revision is None else expected_revision
+        return self._apply_classroom_mappings(
+            {key: {"enabled": enabled, "audience": audience_rule, "subject": subject}},
+            {key: revision},
+            actor_user_id,
+        )[0]
+
+    def bulk_confirm_classroom_suggestions(self, mappings, expected_revisions, actor_user_id):
+        changes = {key: {**proposal, "enabled": True} for key, proposal in mappings.items()}
+        return len(self._apply_classroom_mappings(changes, expected_revisions, actor_user_id, confirm=True))
+
+    def list_classroom_items(self, *, course_ids=None, enabled_only=True):
+        from backend.services.classroom_feed import read_feed
+        return read_feed(self, "admin", course_ids=course_ids)["items"]
+
+    def list_classroom_items_for_student(self, identity_id):
+        from backend.services.classroom_feed import read_feed
+        return read_feed(self, "student", identity_id)["items"]
+
+    def list_classroom_items_for_teacher(self, identity_id):
+        from backend.services.classroom_feed import read_feed
+        return read_feed(self, "teacher", identity_id)["items"]
+
     def get_classroom_course(self, course_id: Any) -> Any | None:
+        if self.database_url:
+            try:
+                UUID(str(course_id))
+            except ValueError:
+                return None
         with self.connection() as connection:
             return self.execute(connection, "SELECT * FROM classroom_courses WHERE id = ?", (course_id,)).fetchone()
 
-    def upsert_classroom_coursework(self, coursework: dict[str, Any], course_id: Any) -> Any:
+    def upsert_classroom_coursework(self, coursework: dict[str, Any], course_id: Any, is_individual: bool = False) -> Any:
         with self.connection() as connection:
             self.execute(
                 connection,
-                """INSERT INTO classroom_coursework(course_id, external_coursework_id, title, description, due_at, alternate_link, state, work_type, max_points, update_time, raw_source)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """INSERT INTO classroom_coursework(course_id, external_coursework_id, title, description, due_at, alternate_link, state, work_type, max_points, update_time, raw_source,is_individual)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,?)
                    ON CONFLICT(external_coursework_id) DO UPDATE SET course_id = excluded.course_id, title = excluded.title,
                      description = excluded.description, due_at = excluded.due_at, alternate_link = excluded.alternate_link,
                      state = excluded.state, work_type = excluded.work_type, max_points = excluded.max_points,
-                     update_time = excluded.update_time, raw_source = excluded.raw_source""",
-                (course_id, coursework["external_id"], coursework["title"], coursework.get("description", ""), coursework.get("due_at"), coursework.get("alternate_link"), coursework.get("state"), coursework.get("work_type"), coursework.get("max_points"), coursework.get("update_time"), coursework.get("raw_source")),
+                     update_time = excluded.update_time, raw_source = excluded.raw_source,is_individual=excluded.is_individual""",
+                (course_id, coursework["external_id"], coursework["title"], coursework.get("description", ""), coursework.get("due_at"), coursework.get("alternate_link"), coursework.get("state"), coursework.get("work_type"), coursework.get("max_points"), coursework.get("update_time"), coursework.get("raw_source"),int(is_individual or coursework.get("is_individual",False))),
             )
             return self.execute(connection, "SELECT * FROM classroom_coursework WHERE external_coursework_id = ?", (coursework["external_id"],)).fetchone()
 
@@ -5908,6 +6201,34 @@ class Database:
                         self.execute(connection, "SELECT pg_advisory_unlock(hashtext(?))", (lock_key,))
 
         return hold_session_lock()
+
+    def classroom_sync_lock(self):
+        """Nonblocking whole-school lock held across the complete sync run."""
+        if not self.database_url:
+            @contextmanager
+            def local_lock():
+                with self._journal_lock_guard:
+                    lock = self._journal_locks.setdefault("classroom:school", threading.Lock())
+                acquired = lock.acquire(blocking=False)
+                try:
+                    yield acquired
+                finally:
+                    if acquired:
+                        lock.release()
+            return local_lock()
+
+        @contextmanager
+        def hold_transaction_lock():
+            with self.connection() as connection:
+                row = self.execute(connection, "SELECT pg_try_advisory_xact_lock(hashtext(?)) AS acquired", ("my-island:classroom-school-sync",)).fetchone()
+                acquired = bool(row and row["acquired"])
+                # Keep the transaction open through remote reads and snapshots. A
+                # transaction-scoped lock also survives transaction-pool routing.
+                try:
+                    yield acquired
+                finally:
+                    pass
+        return hold_transaction_lock()
 
     def update_journal_sync_progress(self, run_id: Any, counts: dict[str, Any]) -> bool:
         payload = json.dumps(counts or {}, ensure_ascii=False)

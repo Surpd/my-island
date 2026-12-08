@@ -350,3 +350,14 @@
 .harbor-profile-summary details { margin-top: 6px; color: var(--harbor-muted); }
 .harbor-profile-summary summary { padding-block: 10px; cursor: pointer; color: var(--harbor-accent); }
 .harbor-profile-summary ul { margin: 0; padding-inline-start: 1.4em; }
+.campus-classroom-materials { display: grid; gap: 8px; margin: 14px 0; }
+.campus-classroom-materials > strong { color: var(--ink); font-size: 13px; }
+.campus-classroom-materials > a { display: inline-flex; align-items: center; gap: 7px; width: fit-content; max-width: 100%; color: var(--teal); font-size: 13px; overflow-wrap: anywhere; }
+.campus-classroom-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-block: 0 10px; }
+.campus-classroom-filters .harbor-filter { flex: 1 1 150px; min-width: 120px; }
+.campus-classroom-filters label { display: grid; gap: 3px; color: var(--muted); font-size: 11px; }
+.campus-classroom-filters select { min-width: 120px; max-width: 190px; height: 36px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--white); color: var(--ink); font: inherit; font-size: 12px; }
+
+.campus-classroom-subjects { display: grid; gap: 16px; }
+.campus-classroom-subjects h3 { margin: 0 0 6px; color: var(--ink); font-size: 15px; }
+.campus-classroom-stale { display: block; margin: 0 0 12px; color: var(--ink); font-size: 13px; }

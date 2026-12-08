@@ -58,11 +58,12 @@ class JournalSourceSettingsTests(unittest.TestCase):
         with patch("backend.services.google_sync_service._client", return_value=(client, None)), patch(
             "backend.services.google_sync_service.load_source_settings",
             return_value={"42": {"sheet_id": "42", "excluded_from_journals": True}},
-        ), patch("backend.services.google_sync_service.sync_journal_values") as importer:
+        ) as settings, patch("backend.services.google_sync_service.sync_journal_values") as importer:
             with self.assertRaises(JournalSourceExcluded):
                 refresh_journal(self.database, object(), 9, subject="Outdated title", sheet_id=42, spreadsheet_id="custom-book")
 
-        client.spreadsheet.assert_called_once_with("custom-book")
+        settings.assert_called_once_with(self.database, "custom-book")
+        client.spreadsheet.assert_not_called()
         client.sheet_values.assert_not_called()
         importer.assert_not_called()
 

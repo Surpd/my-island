@@ -87,7 +87,7 @@ function ClassroomConnectionCard({
     const popup = window.open('about:blank', 'my-island-google-oauth', 'popup,width=560,height=720,resizable=yes,scrollbars=yes');
     popupRef.current = popup;
     try {
-      const result = await api<{ authorization_url: string }>('/api/admin/google/reconnect?schedule_export=true', { method: 'POST' });
+      const result = await api<{ authorization_url: string }>('/api/admin/google/reconnect?integration=classroom', { method: 'POST' });
       if (!popup) {
         setNotice('Всплывающее окно заблокировано. Продолжаю подключение в текущей вкладке.');
         window.location.assign(result.authorization_url);

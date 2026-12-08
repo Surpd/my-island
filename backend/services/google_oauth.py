@@ -19,19 +19,24 @@ def google_config(settings: Settings) -> GoogleIntegrationConfig:
     )
 
 
-def build_google_authorization_url(settings: Settings, state: str, prompt: str | None = None, *, schedule_export: bool = False) -> str:
-    """Build one consent URL; prompt is only used for explicit first grant/reauthorization."""
+def build_google_authorization_url(settings: Settings, state: str, prompt: str | None = None, *, schedule_export: bool = False, integration: str = "google") -> str:
+    """Build a consent URL scoped to one Google integration."""
     config = google_config(settings)
     if not config.client_id or not config.redirect_uri:
         raise ValueError("Google OAuth client id and redirect URI are required")
-    sheets_scopes = () if settings.google_sheets_auth_mode == 'service_account' else (SHEETS_WRITE_SCOPE if schedule_export else SHEETS_READ_SCOPE,)
-    scopes = (*GOOGLE_IDENTITY_SCOPES, *sheets_scopes, *CLASSROOM_READ_SCOPES)
+    if integration == "classroom":
+        scopes = (*GOOGLE_IDENTITY_SCOPES, *CLASSROOM_READ_SCOPES)
+    elif integration == "google":
+        sheets_scopes = () if settings.google_sheets_auth_mode == 'service_account' else (SHEETS_WRITE_SCOPE if schedule_export else SHEETS_READ_SCOPE,)
+        scopes = (*GOOGLE_IDENTITY_SCOPES, *sheets_scopes)
+    else:
+        raise ValueError("Unknown Google integration")
     params = {
         'client_id': config.client_id,
         'redirect_uri': config.redirect_uri,
         'response_type': 'code',
         'access_type': 'offline',
-        'include_granted_scopes': 'true',
+        'include_granted_scopes': 'false' if integration == 'classroom' else 'true',
         'scope': ' '.join(scopes),
         'state': state,
         'login_hint': settings.google_oauth_allowed_email,

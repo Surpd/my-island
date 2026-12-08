@@ -6,6 +6,8 @@ on:
       - 'backend/**'
       - 'app/**'
       - 'components/**'
+      - 'e2e/classroom-responsive.spec.ts'
+      - 'scripts/classroom-invitations/**'
       - 'e2e/access-registration.spec.ts'
       - 'e2e/admin-directory-filters.spec.ts'
       - 'e2e/admin-directory-return.spec.ts'
@@ -38,6 +40,7 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install -r backend/requirements.txt httpx==0.28.1
       - run: python -m unittest backend.tests.test_account_access backend.tests.test_telegram_registration backend.tests.test_telegram_admin_bot backend.tests.test_admin_previews
+      - run: python -m unittest discover -s backend/tests -p 'test_classroom*.py'
       - name: Verify migrations and access against PostgreSQL
         env:
           MY_ISLAND_ACCESS_TEST_DSN: postgresql://postgres@127.0.0.1:55439/my_island_access_test
@@ -74,6 +77,13 @@ jobs:
           createdb -h 127.0.0.1 -p 55439 -U postgres -T my_island_access_test my_island_journal_cycles_test
           python -m unittest backend.tests.test_journal_cycle_postgres -v
 
+      - name: Verify Classroom accounts on PostgreSQL
+        env:
+          CLASSROOM_ACCOUNTS_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:55439/my_island_classroom_accounts_test
+        run: |
+          createdb -h 127.0.0.1 -p 55439 -U postgres -T my_island_access_test my_island_classroom_accounts_test
+          python -m unittest backend.tests.test_classroom_accounts_postgres -v
+
   frontend:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -88,7 +98,7 @@ jobs:
           cache: npm
       - run: python -m pip install -r backend/requirements.txt
       - run: npm ci
-      - run: node --test components/*.test.mjs e2e/*.test.mjs tests/*.test.mjs
+      - run: node --test components/*.test.mjs e2e/*.test.mjs tests/*.test.mjs scripts/classroom-invitations/invitations.test.mjs
       - run: npx --no-install tsc --noEmit
       - run: npm run lint
       - run: npm run build
@@ -100,4 +110,4 @@ jobs:
           npm run test:e2e --
           e2e/access-registration.spec.ts e2e/miniapp-preview.spec.ts
           e2e/admin-directory-filters.spec.ts e2e/admin-directory-return.spec.ts
-          e2e/modern-journal-mobile.spec.ts
+          e2e/modern-journal-mobile.spec.ts e2e/classroom-responsive.spec.ts

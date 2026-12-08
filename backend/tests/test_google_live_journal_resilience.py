@@ -140,6 +140,22 @@ class GoogleLiveClientMethodTests(unittest.TestCase):
         self.assertEqual(materials, [{"id": "material-1"}])
         self.assertEqual(request.call_count, 8)
 
+    def test_classroom_course_discovery_requests_all_states_and_paginates_as_teacher(self):
+        calls = []
+
+        def fake_get(_base, _path, params):
+            calls.append(dict(params))
+            return ({"courses": [{"id": "active"}], "nextPageToken": "next"}
+                    if len(calls) == 1 else {"courses": [{"id": "archived"}]})
+
+        with patch.object(self.client, "get", side_effect=fake_get):
+            courses = self.client.classroom_courses()
+
+        self.assertEqual([course["id"] for course in courses], ["active", "archived"])
+        self.assertEqual(calls[0]["teacherId"], "me")
+        self.assertEqual(calls[0]["courseStates"], ["ACTIVE", "ARCHIVED", "PROVISIONED", "DECLINED", "SUSPENDED"])
+        self.assertEqual(calls[1]["pageToken"], "next")
+
 
 class JournalSyncResilienceTests(unittest.TestCase):
     def setUp(self):

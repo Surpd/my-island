@@ -17,7 +17,7 @@ import sqlite3
 import logging
 from collections.abc import Mapping
 from html import escape
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 from urllib.parse import urlparse
 from psycopg import OperationalError as PostgresOperationalError
@@ -44,6 +44,9 @@ from backend.services.school_template_selection import (
 )
 from backend.services.schedule_activities import ActivityConflict, ActivityNotFound, list_activities, save_activity, seed_activities
 from backend.services.google_sync_service import JournalImportBusy, CURRENT_JOURNAL_SPREADSHEETS, refresh_classroom, refresh_journal, refresh_grade_journal
+from backend.services.classroom_catalog import classroom_catalog
+from backend.services import classroom_accounts
+from backend.services.classroom_feed import read_feed
 from backend.services.canonical_schedule import effective_blocks, effective_status, project_student_range, project_teacher_range, publication_head, published_week_view, schedule_admin_observability, student_campus_projection
 from backend.services.teacher_load_analytics import teacher_load_analytics
 from backend.services.operational_day import operational_day, next_week_drafts, school_day
@@ -287,6 +290,41 @@ class JournalMatchPreviewPayload(BaseModel):
 
 class JournalMatchConfirmPayload(JournalMatchPreviewPayload):
     preview_token: str = Field(min_length=64, max_length=64)
+
+
+class ClassroomAccountDecision(BaseModel):
+    google_user_id: str = Field(min_length=1, max_length=128)
+    expected_revision: int = Field(ge=1)
+    action: Literal["link", "unlink", "technical", "external", "inactive", "defer", "restore"]
+    identity_id: str | None = Field(default=None, max_length=128)
+
+
+class ClassroomAccountDecisions(BaseModel):
+    items: list[ClassroomAccountDecision] = Field(min_length=1, max_length=200)
+    reliable_only: bool = False
+
+
+class ClassroomCourseMappingPayload(BaseModel):
+    enabled: bool | None = None
+    audience: dict[str, Any] | None = None
+    subject: str | None = None
+    expected_revision: int = Field(ge=1)
+
+
+class ClassroomBulkPayload(ClassroomCourseMappingPayload):
+    expected_revision: int | None = None
+    course_ids: list[str] = Field(min_length=1, max_length=500)
+    action: Literal["enable", "disable", "map"]
+    expected_revisions: dict[str, int]
+
+
+class ClassroomSyncPayload(BaseModel):
+    course_ids: list[str] = Field(default_factory=list, max_length=500)
+
+
+class ClassroomSuggestionConfirmPayload(BaseModel):
+    course_ids: list[str] = Field(min_length=1, max_length=500)
+    expected_revisions: dict[str, int]
 
 
 class JournalBatchPayload(BaseModel):
@@ -861,23 +899,27 @@ def create_router(database: Database) -> APIRouter:
         return {"code": code, "expires_at": expires_at, "single_use": True}
 
     @router.post("/admin/google/reconnect")
-    def google_reconnect_start(schedule_export: bool = False, init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):
+    def google_reconnect_start(schedule_export: bool = False, integration: str = "google", init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):
         telegram_user = authenticate(init_data, x_dev_auth, x_telegram_init_data)
         actor = require_role(telegram_user, "admin")
         settings = get_settings()
         if not google_reconnect_ready(settings):
             raise HTTPException(status_code=503, detail="Самостоятельное переподключение Google ещё не настроено на сервере")
         state = secrets.token_urlsafe(32)
-        database.create_google_oauth_state(hashlib.sha256(state.encode("utf-8")).hexdigest(), actor["id"], int(time.time()) + 600)
-        authorization_url = build_google_authorization_url(settings, state, prompt="consent select_account", schedule_export=schedule_export)
-        database.record_audit_event("google_oauth.reconnect_started", "google_oauth", {"expires_in_seconds": 600}, actor["id"])
+        if integration not in {"google", "classroom"}:
+            raise HTTPException(status_code=400, detail="Unknown Google integration")
+        database.create_google_oauth_state(hashlib.sha256(state.encode("utf-8")).hexdigest(), actor["id"], int(time.time()) + 600, integration=integration)
+        authorization_url = build_google_authorization_url(settings, state, prompt="consent select_account", schedule_export=schedule_export, integration=integration)
+        database.record_audit_event("google_oauth.reconnect_started", "google_oauth", {"expires_in_seconds": 600, "integration": integration}, actor["id"])
         return {"authorization_url": authorization_url, "expires_in_seconds": 600}
 
     @router.get("/integrations/google/callback", response_class=HTMLResponse)
     def google_reconnect_callback(state: str = "", code: str | None = None, error: str | None = None):
-        actor_id = database.consume_google_oauth_state(hashlib.sha256(state.encode("utf-8")).hexdigest()) if state else None
-        if actor_id is None:
+        state_record = database.consume_google_oauth_state(hashlib.sha256(state.encode("utf-8")).hexdigest()) if state else None
+        if state_record is None:
             return google_callback_page("Не удалось переподключить Google", "Ссылка устарела или уже использована. Вернитесь в админку и начните подключение заново.", 400, oauth_result="error")
+        actor_id = state_record["actor_user_id"] if isinstance(state_record,dict) else state_record
+        integration = state_record.get("integration", "google") if isinstance(state_record,dict) else "google"
         if error:
             database.record_audit_event("google_oauth.reconnect_cancelled", "google_oauth", {"provider_error": error[:80]}, actor_id)
             return google_callback_page("Подключение не завершено", "Доступ Google не был подтверждён. Текущее подключение не изменено.", 400, oauth_result="cancelled")
@@ -891,17 +933,26 @@ def create_router(database: Database) -> APIRouter:
             if not token.get("refresh_token"):
                 raise GoogleLiveError("Google did not issue a refresh token")
             scopes = set(str(token.get("scope") or "").split())
-            if not scopes.intersection({SHEETS_READ_SCOPE, SHEETS_WRITE_SCOPE}):
+            if integration == "classroom":
+                if not all(scope in scopes for scope in CLASSROOM_READ_SCOPES):
+                    raise GoogleLiveError("Google не предоставил необходимые разрешения Classroom")
+            elif not scopes.intersection({SHEETS_READ_SCOPE, SHEETS_WRITE_SCOPE}):
                 raise GoogleLiveError("Google не предоставил доступ на чтение Google Таблиц")
-            store = GoogleTokenStore(database=database, encryption_key=settings.google_oauth_token_encryption_key)
+            store = GoogleTokenStore(database=database, encryption_key=settings.google_oauth_token_encryption_key,
+                                     credential_key="classroom" if integration == "classroom" else "primary")
             client = GoogleLiveClient(google_config(settings), token, store)
             account = str(client.userinfo().get("email") or "").strip().casefold()
             if not account or account != settings.google_oauth_allowed_email:
                 raise GoogleLiveError(f"Подключите аккаунт {settings.google_oauth_allowed_email}")
-            client.spreadsheet(CURRENT_JOURNAL_SPREADSHEETS[9])
+            if integration == "classroom":
+                client.classroom_courses(course_states=("ACTIVE",), teacher_id="me")
+            else:
+                client.spreadsheet(CURRENT_JOURNAL_SPREADSHEETS[9])
             store.save(token, updated_by=actor_id, account_email=account)
         except GoogleApiError as exc:
-            if exc.status == 403 and exc.reason == "insufficientPermissions":
+            if integration == "classroom" and exc.status == 403 and exc.reason == "insufficientPermissions":
+                message = "Google не выдал право чтения Classroom. Запустите переподключение и подтвердите доступ к курсам, заданиям и материалам."
+            elif exc.status == 403 and exc.reason == "insufficientPermissions":
                 message = "Google не выдал право чтения таблиц. Запустите переподключение и подтвердите доступ к Google Таблицам."
             elif exc.status in {403, 404}:
                 message = f"У аккаунта {settings.google_oauth_allowed_email} нет доступа к журналу девятого класса. Откройте таблицу и предоставьте этому аккаунту доступ."
@@ -912,8 +963,10 @@ def create_router(database: Database) -> APIRouter:
         except GoogleLiveError as exc:
             database.record_audit_event("google_oauth.reconnect_failed", "google_oauth", {"reason": str(exc)[:180]}, actor_id)
             return google_callback_page("Подключение не завершено", str(exc), 400, oauth_result="error")
-        database.record_audit_event("google_oauth.reconnected", "google_oauth", {"account_email": account, "granted_scopes": sorted(scopes)}, actor_id)
-        return google_callback_page("Google подключён", f"Доступ к журналу подтверждён для {account}. Токен сохранён защищённо.", oauth_result="success")
+        database.record_audit_event("google_oauth.reconnected", "google_oauth", {"account_email": account, "granted_scopes": sorted(scopes), "integration": integration}, actor_id)
+        success_message = (f"Доступ к Google Classroom подтверждён для {account}. Токен сохранён отдельно от Google Таблиц." if integration == "classroom"
+                           else f"Доступ к журналу подтверждён для {account}. Токен сохранён защищённо.")
+        return google_callback_page("Google подключён", success_message, oauth_result="success")
 
     @router.post("/telegram/webhook")
     async def telegram_webhook(request: Request, x_telegram_bot_api_secret_token: str | None = Header(default=None, alias="X-Telegram-Bot-Api-Secret-Token")):
@@ -1072,10 +1125,10 @@ def create_router(database: Database) -> APIRouter:
         if summary_only:
             return {"announcements": [dict(row) for row in database.list_active_announcements(f"identity:{user['identity_id']}", "student")]}
         if not canonical_backend_enabled():
-            return {"mode": "dev" if telegram_user.get("dev") else "telegram", "state": "canonical_backend_disabled", "schedule": [], "day_block": None, "schedule_issues": [], "homework": [dict(row) for row in database.list_classroom_coursework_for_user(f"identity:{user['identity_id']}")], "announcements": [dict(row) for row in database.list_active_announcements(f"identity:{user['identity_id']}", "student")]}
+            return {"mode": "dev" if telegram_user.get("dev") else "telegram", "state": "canonical_backend_disabled", "schedule": [], "day_block": None, "schedule_issues": [], "homework": database.list_classroom_items_for_student(user["identity_id"]), "announcements": [dict(row) for row in database.list_active_announcements(f"identity:{user['identity_id']}", "student")]}
         projection = student_campus_projection(database, user["identity_id"], requested_day)
         schedule = [item for item in projection.get("items", []) if item.get("date") == requested_day]
-        return {"mode": "dev" if telegram_user.get("dev") else "telegram", "state": projection.get("status"), "schedule": schedule, "day_block": None, "schedule_issues": projection.get("issues", []), "homework": [dict(row) for row in database.list_classroom_coursework_for_user(f"identity:{user['identity_id']}")], "announcements": [dict(row) for row in database.list_active_announcements(f"identity:{user['identity_id']}", "student")]}
+        return {"mode": "dev" if telegram_user.get("dev") else "telegram", "state": projection.get("status"), "schedule": schedule, "day_block": None, "schedule_issues": projection.get("issues", []), "homework": database.list_classroom_items_for_student(user["identity_id"]), "announcements": [dict(row) for row in database.list_active_announcements(f"identity:{user['identity_id']}", "student")]}
 
     @router.get("/student/grades")
     def student_grades(init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data"), x_student_preview_id: str | None = Header(default=None, alias="X-Student-Preview-Id"), x_preview_id: str | None = Header(default=None, alias="X-Preview-Id")):
@@ -1098,11 +1151,13 @@ def create_router(database: Database) -> APIRouter:
     def student_homework(init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data"), x_student_preview_id: str | None = Header(default=None, alias="X-Student-Preview-Id"), x_preview_id: str | None = Header(default=None, alias="X-Preview-Id")):
         telegram_user = authenticate(init_data, x_dev_auth, x_telegram_init_data)
         user = student_subject(telegram_user, x_preview_id or x_student_preview_id)
+        if not user.get("identity_id"):
+            raise HTTPException(status_code=403, detail="Identity approval required before personal data access")
+        feed=read_feed(database,"student",user["identity_id"])
         return {
             "mode": "dev" if telegram_user.get("dev") else "telegram",
-            "state": "approved",
-            "items": [dict(row) for row in database.list_classroom_coursework_for_user(f"identity:{user['identity_id']}")],
-            "submissions": [dict(row) for row in database.list_classroom_submissions_for_user(f"identity:{user['identity_id']}")],
+            "state": feed["state"], "classroom_state":feed["state"],
+            "items": feed["items"], "last_synced_at":feed["last_synced_at"],
         }
 
     @router.get("/student/schedule")
@@ -1923,6 +1978,15 @@ def create_router(database: Database) -> APIRouter:
         if not pending:
             _process_finalized_journal_cycle(database, settings, database.finalize_empty_journal_school_cycle(cycle_id))
         return {"cycle_id": cycle_id, "items": outcomes, "skipped": skipped}
+
+    @router.post("/admin/classroom/cron", status_code=202)
+    def admin_classroom_cron(background_tasks: BackgroundTasks, x_journal_cron_secret: str | None = Header(default=None, alias="X-Journal-Cron-Secret")):
+        settings = get_settings()
+        expected = settings.journal_cron_secret
+        if not expected or not x_journal_cron_secret or not hmac.compare_digest(expected, x_journal_cron_secret):
+            raise HTTPException(status_code=401, detail="Scheduled Classroom authorization failed")
+        background_tasks.add_task(refresh_classroom, database, settings)
+        return {"status": "scheduled", "scope": "enabled_classroom_courses"}
 
     @router.post("/admin/journals/refresh")
     def admin_journal_refresh(grade: int = 9, subject: str = "Математика", init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):
@@ -2967,6 +3031,61 @@ def create_router(database: Database) -> APIRouter:
         require_role(telegram_user, "admin")
         raise HTTPException(status_code=409, detail="Legacy schedule mappings are retired")
 
+    @router.get("/admin/classroom/accounts")
+    def admin_classroom_accounts(
+        q: str = Query("", max_length=120), role: Literal["student", "teacher"] | None = None,
+        course_id: str | None = Query(None, max_length=128), grade: str | None = Query(None, max_length=12),
+        status: str | None = Query(None, max_length=24), identity_id: str | None = Query(None, max_length=128),
+        limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0),
+        init_data: str | None = None, x_dev_auth: str | None = Header(default=None),
+        x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data"),
+    ):
+        require_role(authenticate(init_data, x_dev_auth, x_telegram_init_data), "admin")
+        return classroom_accounts.list_accounts(database, q=q, role=role, course_id=course_id,
+                                               grade=grade, status=status, identity_id=identity_id,
+                                               limit=limit, offset=offset)
+
+    @router.get("/admin/classroom/accounts/people")
+    def admin_classroom_people(
+        q: str = Query("", max_length=120), role: Literal["student", "teacher"] | None = None,
+        init_data: str | None = None, x_dev_auth: str | None = Header(default=None),
+        x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data"),
+    ):
+        require_role(authenticate(init_data, x_dev_auth, x_telegram_init_data), "admin")
+        return {"items": classroom_accounts.search_people(database, q=q, role=role)}
+
+    @router.get("/admin/classroom/accounts/{google_user_id}/history")
+    def admin_classroom_account_history(
+        google_user_id: str, init_data: str | None = None, x_dev_auth: str | None = Header(default=None),
+        x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data"),
+    ):
+        require_role(authenticate(init_data, x_dev_auth, x_telegram_init_data), "admin")
+        return {"items": classroom_accounts.account_history(database, google_user_id)}
+
+    def classroom_decisions(actor, changes, **options):
+        try:
+            return {"updated": classroom_accounts.apply_decisions(database, changes, actor["id"], **options)}
+        except (ValueError, RuntimeError) as error:
+            raise HTTPException(status_code=409 if isinstance(error, RuntimeError) else 400, detail=str(error)) from error
+
+    @router.post("/admin/classroom/accounts/decisions")
+    def admin_classroom_account_decisions(
+        payload: ClassroomAccountDecisions, init_data: str | None = None,
+        x_dev_auth: str | None = Header(default=None),
+        x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data"),
+    ):
+        actor = require_role(authenticate(init_data, x_dev_auth, x_telegram_init_data), "admin")
+        return classroom_decisions(actor, [item.model_dump() for item in payload.items],
+                                   reliable_only=payload.reliable_only)
+
+    @router.post("/admin/classroom/accounts/confirm-reliable")
+    def admin_classroom_account_confirm_reliable(
+        init_data: str | None = None, x_dev_auth: str | None = Header(default=None),
+        x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data"),
+    ):
+        actor = require_role(authenticate(init_data, x_dev_auth, x_telegram_init_data), "admin")
+        return classroom_decisions(actor, [], confirm_all=True)
+
     @router.get("/admin/classroom/syncs")
     def admin_classroom_syncs(limit: int = 20, init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):
         telegram_user = authenticate(init_data, x_dev_auth, x_telegram_init_data)
@@ -2978,7 +3097,158 @@ def create_router(database: Database) -> APIRouter:
         telegram_user = authenticate(init_data, x_dev_auth, x_telegram_init_data)
         require_role(telegram_user, "admin")
         try:
-            return refresh_classroom(database, get_settings())
+            return refresh_classroom(database, get_settings(), discovery_only=True)
+        except (GoogleLiveError, ValueError, RuntimeError) as error:
+            raise HTTPException(status_code=502, detail=str(error)) from error
+
+    @router.get("/admin/classroom/courses")
+    def admin_classroom_courses(
+        init_data: str | None = None,
+        x_dev_auth: str | None = Header(default=None),
+        x_telegram_init_data: str | None = Header(
+            default=None, alias="X-Telegram-Init-Data"
+        ),
+    ):
+        require_role(authenticate(init_data, x_dev_auth, x_telegram_init_data), "admin")
+        return {"items": classroom_catalog(database)}
+
+    @router.patch("/admin/classroom/courses/{course_id}")
+    def admin_classroom_course_mapping(
+        course_id: str,
+        payload: ClassroomCourseMappingPayload,
+        init_data: str | None = None,
+        x_dev_auth: str | None = Header(default=None),
+        x_telegram_init_data: str | None = Header(
+            default=None, alias="X-Telegram-Init-Data"
+        ),
+    ):
+        actor = authenticate(init_data, x_dev_auth, x_telegram_init_data)
+        admin = require_role(actor, "admin")
+        try:
+            result = database.update_classroom_course_mapping(
+                course_id,
+                enabled=payload.enabled,
+                audience_rule=payload.audience,
+                subject=payload.subject,
+                actor_user_id=admin["id"],
+                expected_revision=payload.expected_revision,
+            )
+        except (ValueError, RuntimeError) as error:
+            raise HTTPException(
+                status_code=409 if isinstance(error, RuntimeError) else 400,
+                detail=str(error),
+            ) from error
+        if not result:
+            raise HTTPException(status_code=404, detail="Classroom course not found")
+        return {
+            "item": {key: result[key] for key in ("id", "enabled", "mapping_revision")}
+        }
+
+    @router.post("/admin/classroom/courses/bulk")
+    def admin_classroom_courses_bulk(
+        payload: ClassroomBulkPayload,
+        init_data: str | None = None,
+        x_dev_auth: str | None = Header(default=None),
+        x_telegram_init_data: str | None = Header(
+            default=None, alias="X-Telegram-Init-Data"
+        ),
+    ):
+        actor = authenticate(init_data, x_dev_auth, x_telegram_init_data)
+        admin = require_role(actor, "admin")
+        if payload.action == "map" and payload.audience is None:
+            raise HTTPException(status_code=400, detail="Audience mapping is required")
+        try:
+            count = database.bulk_update_classroom_courses(
+                payload.course_ids,
+                enabled=(payload.action == "enable")
+                if payload.action in {"enable", "disable"}
+                else payload.enabled,
+                audience_rule=payload.audience,
+                subject=payload.subject,
+                actor_user_id=admin["id"],
+                expected_revisions=payload.expected_revisions,
+            )
+        except (ValueError, RuntimeError) as error:
+            raise HTTPException(
+                status_code=409 if isinstance(error, RuntimeError) else 400,
+                detail=str(error),
+            ) from error
+        return {"updated": count}
+
+    @router.post("/admin/classroom/courses/confirm-suggestions")
+    def admin_classroom_confirm_suggestions(
+        payload: ClassroomSuggestionConfirmPayload,
+        init_data: str | None = None,
+        x_dev_auth: str | None = Header(default=None),
+        x_telegram_init_data: str | None = Header(
+            default=None, alias="X-Telegram-Init-Data"
+        ),
+    ):
+        actor = authenticate(init_data, x_dev_auth, x_telegram_init_data)
+        admin = require_role(actor, "admin")
+        wanted = set(payload.course_ids)
+        selected = [
+            course
+            for course in classroom_catalog(database)
+            if str(course["id"]) in wanted
+        ]
+        if len(selected) != len(wanted):
+            raise HTTPException(status_code=404, detail="Выбранный курс не найден")
+        mappings = {}
+        for course in selected:
+            suggestion = course["suggestion"]
+            if not suggestion or suggestion["confidence"] != "high":
+                raise HTTPException(
+                    status_code=409,
+                    detail="Предложение изменилось. Обновите список курсов.",
+                )
+            mappings[str(course["id"])] = {
+                "audience": suggestion["audience"],
+                "subject": suggestion["subject"],
+            }
+        try:
+            count = database.bulk_confirm_classroom_suggestions(
+                mappings, payload.expected_revisions, admin["id"]
+            )
+        except (ValueError, RuntimeError) as error:
+            raise HTTPException(
+                status_code=409 if isinstance(error, RuntimeError) else 400,
+                detail=str(error),
+            ) from error
+        return {"updated": count}
+
+    @router.get("/admin/classroom/items")
+    def admin_classroom_items(
+        init_data: str | None = None,
+        x_dev_auth: str | None = Header(default=None),
+        x_telegram_init_data: str | None = Header(
+            default=None, alias="X-Telegram-Init-Data"
+        ),
+    ):
+        require_role(authenticate(init_data, x_dev_auth, x_telegram_init_data), "admin")
+        feed = read_feed(database, "admin")
+        return {
+            "items": feed["items"],
+            "sync_state": {
+                "status": feed["state"],
+                "last_synced_at": feed["last_synced_at"],
+            },
+        }
+
+    @router.post("/admin/classroom/sync")
+    def admin_classroom_sync(
+        payload: ClassroomSyncPayload,
+        init_data: str | None = None,
+        x_dev_auth: str | None = Header(default=None),
+        x_telegram_init_data: str | None = Header(
+            default=None, alias="X-Telegram-Init-Data"
+        ),
+    ):
+        require_role(authenticate(init_data, x_dev_auth, x_telegram_init_data), "admin")
+        try:
+            return refresh_classroom(
+                database, get_settings(), course_ids=payload.course_ids or None, discover_new=False
+            )
         except (GoogleLiveError, ValueError, RuntimeError) as error:
             raise HTTPException(status_code=502, detail=str(error)) from error
 
@@ -3305,6 +3575,15 @@ def create_router(database: Database) -> APIRouter:
         if not user["identity_id"]:
             return {"mode": "dev" if telegram_user.get("dev") else "telegram", "state": "not_configured", "items": []}
         return {"mode": "dev" if telegram_user.get("dev") else "telegram", "state": "approved", "items": [dict(item) for item in database.list_teacher_courses(f"identity:{user['identity_id']}")]}
+
+    @router.get("/teacher/classroom/items")
+    def teacher_classroom_items(init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data"), x_preview_id: str | None = Header(default=None, alias="X-Preview-Id")):
+        telegram_user=authenticate(init_data,x_dev_auth,x_telegram_init_data)
+        user=preview_subject(telegram_user,x_preview_id,"teacher") if x_preview_id else require_role(telegram_user,"teacher")
+        if not user.get("identity_id"):
+            return {"state":"not_configured","items":[]}
+        feed=read_feed(database,"teacher",user["identity_id"])
+        return {"state":feed["state"],"classroom_state":feed["state"],"last_synced_at":feed["last_synced_at"],"items":feed["items"]}
 
     @router.get("/teacher/home")
     def teacher_home(day: str | None = None, summary_only: bool = False, init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data"), x_preview_id: str | None = Header(default=None, alias="X-Preview-Id")):
