@@ -36,7 +36,8 @@ def build_google_authorization_url(settings: Settings, state: str, prompt: str |
         'redirect_uri': config.redirect_uri,
         'response_type': 'code',
         'access_type': 'offline',
-        'include_granted_scopes': 'false' if integration == 'classroom' else 'true',
+        # Google can omit previously accepted Classroom permissions from a new grant.
+        'include_granted_scopes': 'true',
         'scope': ' '.join(scopes),
         'state': state,
         'login_hint': settings.google_oauth_allowed_email,
