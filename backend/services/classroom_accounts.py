@@ -4,6 +4,7 @@ import json
 from collections import Counter, defaultdict
 from contextlib import contextmanager, nullcontext
 
+from backend.services.classroom_account_matching import is_integration_account
 from backend.services.classroom_catalog import (
     ACTIVE_DIRECTORY_ROW,
     audience_members,
@@ -12,7 +13,10 @@ from backend.services.classroom_catalog import (
 from backend.services.classroom_feed import object_value, teacher_assignment_matcher
 from backend.services.classroom_matching import grade_of, normalized
 
+IGNORED_DECISIONS = {"technical", "external", "inactive", "deferred"}
+
 ACTIONS = {
+    "ignore": "external",  # Existing persisted value, also understood by older releases.
     "unlink": "revoked",
     "technical": "technical",
     "external": "external",
@@ -20,6 +24,12 @@ ACTIONS = {
     "defer": "deferred",
     "reopen": "pending",
 }
+
+
+def _decision_status(row):
+    if is_integration_account(row["email"], row["is_school_account"]):
+        return "technical"
+    return "ignored" if row["decision"] in IGNORED_DECISIONS else row["decision"]
 
 
 @contextmanager
@@ -82,7 +92,7 @@ def save_classroom_roster(db, course_id, members):
                     member.get("given_name") or "",
                     member.get("family_name") or "",
                     member.get("email"),
-                    bool(member.get("technical")),
+                    is_integration_account(member.get("email"), member.get("technical")),
                 ),
             )
             db.execute(
@@ -107,12 +117,18 @@ def save_classroom_roster(db, course_id, members):
                 (google_id,),
             )
 
+        return {
+            role: {"added": sum(r == role for _, r in seen - old),
+                   "removed": sum(r == role for _, r in old - seen)}
+            for role in ("student", "teacher")
+        }
+
 
 def roster_evidence(db, conn):
     result = {}
     rows = db.execute(
         conn,
-        """SELECT m.course_id,m.role,a.decision,a.is_school_account,a.display_name,
+        """SELECT m.course_id,m.role,a.decision,a.is_school_account,a.display_name,a.email,a.previous_identity_id,
         i.id AS identity_id,i.kind AS identity_kind FROM classroom_google_course_members m
         JOIN classroom_google_accounts a ON a.google_user_id=m.google_user_id
         LEFT JOIN identities i ON i.id=a.identity_id AND i.status='active'
@@ -126,15 +142,22 @@ def roster_evidence(db, conn):
                 "matched_teacher_ids": set(),
                 "matched_student_ids": set(),
                 "student_count": 0,
+                "teacher_count": 0,
+                "eligible_student_count": 0,
+                "ignored_student_ids": set(),
                 "matched_student_accounts": 0,
             },
         )
-        if row["is_school_account"] or row["decision"] == "technical":
-            continue
         role = row["role"]
+        item[f"{role}_count"] += 1
+        status = _decision_status(row)
+        if status in {"technical", "ignored"}:
+            if role == "student" and row["previous_identity_id"] is not None:
+                item["ignored_student_ids"].add(str(row["previous_identity_id"]))
+            continue
         if role == "student":
-            item["student_count"] += 1
-        elif row["display_name"] and row["decision"] not in {"external", "inactive"}:
+            item["eligible_student_count"] += 1
+        elif row["display_name"]:
             item["teacher_names"].add(row["display_name"])
         if row["identity_id"] is not None and row["identity_kind"] == role:
             item[f"matched_{role}_ids"].add(str(row["identity_id"]))
@@ -325,12 +348,11 @@ def _catalog(db, conn):
             }
         )
         account["candidates"] = []
-        if account["is_school_account"]:
-            account["status"] = "technical"
-        elif account["decision"] != "pending":
-            account["status"] = account["decision"]
-        elif not account["courses"]:
-            account["status"] = "unknown"
+        decision = _decision_status(account)
+        if decision != "pending":
+            account["status"] = decision
+        elif not any(course["state"] == "ACTIVE" for course in account["courses"]):
+            account["status"] = "out_of_roster"
         else:
             valid = [
                 item
@@ -443,7 +465,7 @@ def list_accounts(
     wanted = (
         {"reliable", "probable", "ambiguous", "conflict", "unknown"}
         if status == "attention"
-        else {status}
+        else {"ignored" if status in IGNORED_DECISIONS - {"technical"} else status}
     )
     selected = [item for item in scoped if not status or item["status"] in wanted]
     selected.sort(
@@ -474,10 +496,9 @@ def _profile_accounts(db, identity_id, limit, offset):
             item = dict(result)
             current = item.pop("identity_id")
             previous = item["previous_identity_id"]
-            item["status"] = (
-                "technical" if item.pop("is_school_account") else item.pop("decision")
-            )
-            item.pop("decision", None)
+            item["status"] = _decision_status(item)
+            item.pop("is_school_account")
+            item.pop("decision")
             item["linked_identity_id"] = str(current) if current is not None else None
             item["previous_identity_id"] = (
                 str(previous) if previous is not None else None
@@ -502,7 +523,7 @@ def _profile_accounts(db, identity_id, limit, offset):
             "total": len(rows),
             "counts": dict(
                 Counter(
-                    "technical" if row["is_school_account"] else row["decision"]
+                    _decision_status(row)
                     for row in rows
                 )
             ),
@@ -523,10 +544,8 @@ def _apply_decisions(db, conn, changes, actor_id, method):
         ).fetchone()
         if not row or row["revision"] != item["expected_revision"]:
             raise RuntimeError("Привязки изменились. Обновите список участников.")
-        if row["is_school_account"]:
-            raise ValueError(
-                "Служебный аккаунт школы нельзя привязать к школьному профилю."
-            )
+        if _decision_status(row) == "technical":
+            raise ValueError("Служебный аккаунт школы определяется автоматически.")
         identity = (
             item.get("identity_id")
             if action == "link"
@@ -554,7 +573,7 @@ def _apply_decisions(db, conn, changes, actor_id, method):
         else:
             if action not in ACTIONS:
                 raise ValueError("Неизвестное действие.")
-            if action == "reopen" and row["decision"] not in {"technical", "external", "inactive", "deferred"}:
+            if action == "reopen" and row["decision"] not in IGNORED_DECISIONS:
                 raise ValueError("Аккаунт уже в работе или привязан к школьному профилю.")
             decision = ACTIONS[action]
         before = row["identity_id"]

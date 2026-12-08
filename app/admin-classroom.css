@@ -1347,6 +1347,8 @@
   color: #843d35;
 }
 .classroom-state--technical,
+.classroom-state--ignored,
+.classroom-state--out_of_roster,
 .classroom-state--external,
 .classroom-state--inactive {
   background: #f0f1f3;
@@ -1472,20 +1474,6 @@
   }
   .classroom-people-head .admin-button {
     width: 100%;
-  }
-  .classroom-people-counts {
-    display: flex;
-    flex-wrap: nowrap;
-    max-width: 100%;
-    overflow-x: auto;
-    overscroll-behavior-inline: contain;
-    scroll-padding-inline: 10px;
-    scrollbar-width: thin;
-  }
-  .classroom-people-counts button {
-    flex: 0 0 auto;
-    min-width: max-content;
-    white-space: nowrap;
   }
   .classroom-people-controls {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);

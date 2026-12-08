@@ -75,7 +75,7 @@ def suggest_audience(course, groups, history=None):
         grade_hit = bool(grade and grade in grades)
         member_ids = g.get("members", set())
         same_roster = bool(roster and size == len(roster) and member_ids == roster)
-        same_teacher = bool(teachers & g.get("teacher_ids", set()))
+        same_teacher = bool(subject and teachers & g.get("teacher_ids_by_subject", {}).get(subject, set()))
         stream_hit = bool(
             stream
             and (

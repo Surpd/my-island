@@ -10,6 +10,7 @@ from backend.services.classroom_accounts import (
     roster_evidence,
     save_classroom_roster,
 )
+from backend.services.classroom_catalog import classroom_catalog
 from backend.services.classroom_roster import read_roster, roster_refresh_due
 
 
@@ -146,6 +147,92 @@ class ClassroomRoster(unittest.TestCase):
                 self.assertEqual(
                     conn.execute("SELECT COUNT(*) FROM memberships").fetchone()[0], 0
                 )
+
+    def test_bulk_ignore_legacy_decisions_and_roster_changes_are_global(self):
+        with tempfile.TemporaryDirectory() as folder:
+            db = Database(Path(folder) / "roster.db")
+            db.initialize()
+            group = db.create_group("8-А", "class")["id"]
+            pupil = db.create_identity("student", "Школьный ученик", "8-А")["id"]
+            with db.connection() as conn:
+                conn.execute(
+                    "INSERT INTO memberships(identity_id,group_id,member_role,source) VALUES (?,?,'student','fixture')",
+                    (pupil, group),
+                )
+
+            def course(external_id):
+                return db.upsert_discovered_classroom_course({
+                    "external_id": external_id, "title": f"История 8 класс {external_id}",
+                    "state": "ACTIVE", "raw_source": '{"roster_checked_at":"2026-12-01T10:00:00Z"}',
+                })["id"]
+
+            first, second = course("first"), course("second")
+            members = [
+                {"google_user_id": gid, "role": "student", "display_name": label}
+                for gid, label in [
+                    ("pupil", "Школьный ученик"), ("obsolete", "Старый аккаунт"),
+                    ("visitor", "Внешний аккаунт"), ("second-old", "Ещё один старый аккаунт"),
+                ]
+            ]
+            integration = {
+                "google_user_id": "integration", "role": "teacher",
+                "email": " Antischool.Island@gmail.com ",
+            }
+            save_classroom_roster(db, first, [*members, integration])
+            save_classroom_roster(db, second, members)
+            db.update_classroom_course_mapping(
+                first, enabled=True, subject="История",
+                audience_rule={"kind": "groups", "group_ids": [str(group)]},
+                expected_revision=1,
+            )
+
+            def decide(actions):
+                catalog = {row["google_user_id"]: row for row in list_accounts(db)["items"]}
+                return apply_decisions(db, [
+                    {"google_user_id": gid, "action": action,
+                     "expected_revision": catalog[gid]["revision"], "identity_id": identity}
+                    for gid, action, identity in actions
+                ])
+
+            decide([("pupil", "link", str(pupil)), ("obsolete", "inactive", None)])
+            self.assertEqual(decide([("visitor", "ignore", None), ("second-old", "ignore", None)]), 2)
+            with self.assertRaisesRegex(ValueError, "автоматически"):
+                decide([("integration", "ignore", None)])
+            self.assertEqual(list_accounts(db, status="attention")["total"], 0)
+            self.assertEqual(list_accounts(db, status="ignored")["total"], 3)
+            catalog = {str(row["id"]): row for row in classroom_catalog(db)}
+            self.assertEqual(catalog[str(first)]["student_count"], 4)
+            self.assertEqual(catalog[str(first)]["roster_discrepancy"], {
+                "school_audience_students": 1, "classroom_students": 4,
+                "classroom_teachers": 1, "ignored_classroom_students": 3,
+                "matched_classroom_students": 1, "unmatched_classroom_students": 0,
+                "only_school": 0, "only_classroom": 0,
+            })
+
+            future = course("future")
+            save_classroom_roster(db, future, members)
+            self.assertEqual(list_accounts(db, course_id=str(future), status="ignored")["total"], 3)
+            changes = save_classroom_roster(db, first, [
+                members[0], members[1], integration,
+                {"google_user_id": "new", "role": "student"},
+            ])
+            self.assertEqual(changes["student"], {"added": 1, "removed": 2})
+            decide([("visitor", "reopen", None), ("obsolete", "reopen", None)])
+            self.assertEqual(list_accounts(db, course_id=str(future), status="attention")["total"], 2)
+            # Ignoring a linked account is reversible and does not create a missing student
+            # while the previously linked account still appears in the provider roster.
+            decide([("pupil", "ignore", None)])
+            roster = next(row for row in classroom_catalog(db) if str(row["id"]) == str(first))
+            self.assertEqual(roster["roster_discrepancy"]["only_school"], 0)
+            decide([("pupil", "restore", None)])
+            self.assertEqual(list_accounts(db, status="linked")["items"][0]["linked_identity_id"], str(pupil))
+            save_classroom_roster(db, first, [members[1], integration])
+            save_classroom_roster(db, second, [])
+            save_classroom_roster(db, future, [])
+            self.assertEqual(list_accounts(db, status="out_of_roster")["total"], 2)
+            self.assertEqual(list_accounts(db, status="linked")["total"], 1)
+            with db.connection() as conn:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM memberships").fetchone()[0], 1)
 
     def test_bulk_confirmation_recomputes_independent_audience_and_respects_revocation(
         self,
