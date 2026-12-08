@@ -53,6 +53,7 @@ class AuthTests(unittest.TestCase):
         self.assertNotIn("prompt=consent", ordinary)
         self.assertIn("prompt=consent", build_google_authorization_url(settings, "state", prompt="consent"))
         classroom = parse_qs(urlparse(build_google_authorization_url(settings, "state", integration="classroom")).query)
+        self.assertEqual(classroom["include_granted_scopes"], ["true"])
         self.assertIn("https://www.googleapis.com/auth/classroom.courses.readonly", classroom["scope"][0])
         self.assertIn("https://www.googleapis.com/auth/classroom.rosters.readonly", classroom["scope"][0])
         self.assertNotIn("spreadsheets", classroom["scope"][0])
