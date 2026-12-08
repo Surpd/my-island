@@ -934,8 +934,16 @@ def create_router(database: Database) -> APIRouter:
                 raise GoogleLiveError("Google did not issue a refresh token")
             scopes = set(str(token.get("scope") or "").split())
             if integration == "classroom":
-                if not all(scope in scopes for scope in CLASSROOM_READ_SCOPES):
-                    raise GoogleLiveError("Google не предоставил необходимые разрешения Classroom")
+                missing_scopes = sorted(set(CLASSROOM_READ_SCOPES) - scopes)
+                if missing_scopes:
+                    message = "Google не предоставил необходимые разрешения Classroom"
+                    database.record_audit_event("google_oauth.reconnect_failed", "google_oauth", {
+                        "integration": "classroom",
+                        "reason": message,
+                        "missing_scopes": missing_scopes,
+                        "scope_field_present": "scope" in token,
+                    }, actor_id)
+                    return google_callback_page("Подключение не завершено", message, 400, oauth_result="error")
             elif not scopes.intersection({SHEETS_READ_SCOPE, SHEETS_WRITE_SCOPE}):
                 raise GoogleLiveError("Google не предоставил доступ на чтение Google Таблиц")
             store = GoogleTokenStore(database=database, encryption_key=settings.google_oauth_token_encryption_key,
