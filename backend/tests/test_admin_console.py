@@ -12,6 +12,7 @@ from cryptography.fernet import Fernet
 from backend.database import Database
 from backend.handlers.api import create_router
 from backend.config import Settings
+from backend.services.google_contract import CLASSROOM_READ_SCOPES
 from backend.services.google_live import GoogleApiError, GoogleTokenStore
 
 
@@ -274,6 +275,47 @@ class AdminConsoleDatabaseTests(unittest.TestCase):
             self.assertEqual(GoogleTokenStore(database=self.database, encryption_key=key).load()["refresh_token"], "refresh-secret")
             replay = client.get("/api/integrations/google/callback", params={"state": state, "code": "replay"})
             self.assertEqual(replay.status_code, 400)
+
+    def test_classroom_reconnect_audits_only_known_missing_scopes(self):
+        from fastapi import FastAPI
+
+        app = FastAPI()
+        app.include_router(create_router(self.database))
+        client = TestClient(app)
+        settings = Settings(
+            app_env="development", dev_auth_enabled=True, telegram_bot_token="", database_url=None,
+            database_path="data/test.db", cors_origins=("http://localhost:3000",),
+            backend_public_url="http://localhost:8000", frontend_public_url="http://localhost:3000",
+            google_sheets_spreadsheet_id="sheet-1", google_classroom_course_id=None,
+            google_oauth_client_id="client", google_oauth_client_secret="secret",
+            google_oauth_redirect_uri="http://localhost:8000/api/integrations/google/callback",
+            google_oauth_refresh_token=None, google_oauth_token_encryption_key=Fernet.generate_key().decode("ascii"),
+        )
+        granted = "https://www.googleapis.com/auth/classroom.courses.readonly"
+        for index, scope in enumerate((f"{granted} arbitrary-provider-value", None)):
+            with self.subTest(scope_present=scope is not None):
+                state = f"classroom-state-{index}"
+                self.database.create_google_oauth_state(
+                    hashlib.sha256(state.encode()).hexdigest(), self.user_id, int(time.time()) + 600,
+                    integration="classroom",
+                )
+                token = {"access_token": "private-access-token", "refresh_token": "private-refresh-token"}
+                if scope is not None:
+                    token["scope"] = scope
+                with patch("backend.handlers.api.get_settings", return_value=settings), \
+                     patch("backend.handlers.api.exchange_code", return_value=token), \
+                     patch.object(self.database, "record_audit_event") as audit:
+                    response = client.get("/api/integrations/google/callback", params={"state": state, "code": "private-code"})
+                self.assertEqual(response.status_code, 400)
+                expected_missing = set(CLASSROOM_READ_SCOPES) - ({granted} if scope is not None else set())
+                audit.assert_called_once_with("google_oauth.reconnect_failed", "google_oauth", {
+                    "integration": "classroom",
+                    "reason": "Google не предоставил необходимые разрешения Classroom",
+                    "missing_scopes": sorted(expected_missing),
+                    "scope_field_present": scope is not None,
+                }, str(self.user_id))
+                self.assertNotIn("private-", response.text)
+                self.assertIsNone(self.database.get_classroom_oauth_credential())
 
     def test_google_status_requires_a_live_refresh_and_journal_access(self):
         from fastapi import FastAPI
