@@ -219,18 +219,32 @@ class ClassroomRoster(unittest.TestCase):
             self.assertEqual(changes["student"], {"added": 1, "removed": 2})
             decide([("visitor", "reopen", None), ("obsolete", "reopen", None)])
             self.assertEqual(list_accounts(db, course_id=str(future), status="attention")["total"], 2)
-            # Ignoring a linked account is reversible and does not create a missing student
-            # while the previously linked account still appears in the provider roster.
+            # The ignored account stays in the raw roster. Its school profile
+            # stays expected in the combined audience, even with no active account.
+            second_group = db.create_group("8-Б", "class")["id"]
+            db.update_classroom_course_mapping(
+                first, audience_rule={"kind": "groups", "group_ids": [str(group), str(second_group)]},
+                expected_revision=2,
+            )
             decide([("pupil", "ignore", None)])
-            roster = next(row for row in classroom_catalog(db) if str(row["id"]) == str(first))
-            self.assertEqual(roster["roster_discrepancy"]["only_school"], 0)
+            def only_school():
+                row = next(row for row in classroom_catalog(db) if str(row["id"]) == str(first))
+                return row["roster_discrepancy"]["only_school"]
+
+            self.assertEqual(only_school(), 1)
+            alternate = {**members[0], "google_user_id": "current"}
+            save_classroom_roster(db, first, [*members, integration, alternate])
+            decide([("current", "link", str(pupil))])
+            self.assertEqual(only_school(), 0)
+            save_classroom_roster(db, first, [*members, integration])
+            self.assertEqual(only_school(), 1)
             decide([("pupil", "restore", None)])
             self.assertEqual(list_accounts(db, status="linked")["items"][0]["linked_identity_id"], str(pupil))
             save_classroom_roster(db, first, [members[1], integration])
             save_classroom_roster(db, second, [])
             save_classroom_roster(db, future, [])
             self.assertEqual(list_accounts(db, status="out_of_roster")["total"], 2)
-            self.assertEqual(list_accounts(db, status="linked")["total"], 1)
+            self.assertEqual(list_accounts(db, status="linked")["total"], 2)
             with db.connection() as conn:
                 self.assertEqual(conn.execute("SELECT COUNT(*) FROM memberships").fetchone()[0], 1)
 

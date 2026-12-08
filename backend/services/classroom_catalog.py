@@ -118,12 +118,7 @@ def classroom_catalog(db):
             evidence = {}
         count = evidence.get("student_count", 0) if roster_available else None
         eligible_count = evidence.get("eligible_student_count", 0) if roster_available else None
-        ignored = set(evidence.get("ignored_student_ids", ()))
         roster = set(evidence.get("matched_student_ids", ()))
-        ignored.difference_update(roster)
-        suggestion_groups = [
-            {**group, "members": group["members"] - ignored} for group in groups
-        ] if ignored else groups
         c["suggestion"] = None
         if (
             not rule
@@ -132,17 +127,16 @@ def classroom_catalog(db):
             and c["external_state"] == "ACTIVE"
         ):
             c["suggestion"] = suggest_audience(
-                {**c, **evidence, "student_count": eligible_count}, suggestion_groups, history
+                {**c, **evidence, "student_count": eligible_count}, groups, history
             )
         suggested = c["suggestion"] or {}
         target = rule or suggested.get("audience") or {}
         members = audience_members(target, enrolled, grades, everyone)
-        comparable_members = members - ignored
         matched_count = evidence.get("matched_student_accounts", 0)
         if (
             suggested
             and eligible_count is not None
-            and (len(roster) != eligible_count or roster != comparable_members)
+            and (len(roster) != eligible_count or roster != members)
         ):
             suggested.update(confidence="needs_review", needs_review=True)
             reason = "Составы требуют проверки"
@@ -164,7 +158,7 @@ def classroom_catalog(db):
             "unmatched_classroom_students": eligible_count - matched_count
             if roster_available
             else None,
-            "only_school": len(comparable_members - roster)
+            "only_school": len(members - roster)
             if target and count is not None
             else None,
             "only_classroom": len(roster - members)

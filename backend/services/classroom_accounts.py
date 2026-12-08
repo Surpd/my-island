@@ -128,7 +128,7 @@ def roster_evidence(db, conn):
     result = {}
     rows = db.execute(
         conn,
-        """SELECT m.course_id,m.role,a.decision,a.is_school_account,a.display_name,a.email,a.previous_identity_id,
+        """SELECT m.course_id,m.role,a.decision,a.is_school_account,a.display_name,a.email,
         i.id AS identity_id,i.kind AS identity_kind FROM classroom_google_course_members m
         JOIN classroom_google_accounts a ON a.google_user_id=m.google_user_id
         LEFT JOIN identities i ON i.id=a.identity_id AND i.status='active'
@@ -144,7 +144,6 @@ def roster_evidence(db, conn):
                 "student_count": 0,
                 "teacher_count": 0,
                 "eligible_student_count": 0,
-                "ignored_student_ids": set(),
                 "matched_student_accounts": 0,
             },
         )
@@ -152,8 +151,6 @@ def roster_evidence(db, conn):
         item[f"{role}_count"] += 1
         status = _decision_status(row)
         if status in {"technical", "ignored"}:
-            if role == "student" and row["previous_identity_id"] is not None:
-                item["ignored_student_ids"].add(str(row["previous_identity_id"]))
             continue
         if role == "student":
             item["eligible_student_count"] += 1
