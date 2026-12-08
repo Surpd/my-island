@@ -407,9 +407,8 @@ def propose_account_matches(
             if candidate["_anchors"]
         }
     else:
-        # A confirmed course audience can eliminate same-name profiles outside
-        # the independent intersection; it cannot elevate a surviving name-only
-        # result above probable.
+        # One course audience narrows the candidates. An exact name alone
+        # needs two independently confirmed course contexts to be reliable.
         eligible = {
             identity_id: candidate
             for identity_id, candidate in evidence.items()
@@ -474,7 +473,13 @@ def propose_account_matches(
     )
     reasons = []
     if status == "probable" and candidates:
-        reasons.append("Кандидат требует проверки администратора")
+        lead = candidates[0]
+        if len(lead.get("matched_course_ids", ())) == 1 and any(
+            reason["code"] == "full_name" for reason in lead["reasons"]
+        ):
+            reasons.append("ФИО и аудитория одного курса совпали. Подтвердите личность вручную.")
+        else:
+            reasons.append("Кандидат требует проверки администратора")
     elif status == "ambiguous":
         reasons.append("Есть несколько подходящих школьных профилей")
     elif status == "conflict":

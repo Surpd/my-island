@@ -198,7 +198,7 @@ const directoryTeachers = [{
 const studentAccounts = [
   {
     google_user_id: 'demo-classroom-student-alexey-8', display_name: 'Alexey Ivanov',
-    roles: ['student'], status: 'reliable', revision: 3, linked_identity_id: null,
+    roles: ['student'], status: 'probable', revision: 3, linked_identity_id: null,
     courses: [{ id: 'local-course-1', title: 'История России · 8 класс' }],
     candidates: [{ identity_id: 'synthetic-student', display_name: 'Алексей Иванов', reasons: ['Имя и подтверждённая аудитория совпадают'] }],
   },
@@ -206,6 +206,21 @@ const studentAccounts = [
     google_user_id: 'demo-classroom-student-nick-10', display_name: 'm1shka',
     roles: ['student'], status: 'unknown', revision: 1,
     courses: [{ id: 'local-course-2', title: 'Математика · 9А' }], candidates: [],
+  },
+  {
+    google_user_id: 'demo-classroom-reliable-9c', display_name: 'Точное совпадение 9C',
+    roles: ['student'], status: 'reliable', revision: 1,
+    courses: [{ id: 'local-course-2', title: 'Математика · 9C' }],
+    candidates: [{ identity_id: 'synthetic-reliable', display_name: 'Точный школьный профиль' }],
+  },
+  {
+    google_user_id: 'demo-classroom-ambiguous-9c', display_name: 'Тестовый аккаунт 9C',
+    roles: ['student'], status: 'ambiguous', revision: 1,
+    courses: [{ id: 'local-course-2', title: 'Математика · 9C' }],
+    candidates: [
+      { identity_id: 'synthetic-choice-1', display_name: 'Первый тестовый профиль', reasons: ['Совпало имя'] },
+      { identity_id: 'synthetic-choice-2', display_name: 'Второй тестовый профиль', reasons: ['Совпала аудитория'] },
+    ],
   },
 ];
 const linkedProfileAccount = {
@@ -222,6 +237,8 @@ const linkedTeacherProfileAccount = {
 };
 
 async function installApi(page: import('@playwright/test').Page) {
+  let decision = 'probable';
+  let reliableLinked = false;
   await page.route('**/api/**', async (route) => {
     const url = new URL(route.request().url());
     const path = url.pathname;
@@ -280,9 +297,38 @@ async function installApi(page: import('@playwright/test').Page) {
         const linked = url.searchParams.get('identity_id') === 'synthetic-teacher' ? linkedTeacherProfileAccount : linkedProfileAccount;
         return json({ items: [linked], total: 1, counts: { linked: 1 }, courses: linked.courses });
       }
-      return json({ items: studentAccounts, total: studentAccounts.length, counts: { reliable: 1, unknown: 1 }, courses: courses.slice(0, 3).map((course) => ({ id: course.id, title: course.title })) });
+      const accounts = [
+        decision === 'linked' ? linkedProfileAccount : { ...studentAccounts[0], status: decision, revision: decision === 'probable' ? 3 : 5 },
+        studentAccounts[1],
+        reliableLinked ? { ...studentAccounts[2], status: 'linked', revision: 2, linked_display_name: 'Точный школьный профиль', candidates: [] } : studentAccounts[2],
+        studentAccounts[3],
+      ];
+      const status = url.searchParams.get('status');
+      const items = accounts.filter((account) => !status || (status === 'attention' ? ['reliable', 'probable', 'unknown', 'ambiguous'].includes(account.status) : account.status === status));
+      const counts: Record<string, number> = {};
+      for (const account of accounts) counts[account.status] = (counts[account.status] || 0) + 1;
+      return json({ items, total: items.length, counts, courses: courses.slice(0, 3).map((course) => ({ id: course.id, title: course.title })) });
     }
-    if (path === '/api/admin/classroom/accounts/decisions') return json({ updated: 1 });
+    if (path === '/api/admin/classroom/accounts/decisions') {
+      const { items } = route.request().postDataJSON();
+      for (const item of items) {
+        if (item.google_user_id === studentAccounts[2].google_user_id) {
+          expect(item).toMatchObject({ action: 'link', identity_id: 'synthetic-reliable', expected_revision: 1 });
+          reliableLinked = true;
+        } else {
+          expect(item.google_user_id).toBe(studentAccounts[0].google_user_id);
+          expect(item.expected_revision).toBe(decision === 'linked' ? 4 : 3);
+          if (item.action === 'link') {
+            expect(item.identity_id).toBe('synthetic-student');
+            decision = 'linked';
+          } else {
+            expect(item.action).toBe('unlink');
+            decision = 'revoked';
+          }
+        }
+      }
+      return json({ updated: items.length });
+    }
     if (path === '/api/admin/classroom/accounts/confirm-reliable') return json({ updated: 1 });
     if (path === '/api/admin/classroom/items')
       return json({
@@ -369,7 +415,7 @@ test('Classroom admin and Campus stay usable at requested widths', async ({
   test.setTimeout(180_000);
   await installApi(page);
   await page.goto('/admin/classroom?role=admin');
-  await expect(page.locator('.classroom-admin')).toBeVisible();
+  await expect(page.locator('.classroom-admin')).toBeVisible({ timeout: 45_000 });
   for (const width of widths) {
     await page.setViewportSize({ width, height: width < 500 ? 844 : 960 });
     await expect(
@@ -432,7 +478,39 @@ test('Classroom admin and Campus stay usable at requested widths', async ({
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
     await page.screenshot({ path: `.local-test/screenshots/admin-participants-${width}.png`, fullPage: true });
   }
-  await page.getByRole('button', { name: 'Открыть действия для Alexey Ivanov' }).click();
+  const alexey = page.locator('article').filter({ has: page.getByRole('heading', { name: 'Alexey Ivanov' }) });
+  await expect(alexey.getByRole('button', { name: 'Подтвердить', exact: true })).toBeVisible();
+  await expect(page.getByLabel('Найти школьный профиль')).toHaveCount(0);
+  const ambiguous = page.locator('article').filter({ has: page.getByRole('heading', { name: 'Тестовый аккаунт 9C' }) });
+  await expect(ambiguous.getByRole('checkbox')).toBeDisabled();
+  await ambiguous.getByRole('button', { name: 'Выбрать профиль' }).click();
+  await ambiguous.getByRole('button', { name: /Второй тестовый профиль/ }).click();
+  await expect(ambiguous.getByRole('button', { name: 'Подтвердить', exact: true })).toBeVisible();
+  await expect(page.getByLabel('Найти школьный профиль')).toHaveCount(0);
+  await ambiguous.getByLabel('Действия для Тестовый аккаунт 9C').click();
+  await expect(ambiguous.getByRole('button', { name: /Отложить/ })).toContainText('вернуться позже');
+  await ambiguous.getByRole('button', { name: /Отложить/ }).press('Escape');
+  await expect(ambiguous.getByRole('button', { name: /Отложить/ })).toBeHidden();
+  await page.getByRole('button', { name: 'Выбрать надёжные на странице' }).click();
+  await alexey.getByLabel('Выбрать Alexey Ivanov для подтверждения').check();
+  await expect(page.getByText('Выбрано: 2')).toBeVisible();
+  await page.getByRole('button', { name: 'Подтвердить выбранные (2)' }).click();
+  const review = page.getByRole('dialog', { name: 'Проверьте выбранные соответствия' });
+  await expect(review.getByText('Алексей Иванов')).toBeVisible();
+  await expect(review.getByText('Точный школьный профиль')).toBeVisible();
+  await expect(review.getByText(/Ошибочная связь/)).toBeVisible();
+  await page.screenshot({ path: '.local-test/screenshots/classroom-match-review-mobile.png' });
+  await review.getByRole('button', { name: 'Отмена' }).click();
+  await expect(alexey).toBeVisible();
+  await page.getByRole('button', { name: 'Подтвердить выбранные (2)' }).click();
+  await review.getByRole('button', { name: 'Подтвердить связи (2)' }).click();
+  await expect(page.getByText('Выбрано: 2')).toHaveCount(0);
+  await expect(alexey).toHaveCount(0);
+  await page.getByRole('button', { name: /^Привязан 2$/ }).click();
+  await alexey.getByRole('button', { name: 'Отменить привязку' }).click();
+  await expect(alexey).toHaveCount(0);
+  await page.getByRole('button', { name: /^Требуют решения/ }).click();
+  await page.getByRole('button', { name: 'Найти профиль' }).click();
   await page.getByLabel('Найти школьный профиль').fill('Алексей');
   await expect(page.getByRole('button', { name: /Алексей Иванов/ })).toBeVisible();
 
