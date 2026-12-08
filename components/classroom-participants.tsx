@@ -1,15 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Check,
-  ChevronDown,
-  Clock3,
-  RotateCcw,
-  Search,
-  UserRound,
-  X,
-} from 'lucide-react';
+import { Check, ChevronDown, Ellipsis, Search, UserRound } from 'lucide-react';
 
 type Role = 'student' | 'teacher';
 type Candidate = {
@@ -26,12 +18,14 @@ type Account = {
   roles: string[];
   courses: Array<{ id: string | number; title: string; role?: string }>;
   status: string;
+  reasons?: string[];
   revision: number;
   linked_identity_id?: string | null;
   linked_display_name?: string | null;
   previous_identity_id?: string | null;
   candidates: Candidate[];
 };
+type LinkReview = { account: Account; person: Candidate };
 type Person = {
   identity_id: string;
   display_name: string;
@@ -90,6 +84,37 @@ const statusOrder = [
   'external',
   'inactive',
 ];
+const secondaryActions = [
+  {
+    action: 'technical',
+    label: 'Технический',
+    description: 'Служебный аккаунт без школьного профиля.',
+  },
+  {
+    action: 'external',
+    label: 'Посторонний',
+    description: 'Аккаунт человека вне школьного каталога.',
+  },
+  {
+    action: 'inactive',
+    label: 'Неактуальный',
+    description: 'Аккаунт больше не используется в школе.',
+  },
+  {
+    action: 'defer',
+    label: 'Отложить',
+    description: 'Убрать из текущего разбора и вернуться позже.',
+  },
+];
+
+function accountName(account: Account) {
+  return (
+    account.display_name ||
+    [account.given_name, account.family_name].filter(Boolean).join(' ') ||
+    'Имя не указано'
+  );
+}
+
 const actionNames: Record<string, string> = {
   'classroom_account.link': 'Связал Google-аккаунт',
   'classroom_account.unlink': 'Отменил привязку',
@@ -98,6 +123,7 @@ const actionNames: Record<string, string> = {
   'classroom_account.inactive': 'Отметил как неактуальный',
   'classroom_account.defer': 'Отложил решение',
   'classroom_account.restore': 'Восстановил привязку',
+  'classroom_account.reopen': 'Вернул аккаунт в работу',
 };
 
 export function ClassroomParticipants({
@@ -131,9 +157,13 @@ export function ClassroomParticipants({
   const [notice, setNotice] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [manualSearch, setManualSearch] = useState<string | null>(null);
+  const [review, setReview] = useState<LinkReview[] | null>(null);
+  const reviewDialog = useRef<HTMLDialogElement>(null);
+  const loadSequence = useRef(0);
   const [peopleQuery, setPeopleQuery] = useState<Record<string, string>>({});
   const [people, setPeople] = useState<Record<string, Person[]>>({});
-  const [chosen, setChosen] = useState<Record<string, string>>({});
+  const [chosen, setChosen] = useState<Record<string, Candidate>>({});
   const [history, setHistory] = useState<Record<string, History[]>>({});
   const [historyOpen, setHistoryOpen] = useState<string | null>(null);
   const peopleSearchTimers = useRef<Record<string, number>>({});
@@ -154,37 +184,49 @@ export function ClassroomParticipants({
       ]),
     );
     setPeople({});
+    setChosen({});
+    setExpanded(null);
+    setManualSearch(null);
     changeFilter(setRole, nextRole);
   };
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const params = new URLSearchParams({
-        limit: '50',
-        offset: String(page * 50),
-        role,
-      });
-      if (query.trim()) params.set('q', query.trim());
-      if (courseId) params.set('course_id', courseId);
-      if (grade) params.set('grade', grade);
-      if (identityId) params.set('identity_id', identityId);
-      if (status !== 'all') params.set('status', status);
-      const result = await api<PageResult>(
-        `/api/admin/classroom/accounts?${params}`,
-      );
-      setData({ ...result, items: result.items || [] });
-    } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : 'Не удалось загрузить каталог участников.',
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [api, courseId, grade, identityId, page, query, role, status]);
+  const load = useCallback(
+    async (background = false) => {
+      const sequence = ++loadSequence.current;
+      if (!background) setLoading(true);
+      setError('');
+      try {
+        const params = new URLSearchParams({
+          limit: '50',
+          offset: String(page * 50),
+          role,
+        });
+        if (query.trim()) params.set('q', query.trim());
+        if (courseId) params.set('course_id', courseId);
+        if (grade) params.set('grade', grade);
+        if (identityId) params.set('identity_id', identityId);
+        if (status !== 'all') params.set('status', status);
+        const result = await api<PageResult>(
+          `/api/admin/classroom/accounts?${params}`,
+        );
+        if (sequence !== loadSequence.current) return;
+        if (page > 0 && result.total <= page * 50) {
+          setPage(Math.max(0, Math.ceil(result.total / 50) - 1));
+        }
+        setData({ ...result, items: result.items || [] });
+      } catch (cause) {
+        if (sequence !== loadSequence.current) return;
+        setError(
+          cause instanceof Error
+            ? cause.message
+            : 'Не удалось загрузить каталог участников.',
+        );
+      } finally {
+        if (sequence === loadSequence.current) setLoading(false);
+      }
+    },
+    [api, courseId, grade, identityId, page, query, role, status],
+  );
 
   useEffect(() => {
     // oxlint-disable-next-line react/react-compiler -- Refresh the account page when its query changes.
@@ -227,40 +269,35 @@ export function ClassroomParticipants({
         method: 'POST',
         body: JSON.stringify({ items: rows }),
       });
-      setSelected([]);
-      setExpanded(null);
+      const affected = new Set(rows.map((row) => row.google_user_id));
+      setSelected((current) => current.filter((id) => !affected.has(id)));
+      setChosen((current) =>
+        Object.fromEntries(
+          Object.entries(current).filter(([id]) => !affected.has(id)),
+        ),
+      );
+      setHistory((current) =>
+        Object.fromEntries(
+          Object.entries(current).filter(([id]) => !affected.has(id)),
+        ),
+      );
+      setHistoryOpen((current) =>
+        current && affected.has(current) ? null : current,
+      );
+      setExpanded((current) =>
+        current && affected.has(current) ? null : current,
+      );
+      setManualSearch((current) =>
+        current && affected.has(current) ? null : current,
+      );
+      reviewDialog.current?.close();
       setNotice(`Сохранено решений: ${rows.length}.`);
-      await load();
+      await load(true);
     } catch (cause) {
       setError(
         cause instanceof Error
           ? cause.message
           : 'Не удалось сохранить решения.',
-      );
-    } finally {
-      setWorking(false);
-    }
-  };
-  const confirmReliable = async () => {
-    if (diagnostic) return;
-    setWorking(true);
-    setNotice('');
-    setError('');
-    try {
-      const result = await api<{ updated?: number }>(
-        '/api/admin/classroom/accounts/confirm-reliable',
-        { method: 'POST', body: JSON.stringify({}) },
-      );
-      setNotice(
-        `Подтверждено надёжных предложений: ${result.updated ?? 'готово'}.`,
-      );
-      setSelected([]);
-      await load();
-    } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : 'Не удалось подтвердить предложения.',
       );
     } finally {
       setWorking(false);
@@ -272,10 +309,8 @@ export function ClassroomParticipants({
       (peopleSearchSequence.current[accountId] || 0) + 1;
     const sequence = peopleSearchSequence.current[accountId];
     window.clearTimeout(peopleSearchTimers.current[accountId]);
-    if (value.trim().length < 2) {
-      setPeople((current) => ({ ...current, [accountId]: [] }));
-      return;
-    }
+    setPeople((current) => ({ ...current, [accountId]: [] }));
+    if (value.trim().length < 2) return;
     peopleSearchTimers.current[accountId] = window.setTimeout(() => {
       void (async () => {
         try {
@@ -320,43 +355,83 @@ export function ClassroomParticipants({
       );
     }
   };
-  const canLinkTo = (account: Account) =>
-    chosen[account.google_user_id] ||
-    (account.status === 'reliable' && account.candidates.length === 1
-      ? account.candidates[0]?.identity_id
-      : account.linked_identity_id || undefined);
-  const act = (account: Account, action: string) =>
+  const canLinkTo = (account: Account) => {
+    if (chosen[account.google_user_id]) return chosen[account.google_user_id];
+    if (account.status === 'linked') return undefined;
+    if (
+      ['reliable', 'probable'].includes(account.status) &&
+      account.candidates.length === 1
+    ) {
+      return account.candidates[0];
+    }
+    return undefined;
+  };
+  const act = (account: Account, action: string, person?: Candidate) =>
     runDecisions([
       {
         google_user_id: account.google_user_id,
         expected_revision: account.revision,
         action,
-        ...(action === 'link' && canLinkTo(account)
-          ? { identity_id: canLinkTo(account) }
-          : {}),
+        ...(person ? { identity_id: person.identity_id } : {}),
       },
     ]);
-  const selectedLinks = visible
-    .filter((item) => selected.includes(item.google_user_id))
-    .map((item) => ({
-      item,
-      identityId:
-        chosen[item.google_user_id] ||
-        (item.status === 'reliable' && item.candidates.length === 1
-          ? item.candidates[0]?.identity_id
-          : undefined),
-    }))
-    .filter(({ identityId }) => Boolean(identityId));
-  const bulkSelected = () =>
-    runDecisions(
-      selectedLinks.map(({ item, identityId }) => ({
-        google_user_id: item.google_user_id,
-        expected_revision: item.revision,
+  const closeMenu = (element: HTMLElement) => {
+    const menu = element.closest('details');
+    menu?.removeAttribute('open');
+    menu?.querySelector('summary')?.focus();
+  };
+  const handleMenuEscape = (event: React.KeyboardEvent<HTMLElement>) => {
+    if (
+      event.key === 'Escape' &&
+      event.currentTarget.closest('details')?.open
+    ) {
+      event.stopPropagation();
+      closeMenu(event.currentTarget);
+    }
+  };
+  const pickPerson = (id: string, person: Candidate) => {
+    setChosen((current) => ({ ...current, [id]: person }));
+    setExpanded(null);
+    setManualSearch(null);
+    window.requestAnimationFrame(() =>
+      document.getElementById(`classroom-confirm-${id}`)?.focus(),
+    );
+  };
+  const selectedLinks = visible.flatMap((account): LinkReview[] => {
+    const person = canLinkTo(account);
+    return person &&
+      account.status !== 'linked' &&
+      selected.includes(account.google_user_id)
+      ? [{ account, person }]
+      : [];
+  });
+  const confirmReviewed = () => {
+    if (!review) return;
+    void runDecisions(
+      review.map(({ account, person }) => ({
+        google_user_id: account.google_user_id,
+        expected_revision: account.revision,
         action: 'link',
-        identity_id: identityId,
+        identity_id: person.identity_id,
       })),
     );
+  };
+  const selectedCount = selectedLinks.length;
+  const reliableOnPage = visible
+    .filter(
+      (account) =>
+        account.status === 'reliable' &&
+        account.candidates.length === 1 &&
+        !chosen[account.google_user_id],
+    )
+    .map((account) => account.google_user_id);
+  const hasUnselectedReliable = reliableOnPage.some(
+    (id) => !selected.includes(id),
+  );
   const counts = data.counts || {};
+  const totalAccounts = data.counts
+    ? Object.values(counts).reduce((sum, count) => sum + count, 0)
+    : data.total;
   const pageCount = Math.max(1, Math.ceil(data.total / 50));
 
   return (
@@ -372,14 +447,6 @@ export function ClassroomParticipants({
             связывается со школьным профилем, независимо от Telegram.
           </p>
         </div>
-        <button
-          className="admin-button admin-button--primary"
-          type="button"
-          disabled={working || diagnostic}
-          onClick={() => void confirmReliable()}
-        >
-          <Check size={16} aria-hidden="true" /> Подтвердить все надёжные
-        </button>
       </header>
 
       <section
@@ -423,7 +490,7 @@ export function ClassroomParticipants({
           onClick={() => changeFilter(setStatus, 'all')}
         >
           <span>Все аккаунты</span>
-          <strong>{data.total}</strong>
+          <strong>{totalAccounts}</strong>
         </button>
       </section>
 
@@ -501,26 +568,50 @@ export function ClassroomParticipants({
           {error}
         </p>
       )}
-      {selected.length > 0 && (
-        <div className="classroom-people-bulk">
-          <span>Выбрано: {selected.length}</span>
-          <button
-            type="button"
-            className="admin-button admin-button--quiet"
-            disabled={working || diagnostic || !selectedLinks.length}
-            onClick={() => void bulkSelected()}
-          >
-            Подтвердить выбранные ({selectedLinks.length})
-          </button>
-          <button
-            type="button"
-            className="admin-button admin-button--quiet"
-            onClick={() => setSelected([])}
-          >
-            Снять выбор
-          </button>
-        </div>
-      )}
+      {!diagnostic &&
+        !loading &&
+        (selectedCount > 0 || hasUnselectedReliable) && (
+          <div className="classroom-people-bulk">
+            {selectedCount > 0 && <span>Выбрано: {selectedCount}</span>}
+            {hasUnselectedReliable && (
+              <button
+                type="button"
+                className="admin-button admin-button--quiet"
+                disabled={working}
+                onClick={() =>
+                  setSelected((current) => [
+                    ...new Set([...current, ...reliableOnPage]),
+                  ])
+                }
+              >
+                Выбрать надёжные на странице
+              </button>
+            )}
+            {selectedCount > 0 && (
+              <>
+                <button
+                  type="button"
+                  className="admin-button admin-button--quiet"
+                  disabled={working || diagnostic}
+                  onClick={() => {
+                    setError('');
+                    setReview(selectedLinks);
+                    reviewDialog.current?.showModal();
+                  }}
+                >
+                  Подтвердить выбранные ({selectedCount})
+                </button>
+                <button
+                  type="button"
+                  className="admin-button admin-button--quiet"
+                  onClick={() => setSelected([])}
+                >
+                  Снять выбор
+                </button>
+              </>
+            )}
+          </div>
+        )}
 
       {loading ? (
         <div className="classroom-empty">Загружаем каталог участников…</div>
@@ -538,44 +629,115 @@ export function ClassroomParticipants({
           {visible.map((account) => {
             const id = account.google_user_id;
             const isExpanded = expanded === id;
-            const selectedPerson = canLinkTo(account) || '';
-            const selectedCandidate = account.candidates.find(
-              (candidate) => candidate.identity_id === selectedPerson,
-            );
-            const displayedCandidate =
-              selectedCandidate ||
-              (account.candidates.length === 1
-                ? account.candidates[0]
-                : undefined);
+            const showSearch = manualSearch === id;
+            const selectedPerson = canLinkTo(account);
+            const name = accountName(account);
+            const courses = [
+              ...new Map(
+                account.courses.map((course) => [course.id, course]),
+              ).values(),
+            ];
+            const canChoose = !diagnostic && account.status !== 'linked';
+            const openSearch = () => {
+              setExpanded(id);
+              setManualSearch(id);
+            };
+            const canSelect =
+              Boolean(selectedPerson) && account.status !== 'linked';
+            const menuActions: Array<{
+              label: string;
+              description: string;
+              disabled?: boolean;
+              action: string;
+            }> = [
+              ...(!diagnostic && selectedPerson && account.candidates.length > 1
+                ? [
+                    {
+                      label: 'Изменить выбор',
+                      description: 'Выбрать другой из предложенных профилей.',
+                      disabled: working,
+                      action: 'pick',
+                    },
+                  ]
+                : []),
+              ...(!diagnostic &&
+              (account.candidates.length || account.status === 'linked')
+                ? [
+                    {
+                      label: 'Найти другой профиль',
+                      description: 'Поиск по школьному каталогу.',
+                      disabled: working,
+                      action: 'search',
+                    },
+                  ]
+                : []),
+              ...secondaryActions.map(({ action, label, description }) => ({
+                label,
+                description:
+                  account.status === 'linked'
+                    ? `${description} Текущая связь будет снята.`
+                    : description,
+                disabled: working || diagnostic,
+                action,
+              })),
+              ...(['technical', 'external', 'inactive', 'deferred'].includes(
+                account.status,
+              )
+                ? [
+                    {
+                      label: 'Вернуть в работу',
+                      description:
+                        'Снова показать аккаунт среди требующих решения.',
+                      disabled: working || diagnostic,
+                      action: 'reopen',
+                    },
+                  ]
+                : []),
+              ...(account.previous_identity_id
+                ? [
+                    {
+                      label: 'Восстановить прежнюю связь',
+                      description:
+                        'Связать аккаунт с предыдущим школьным профилем.',
+                      disabled: working || diagnostic,
+                      action: 'restore',
+                    },
+                  ]
+                : []),
+              {
+                label: 'История',
+                description: 'Посмотреть решения и кто их принял.',
+                action: 'history',
+              },
+            ];
             return (
               <article className="classroom-person" key={id}>
                 <div className="classroom-person-row">
                   <label className="classroom-check">
                     <input
                       type="checkbox"
-                      aria-label={`Выбрать ${account.display_name || 'аккаунт'}`}
-                      checked={selected.includes(id)}
+                      aria-label={`Выбрать ${name} для подтверждения`}
+                      title={
+                        canSelect
+                          ? undefined
+                          : account.status === 'linked'
+                            ? 'Профиль уже связан'
+                            : 'Сначала выберите школьный профиль'
+                      }
+                      checked={canSelect && selected.includes(id)}
+                      disabled={!canSelect || diagnostic || working}
                       onChange={() => toggle(id)}
                     />
-                    <span className="sr-only">Выбрать аккаунт</span>
                   </label>
                   <div className="classroom-person-google">
                     <span className="classroom-person-icon">
                       <UserRound size={17} aria-hidden="true" />
                     </span>
                     <div>
-                      <h3>
-                        {account.display_name ||
-                          [account.given_name, account.family_name]
-                            .filter(Boolean)
-                            .join(' ') ||
-                          'Имя не указано'}
-                      </h3>
+                      <h3>{name}</h3>
                       <p>
                         {account.email || 'Email не предоставлен'}
-                        {account.courses?.length
-                          ? ` · ${account.courses.length} ${account.courses.length === 1 ? 'курс' : 'курса'}`
-                          : ''}
+                        {courses.length ? ` · Курсов: ${courses.length}` : ''}
                       </p>
                     </div>
                   </div>
@@ -586,198 +748,224 @@ export function ClassroomParticipants({
                       {statusNames[account.status] || account.status}
                     </span>
                     <strong>
-                      {account.linked_display_name ||
-                        displayedCandidate?.display_name ||
-                        (account.candidates.length > 1
-                          ? `${account.candidates.length} возможных кандидата`
+                      {selectedPerson?.display_name ||
+                        account.linked_display_name ||
+                        (account.candidates.length
+                          ? 'Выберите школьный профиль'
                           : 'Профиль не сопоставлен')}
                     </strong>
-                    {displayedCandidate?.reasons?.length ? (
-                      <small>{displayedCandidate.reasons.join(' · ')}</small>
-                    ) : account.candidates.length > 1 ? (
-                      <small>
-                        Выберите профиль, чтобы проверить основания.
-                      </small>
+                    {selectedPerson?.reasons?.length ? (
+                      <small>{selectedPerson.reasons.join(' · ')}</small>
+                    ) : null}
+                    {account.reasons?.length ? (
+                      <small>{account.reasons.join(' · ')}</small>
                     ) : null}
                   </div>
                   <div className="classroom-person-actions">
-                    {account.status === 'reliable' ? (
+                    {selectedPerson ? (
+                      <button
+                        id={`classroom-confirm-${id}`}
+                        className="admin-button admin-button--primary"
+                        type="button"
+                        disabled={working || diagnostic}
+                        onClick={() =>
+                          void act(account, 'link', selectedPerson)
+                        }
+                      >
+                        {account.status === 'linked'
+                          ? 'Заменить связь'
+                          : 'Подтвердить'}
+                      </button>
+                    ) : account.status === 'linked' ? (
                       <button
                         className="admin-button admin-button--quiet"
                         type="button"
                         disabled={working || diagnostic}
-                        onClick={() => void act(account, 'link')}
+                        onClick={() => void act(account, 'unlink')}
                       >
-                        Подтвердить
+                        Отменить привязку
+                      </button>
+                    ) : canChoose ? (
+                      <button
+                        className="admin-button admin-button--quiet"
+                        type="button"
+                        disabled={working}
+                        aria-expanded={isExpanded}
+                        onClick={() => {
+                          if (isExpanded) {
+                            setExpanded(null);
+                            setManualSearch(null);
+                          } else if (account.candidates.length) {
+                            setExpanded(id);
+                            setManualSearch(null);
+                          } else {
+                            openSearch();
+                          }
+                        }}
+                      >
+                        {isExpanded
+                          ? 'Свернуть'
+                          : account.candidates.length
+                            ? 'Выбрать профиль'
+                            : 'Найти профиль'}
                       </button>
                     ) : null}
-                    <button
-                      className="classroom-person-expand"
-                      type="button"
-                      aria-expanded={isExpanded}
-                      aria-label={`${isExpanded ? 'Скрыть' : 'Открыть'} действия для ${account.display_name || 'аккаунта'}`}
-                      onClick={() => setExpanded(isExpanded ? null : id)}
+                    <details
+                      className="classroom-person-menu"
+                      name="classroom-person-actions"
                     >
-                      <ChevronDown size={17} aria-hidden="true" />
-                    </button>
+                      <summary
+                        className="classroom-person-expand"
+                        aria-label={`Действия для ${name}`}
+                        onKeyDown={handleMenuEscape}
+                      >
+                        <Ellipsis size={19} aria-hidden="true" />
+                      </summary>
+                      <div className="classroom-person-menu-panel">
+                        {menuActions.map(
+                          ({ label, description, disabled, action }) => (
+                            <button
+                              key={label}
+                              type="button"
+                              disabled={disabled}
+                              onKeyDown={handleMenuEscape}
+                              onClick={(event) => {
+                                closeMenu(event.currentTarget);
+                                if (action === 'pick') {
+                                  setExpanded(id);
+                                  setManualSearch(null);
+                                } else if (action === 'search') {
+                                  openSearch();
+                                } else if (action === 'history') {
+                                  void loadHistory(account);
+                                } else {
+                                  void act(account, action);
+                                }
+                              }}
+                            >
+                              <strong>{label}</strong>
+                              <small>{description}</small>
+                            </button>
+                          ),
+                        )}
+                      </div>
+                    </details>
                   </div>
                 </div>
                 <div className="classroom-person-courses">
-                  {account.courses?.map((course) => (
+                  {courses.map((course) => (
                     <span key={course.id}>{course.title}</span>
                   ))}
                 </div>
-                {isExpanded && (
+                {(isExpanded || historyOpen === id) && (
                   <div className="classroom-person-detail">
-                    <div className="classroom-person-editor">
-                      <label>
-                        Найти школьный профиль
-                        <input
-                          type="search"
-                          value={peopleQuery[id] || ''}
-                          onChange={(event) =>
-                            searchPeople(id, event.target.value)
-                          }
-                          placeholder="Введите имя или фамилию"
-                        />
-                      </label>
-                      {people[id]?.length ? (
-                        <ul
-                          className="classroom-person-results"
-                          aria-label="Найденные школьные профили"
-                        >
-                          {people[id].map((person) => (
-                            <li key={person.identity_id}>
-                              <button
-                                type="button"
-                                aria-pressed={chosen[id] === person.identity_id}
-                                onClick={() =>
-                                  setChosen((current) => ({
-                                    ...current,
-                                    [id]: person.identity_id,
-                                  }))
+                    {isExpanded && (
+                      <div className="classroom-person-editor">
+                        {!showSearch && account.candidates.length > 0 && (
+                          <>
+                            <ul
+                              className="classroom-person-results"
+                              aria-label="Предложенные школьные профили"
+                            >
+                              {account.candidates.map((person) => (
+                                <li key={person.identity_id}>
+                                  <button
+                                    type="button"
+                                    aria-pressed={
+                                      selectedPerson?.identity_id ===
+                                      person.identity_id
+                                    }
+                                    onClick={() => pickPerson(id, person)}
+                                  >
+                                    <strong>{person.display_name}</strong>
+                                    {person.reasons?.length ? (
+                                      <small>
+                                        {person.reasons.join(' · ')}
+                                      </small>
+                                    ) : null}
+                                  </button>
+                                </li>
+                              ))}
+                            </ul>
+                            <button
+                              className="admin-button admin-button--quiet"
+                              type="button"
+                              onClick={openSearch}
+                            >
+                              Найти другой профиль
+                            </button>
+                          </>
+                        )}
+                        {showSearch && (
+                          <>
+                            <label>
+                              Найти школьный профиль
+                              <input
+                                type="search"
+                                value={peopleQuery[id] || ''}
+                                onChange={(event) =>
+                                  searchPeople(id, event.target.value)
                                 }
+                                placeholder="Введите имя или фамилию"
+                              />
+                            </label>
+                            {people[id]?.length ? (
+                              <ul
+                                className="classroom-person-results"
+                                aria-label="Найденные школьные профили"
                               >
-                                <strong>{person.display_name}</strong>
-                                <small>
-                                  {[
-                                    person.grade ? `${person.grade} класс` : '',
-                                    person.roles.join(', '),
-                                  ]
-                                    .filter(Boolean)
-                                    .join(' · ')}
-                                </small>
-                              </button>
-                            </li>
-                          ))}
-                        </ul>
-                      ) : null}
-                      {selectedPerson && (
-                        <p className="classroom-person-picked">
-                          Выбрано:{' '}
-                          {selectedCandidate?.display_name ||
-                            people[id]?.find(
-                              (person) => person.identity_id === selectedPerson,
-                            )?.display_name ||
-                            account.linked_display_name ||
-                            'школьный профиль'}
-                        </p>
-                      )}
-                      <div className="classroom-person-decision-actions">
-                        <button
-                          className="admin-button admin-button--primary"
-                          type="button"
-                          disabled={working || diagnostic || !selectedPerson}
-                          onClick={() => void act(account, 'link')}
-                        >
-                          <Check size={15} aria-hidden="true" />
-                          Сохранить привязку
-                        </button>
-                        {account.status === 'linked' && (
-                          <button
-                            className="admin-button admin-button--quiet"
-                            type="button"
-                            disabled={working || diagnostic}
-                            onClick={() => void act(account, 'unlink')}
-                          >
-                            <X size={15} aria-hidden="true" />
-                            Отменить привязку
-                          </button>
-                        )}
-                        {(
-                          [
-                            'technical',
-                            'external',
-                            'inactive',
-                            'defer',
-                          ] as const
-                        ).map((action) => (
-                          <button
-                            key={action}
-                            className="admin-button admin-button--quiet"
-                            type="button"
-                            disabled={working || diagnostic}
-                            onClick={() => void act(account, action)}
-                          >
-                            {action === 'technical'
-                              ? 'Технический'
-                              : action === 'external'
-                                ? 'Посторонний'
-                                : action === 'inactive'
-                                  ? 'Неактуальный'
-                                  : 'Отложить'}
-                          </button>
-                        ))}
-                        {[
-                          'technical',
-                          'external',
-                          'inactive',
-                          'deferred',
-                        ].includes(account.status) && (
-                          <button
-                            className="admin-button admin-button--quiet"
-                            type="button"
-                            disabled={working || diagnostic}
-                            onClick={() => void act(account, 'restore')}
-                          >
-                            <RotateCcw size={15} aria-hidden="true" />
-                            Вернуть в работу
-                          </button>
-                        )}
-                        <button
-                          className="admin-button admin-button--quiet"
-                          type="button"
-                          onClick={() => void loadHistory(account)}
-                        >
-                          <Clock3 size={15} aria-hidden="true" />
-                          История
-                        </button>
-                        {account.previous_identity_id && (
-                          <button
-                            className="admin-button admin-button--quiet"
-                            type="button"
-                            disabled={working || diagnostic}
-                            onClick={() => {
-                              setChosen((current) => ({
-                                ...current,
-                                [id]: account.previous_identity_id!,
-                              }));
-                              void runDecisions([
-                                {
-                                  google_user_id: id,
-                                  expected_revision: account.revision,
-                                  action: 'restore',
-                                  identity_id: account.previous_identity_id!,
-                                },
-                              ]);
-                            }}
-                          >
-                            <RotateCcw size={15} aria-hidden="true" />
-                            Восстановить прежнюю связь
-                          </button>
+                                {people[id].map((person) => (
+                                  <li key={person.identity_id}>
+                                    <button
+                                      type="button"
+                                      aria-pressed={
+                                        selectedPerson?.identity_id ===
+                                        person.identity_id
+                                      }
+                                      onClick={() => pickPerson(id, person)}
+                                    >
+                                      <strong>{person.display_name}</strong>
+                                      <small>
+                                        {[
+                                          person.grade
+                                            ? `${person.grade} класс`
+                                            : '',
+                                          ...person.roles.map((item) =>
+                                            item === 'teacher'
+                                              ? 'Преподаватель'
+                                              : item === 'student'
+                                                ? 'Ученик'
+                                                : item,
+                                          ),
+                                        ]
+                                          .filter(Boolean)
+                                          .join(' · ')}
+                                      </small>
+                                    </button>
+                                  </li>
+                                ))}
+                              </ul>
+                            ) : null}
+                            <button
+                              className="admin-button admin-button--quiet"
+                              type="button"
+                              onClick={() => {
+                                setManualSearch(null);
+                                if (
+                                  !account.candidates.length ||
+                                  selectedPerson
+                                )
+                                  setExpanded(null);
+                              }}
+                            >
+                              {account.candidates.length && !selectedPerson
+                                ? 'К предложениям'
+                                : 'Закрыть поиск'}
+                            </button>
+                          </>
                         )}
                       </div>
-                    </div>
+                    )}
                     {historyOpen === id && (
                       <ol className="classroom-person-history">
                         {(history[id] || []).length ? (
@@ -829,7 +1017,10 @@ export function ClassroomParticipants({
             type="button"
             className="admin-button admin-button--quiet"
             disabled={page === 0}
-            onClick={() => setPage((value) => Math.max(0, value - 1))}
+            onClick={() => {
+              setSelected([]);
+              setPage((value) => Math.max(0, value - 1));
+            }}
           >
             Назад
           </button>
@@ -840,14 +1031,72 @@ export function ClassroomParticipants({
             type="button"
             className="admin-button admin-button--quiet"
             disabled={page + 1 >= pageCount}
-            onClick={() =>
-              setPage((value) => Math.min(pageCount - 1, value + 1))
-            }
+            onClick={() => {
+              setSelected([]);
+              setPage((value) => Math.min(pageCount - 1, value + 1));
+            }}
           >
             Дальше
           </button>
         </nav>
       )}
+      <dialog
+        className="classroom-match-review"
+        ref={reviewDialog}
+        aria-labelledby="classroom-match-review-title"
+        aria-describedby="classroom-match-review-warning"
+        onCancel={(event) => {
+          if (working) event.preventDefault();
+        }}
+        onClose={() => setReview(null)}
+      >
+        <h3 id="classroom-match-review-title">
+          Проверьте выбранные соответствия
+        </h3>
+        <p id="classroom-match-review-warning">
+          Сверьте каждый Google-аккаунт со школьным профилем. Ошибочная связь
+          может открыть задания и материалы другому человеку.
+        </p>
+        <ul className="classroom-match-review-list">
+          {review?.map(({ account, person }) => (
+            <li key={account.google_user_id}>
+              <span>
+                {accountName(account)}
+                {account.email ? <small>{account.email}</small> : null}
+              </span>
+              <span>
+                <span className="sr-only">Школьный профиль</span>
+                <strong>{person.display_name}</strong>
+                <small>{statusNames[account.status]}</small>
+              </span>
+            </li>
+          ))}
+        </ul>
+        {error && review ? (
+          <p className="classroom-error" role="alert">
+            {error}
+          </p>
+        ) : null}
+        <div className="classroom-person-decision-actions">
+          <button
+            type="button"
+            className="admin-button admin-button--quiet"
+            disabled={working}
+            onClick={() => reviewDialog.current?.close()}
+          >
+            Отмена
+          </button>
+          <button
+            type="button"
+            className="admin-button admin-button--primary"
+            disabled={working || diagnostic || !review?.length}
+            onClick={confirmReviewed}
+          >
+            <Check size={15} aria-hidden="true" /> Подтвердить связи (
+            {review?.length || 0})
+          </button>
+        </div>
+      </dialog>
     </section>
   );
 }

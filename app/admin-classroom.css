@@ -1109,8 +1109,98 @@
   color: var(--ws-ink);
   cursor: pointer;
 }
-.classroom-person-expand[aria-expanded='true'] svg {
-  transform: rotate(180deg);
+
+.classroom-person-menu {
+  position: relative;
+}
+.classroom-person-menu summary {
+  list-style: none;
+}
+.classroom-person-menu summary::-webkit-details-marker {
+  display: none;
+}
+.classroom-person-menu[open] summary {
+  background: var(--ws-soft);
+}
+.classroom-person-menu-panel {
+  position: absolute;
+  z-index: 3;
+  inset-block-start: calc(100% + 5px);
+  inset-inline-end: 0;
+  display: grid;
+  inline-size: min(260px, 72vw);
+  max-block-size: min(340px, 60vh);
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--ws-line);
+  border-radius: 9px;
+  background: var(--ws-surface);
+}
+.classroom-person-menu-panel button {
+  display: grid;
+  gap: 3px;
+  min-block-size: 44px;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ws-ink);
+  text-align: start;
+  cursor: pointer;
+}
+.classroom-person-menu-panel button:hover,
+.classroom-person-menu-panel button:focus-visible {
+  background: var(--ws-soft);
+}
+.classroom-person-menu-panel button:disabled {
+  opacity: .55;
+  cursor: default;
+}
+.classroom-person-menu-panel small,
+.classroom-match-review-list small {
+  color: var(--ws-muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.classroom-match-review {
+  inline-size: min(545px, calc(100vw - 24px));
+  max-block-size: calc(100dvh - 24px);
+  margin: auto;
+  padding: clamp(14px, 4vw, 22px);
+  border: 1px solid var(--ws-line);
+  border-radius: 12px;
+  background: var(--ws-surface);
+  color: var(--ws-ink);
+}
+.classroom-match-review::backdrop {
+  background: rgb(24 30 39 / 38%);
+}
+.classroom-match-review h3 {
+  margin: 0;
+  font-size: 17px;
+}
+.classroom-match-review > p {
+  margin-block: 9px 12px;
+  font-size: 13px;
+}
+.classroom-match-review-list {
+  margin: 0 0 14px;
+  padding: 0;
+  list-style: none;
+}
+.classroom-match-review-list li {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+  padding-block: 8px;
+  border-block-end: 1px solid var(--ws-line);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.classroom-match-review-list li > span {
+  display: grid;
+  gap: 3px;
+  align-content: start;
 }
 .classroom-person-courses {
   display: flex;

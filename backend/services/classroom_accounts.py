@@ -18,6 +18,7 @@ ACTIONS = {
     "external": "external",
     "inactive": "inactive",
     "defer": "deferred",
+    "reopen": "pending",
 }
 
 
@@ -553,6 +554,8 @@ def _apply_decisions(db, conn, changes, actor_id, method):
         else:
             if action not in ACTIONS:
                 raise ValueError("Неизвестное действие.")
+            if action == "reopen" and row["decision"] not in {"technical", "external", "inactive", "deferred"}:
+                raise ValueError("Аккаунт уже в работе или привязан к школьному профилю.")
             decision = ACTIONS[action]
         before = row["identity_id"]
         previous = (

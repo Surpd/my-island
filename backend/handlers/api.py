@@ -296,7 +296,7 @@ class JournalMatchConfirmPayload(JournalMatchPreviewPayload):
 class ClassroomAccountDecision(BaseModel):
     google_user_id: str = Field(min_length=1, max_length=128)
     expected_revision: int = Field(ge=1)
-    action: Literal["link", "unlink", "technical", "external", "inactive", "defer", "restore"]
+    action: Literal["link", "unlink", "technical", "external", "inactive", "defer", "restore", "reopen"]
     identity_id: str | None = Field(default=None, max_length=128)
 
 

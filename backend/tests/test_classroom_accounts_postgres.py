@@ -11,6 +11,8 @@ from backend.database import Database
 from backend.services.classroom_accounts import (
     account_history,
     apply_decisions,
+    list_accounts,
+    roster_evidence,
     save_classroom_roster,
 )
 
@@ -84,18 +86,24 @@ class ClassroomAccountsPostgresTests(unittest.TestCase):
                 )["id"]
             )
         )
+        self.identity_ids = [self.identity_id]
         self.actor_id = UUID(
             str(self.database.get_or_create_user(int(self.tag[:14], 16), "admin")["id"])
         )
+        self._create_course("initial")
+
+    def _create_course(self, label):
         with self.database.connection() as conn:
             course = self.database.execute(
                 conn,
                 """INSERT INTO classroom_courses
                 (external_course_id,title,teacher_account,connection_status,external_state)
                 VALUES (?, ?, 'school@invalid.test','connected','ACTIVE') RETURNING id""",
-                (f"course-{self.tag}", f"PG Classroom {self.tag}"),
+                (f"course-{self.tag}-{label}", f"PG Classroom {label} {self.tag}"),
             ).fetchone()
-            self.course_ids.append(UUID(str(course["id"])))
+            course_id = UUID(str(course["id"]))
+            self.course_ids.append(course_id)
+            return course_id
 
     def tearDown(self):
         with self.database.connection() as conn, conn.transaction():
@@ -126,9 +134,10 @@ class ClassroomAccountsPostgresTests(unittest.TestCase):
             self.database.execute(
                 conn, "DELETE FROM users WHERE id=?", (self.actor_id,)
             )
-            self.database.execute(
-                conn, "DELETE FROM identities WHERE id=?", (self.identity_id,)
-            )
+            for identity_id in self.identity_ids:
+                self.database.execute(
+                    conn, "DELETE FROM identities WHERE id=?", (identity_id,)
+                )
 
     def _members(self):
         return [
@@ -140,6 +149,77 @@ class ClassroomAccountsPostgresTests(unittest.TestCase):
             }
             for i, gid in enumerate(self.google_ids)
         ]
+
+    def test_global_link_survives_discovery_renames_and_course_changes(self):
+        first = self.course_ids[0]
+        second = self._create_course("second")
+        member = self._members()[0]
+        google_id = member["google_user_id"]
+        other_identity = UUID(str(self.database.create_identity(
+            "student", f"Other Classroom PG Student {self.tag}", "9B"
+        )["id"]))
+        self.identity_ids.append(other_identity)
+
+        def rows(course_id=None):
+            return [row for row in list_accounts(
+                self.database, q=self.tag, course_id=str(course_id) if course_id else None
+            )["items"] if row["google_user_id"] == google_id]
+
+        def current(course_id=None):
+            (row,) = rows(course_id)
+            return row
+
+        def decide(action, identity_id=None):
+            payload = {"google_user_id": google_id, "action": action,
+                       "expected_revision": current()["revision"]}
+            if identity_id is not None:
+                payload["identity_id"] = str(identity_id)
+            self.assertEqual(apply_decisions(self.database, [payload], str(self.actor_id)), 1)
+
+        member["display_name"] = f"Alex {self.tag}"
+        for course_id in (first, second):
+            save_classroom_roster(self.database, course_id, [member])
+        self.assertEqual({course["id"] for course in current()["courses"]}, {str(first), str(second)})
+        decide("link", self.identity_id)
+        for course_id in (first, second):
+            self.assertEqual(current(course_id)["linked_identity_id"], str(self.identity_id))
+
+        third = self._create_course("new")
+        member["display_name"] = f"Alex Renamed {self.tag}"
+        save_classroom_roster(self.database, third, [member])
+        self.assertEqual(current()["display_name"], member["display_name"])
+        self.assertEqual({course["id"] for course in current()["courses"]}, {str(first), str(second), str(third)})
+        for course_id in (first, second, third):
+            self.assertEqual(current(course_id)["linked_identity_id"], str(self.identity_id))
+        with self.database.connection() as conn:
+            evidence = roster_evidence(self.database, conn)
+        for course_id in (first, second, third):
+            self.assertEqual(evidence[str(course_id)]["matched_student_ids"], [str(self.identity_id)])
+
+        save_classroom_roster(self.database, first, [])
+        self.assertEqual(rows(first), [])
+        self.assertEqual(current(third)["linked_identity_id"], str(self.identity_id))
+
+        decide("link", other_identity)
+        self.assertEqual(current(second)["linked_identity_id"], str(other_identity))
+        decide("unlink")
+        save_classroom_roster(self.database, third, [member])
+        for course_id in (second, third):
+            self.assertEqual(current(course_id)["status"], "revoked")
+            self.assertIsNone(current(course_id)["linked_identity_id"])
+        decide("restore")
+        for course_id in (second, third):
+            self.assertEqual(current(course_id)["linked_identity_id"], str(other_identity))
+        self.assertEqual([event["action"] for event in account_history(self.database, google_id)], [
+            "classroom_account.restore", "classroom_account.unlink",
+            "classroom_account.link", "classroom_account.link",
+        ])
+        with self.database.connection() as conn:
+            profiles = self.database.execute(
+                conn, "SELECT class_name FROM identities WHERE id IN (?, ?) ORDER BY class_name",
+                (self.identity_id, other_identity),
+            ).fetchall()
+        self.assertEqual([profile["class_name"] for profile in profiles], ["9A", "9B"])
 
     def test_native_uuids_observations_atomic_bulk_cas_and_database_access(self):
         import psycopg
