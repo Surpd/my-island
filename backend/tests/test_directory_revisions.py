@@ -3,6 +3,7 @@ import os
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date
 from pathlib import Path
 from threading import Barrier
 from unittest.mock import patch
@@ -241,6 +242,26 @@ URL = os.getenv("MY_ISLAND_DIRECTORY_TEST_DATABASE_URL", "")
 
 @unittest.skipUnless(URL, "requires isolated directory PostgreSQL fixture")
 class PostgresDirectoryTests(RevisionContract, unittest.TestCase):
+    def test_export_reads_only_effective_selections_for_the_school_year(self):
+        from backend.services.school_experiment_workspace import school_editor_directory
+
+        student = self.db.create_identity("student", "Fixture " + self.suffix)["id"]
+        with self.db.connection() as connection:
+            for subject, year, active, start, end in (
+                ("on the boundary", "2026/27", True, "2026-09-01", "2026-09-01"),
+                ("future", "2026/27", True, "2026-09-02", None),
+                ("expired", "2026/27", True, None, "2026-08-31"),
+                ("previous year", "2025/26", True, None, None),
+                ("inactive", "2026/27", False, None, None),
+            ):
+                self.db.execute(connection, """INSERT INTO student_selection_facts
+                    (identity_id, academic_year, grade_level, subject, selection_kind, source, source_ref,
+                     active, valid_from, valid_until) VALUES (?, ?, '10', ?, 'ege_profile', 'fixture', ?, ?, ?, ?)""",
+                    (student, year, subject, self.suffix, active, start, end))
+        directory = school_editor_directory(self.db, exam_selection_date=date(2026, 9, 1))
+        choices = [row for row in directory["exam_selections"] if str(row["identity_id"]) == str(student)]
+        self.assertEqual([(row["grade_level"], row["subject"]) for row in choices], [("10", "on the boundary")])
+
     def test_import_failure_rolls_back_on_autocommit_connection(self):
         from backend.services.directory_revisions import directory_import_connection
         database = Database(database_url=URL, autocommit=True)

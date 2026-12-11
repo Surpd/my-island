@@ -17,9 +17,10 @@ on:
       - 'backend/services/student_membership_apply.py'
       - 'backend/tests/test_journal_admin_matching.py'
       - 'backend/services/school_experiment_workspace.py'
-      - 'backend/services/school_structure_export.py'
+      - 'backend/services/school_structure_*.py'
       - 'backend/services/google_sheets_auth.py'
-      - 'backend/tests/test_school_structure_export.py'
+      - 'backend/tests/test_school_structure*.py'
+      - 'backend/tests/test_sheets_probe.py'
       - 'backend/tests/test*directory*.py'
       - 'components/*directory*.tsx'
       - 'components/use-live-revision.ts'
@@ -65,7 +66,7 @@ jobs:
           CREATE SCHEMA extensions;
           CREATE EXTENSION pgcrypto WITH SCHEMA extensions;
           SQL
-          for migration in {001..010} 013 020 021 028 033 034 035 036 037 038 054; do
+          for migration in {001..010} 013 020 021 028 029 033 034 035 036 037 038 054; do
             psql "$MY_ISLAND_DIRECTORY_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f backend/migrations/"${migration}"_*.sql
           done
       - name: Verify SQLite and PostgreSQL transactions and administrative APIs
@@ -75,7 +76,7 @@ jobs:
           backend.tests.test_school_directory_admin_projection backend.tests.test_schedule_experiments
           backend.tests.test_school_experiment_workspace backend.tests.test_constructor_preview_auth
           backend.tests.test_teacher_directory backend.tests.test_teacher_directory_reconciliation
-          backend.tests.test_school_group_archive backend.tests.test_school_structure_export -v
+          backend.tests.test_school_group_archive backend.tests.test_school_structure_export backend.tests.test_sheets_probe -v
       - uses: actions/setup-node@v4
         with:
           node-version: '22'

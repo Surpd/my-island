@@ -3,6 +3,8 @@ from collections import defaultdict
 from contextlib import contextmanager, nullcontext
 from copy import copy
 from datetime import datetime, timezone
+from hashlib import sha256
+from operator import itemgetter
 import json
 import os
 from pathlib import Path
@@ -15,14 +17,20 @@ from backend.services.google_sheets_auth import structure_export_client
 from backend.services.google_sync_service import CURRENT_JOURNAL_SPREADSHEETS
 from backend.services.schedule_sheet_publishing import TEST_EXPORT_TARGET
 from backend.services.school_structure_privacy import anonymous_export_denied
+from backend.services.school_structure_layout import (
+    classes_sheet, exams_sheet, groups_sheet, sheet, summary_sheet, teacher_runs,
+)
 from backend.services.school_experiment_workspace import ReadOnlySchoolDatabase, school_class_label, school_editor_directory
 from backend.services.teacher_ui_colors import list_colors
 
 WORKBOOK_TITLE = "My Island — Структура школы"
 INITIAL_TAB = "MY_ISLAND_STRUCTURE_INIT"
-TAB_TITLES = ("Сводка", "Предметы × классы", "Учителя", "Ученики", "Классы", "Группы")
-METADATA_KEY = "my-island-school-structure-v1"
-METADATA_ID = 18750063
+TAB_TITLES = ("Сводка", "Предметы × классы", "Учителя", "Ученики", "Классы", "Группы", "Экзамены")
+V1_TAB_TITLES = TAB_TITLES[:-1]
+METADATA_KEY = "my-island-school-structure-v2"
+METADATA_ID = 18750064
+V1_METADATA_KEY = "my-island-school-structure-v1"
+V1_METADATA_ID = 18750063
 SYNTHETIC_PROBE_TIMESTAMPS = {
     1: "2000-01-01T00:00:01+00:00",
     2: "2000-01-01T00:01:02+00:00",
@@ -49,7 +57,27 @@ def _named(items):
 
 
 def _label(row):
-    return row.get("display_name") or row["name"]
+    if row.get("display_name"):
+        return row["display_name"]
+    name = row["name"]
+    if not re.match(r"^[a-z][a-z0-9_]*:", name):
+        return name
+    if row.get("group_type") == "class":
+        return row.get("base_class_name") or "Класс без названия"
+    if split := _instructional_split(row):
+        return f"Подгруппа {split.replace('-', '.')}"
+    base = row.get("subject") or "Группа без названия"
+    subgroup = row.get("subject_subgroup")
+    return f"{base} · Подгруппа {subgroup}" if subgroup else base
+
+
+def _without_base_class_suffix(label):
+    return re.sub(r"\s*·\s*базовый класс\s*$", "", label, flags=re.IGNORECASE).strip()
+
+
+def _class_display_label(group):
+    label = _without_base_class_suffix(_label(group))
+    return f"{label} класс" if label.isdigit() else label
 
 
 def _grade(name):
@@ -58,7 +86,7 @@ def _grade(name):
 
 
 def _class_label_key(label):
-    return re.sub(r"[\s–—-]+", "", school_class_label(label).strip().casefold())
+    return re.sub(r"[\s–—-]+", "", school_class_label(_without_base_class_suffix(label or "")).strip().casefold())
 
 
 def _named_class_ids(label, class_by_label):
@@ -101,61 +129,105 @@ def _scope_label(group, subgroup, exam_track):
     )))
 
 
-def _rgb(value):
-    return {key: int(value[index:index + 2], 16) / 255
-            for key, index in zip(("red", "green", "blue"), (1, 3, 5))}
+EXAM_KINDS = {
+    "oge": (9,),
+    "ege_profile": (10, 11),
+}
+EXAM_LEVELS = {"basic": "Базовый", "базовый": "Базовый", "база": "Базовый",
+               "advanced": "Профильный", "профильный": "Профильный", "профиль": "Профильный"}
 
 
-def _sheet(title, rows, *, colors=None, text_runs=None, accent="#116A65", widths=(), freeze_first_column=False):
-    colors = colors or {}
-    text_runs = text_runs or {}
-    grid = []
-    for row_index, row in enumerate(rows):
-        cells = []
-        for column, value in enumerate(row):
-            teacher_color = colors.get((row_index, column))
-            background = accent if row_index == 0 else ("#F2F7F9" if row_index % 2 == 0 else "#FFFFFF")
-            text_color = "#FFFFFF" if row_index == 0 else "#19313D"
-            if teacher_color and re.fullmatch(r"#[\da-fA-F]{6}", teacher_color):
-                teacher_rgb = _rgb(teacher_color)
-                background = teacher_color
-                linear = {key: (channel / 12.92 if channel <= 0.04045 else ((channel + 0.055) / 1.055) ** 2.4)
-                          for key, channel in teacher_rgb.items()}
-                luminance = 0.2126 * linear["red"] + 0.7152 * linear["green"] + 0.0722 * linear["blue"]
-                text_color = "#FFFFFF" if luminance < 0.179 else "#000000"
-            cells.append({
-                # Explicit string values keep user-managed names from becoming formulas.
-                "userEnteredValue": {"numberValue": value} if isinstance(value, int) else {"stringValue": value or ""},
-                "userEnteredFormat": {
-                    "backgroundColorStyle": {"rgbColor": _rgb(background)},
-                    "textFormat": {"foregroundColorStyle": {"rgbColor": _rgb(text_color)}, "bold": row_index == 0 or bool(teacher_color), "fontSize": 11},
-                    "wrapStrategy": "WRAP", "verticalAlignment": "MIDDLE",
-                },
-            })
-            if runs := text_runs.get((row_index, column)):
-                cells[-1]["textFormatRuns"] = runs
-        grid.append({"values": cells})
-    width = len(rows[0])
-    return {
-        "properties": {"title": title, "tabColorStyle": {"rgbColor": _rgb(accent)},
-                       "gridProperties": {"rowCount": max(2, len(rows)), "columnCount": width,
-                                          "frozenRowCount": 1, "frozenColumnCount": int(freeze_first_column),
-                                          "hideGridlines": True}},
-        "data": [{"rowData": grid, "columnMetadata": [{"pixelSize": size} for size in (widths or (270,) * width)],
-                  "rowMetadata": [{"pixelSize": max(34, 24 + 16 * max(str(cell).count("\n") for cell in row))} for row in rows]}],
-    }
+def _explicit_exam_profile(group):
+    # A group's teaching roster never implies a student's exam choice. Only
+    # a confirmed membership in a distinct profile group provides this fact.
+    if group.get("group_type") != "exam_track":
+        return None
+    track = _key(group.get("exam_track"))
+    grade = _grade(str(group.get("base_class_name") or ""))
+    subject = str(group.get("subject") or "").strip()
+    if not subject:
+        return None
+    if track in {"огэ", "oge"}:
+        return "oge", grade, subject, "☑"
+    if track in {"егэ", "ege"}:
+        return "ege_profile", grade, subject, "☑"
+    if track in EXAM_LEVELS and grade in EXAM_KINDS["ege_profile"]:
+        return "ege_profile", grade, subject, f"☑ {EXAM_LEVELS[track]}"
+    return None
+
+
+def _exam_matrices(selections, students, exam_profiles, student_classes, class_names, class_grades):
+    subjects = defaultdict(dict)
+    marks = defaultdict(set)
+    confirmed = set()
+
+    def add(kind, grade, student_id, subject, mark):
+        section = kind, grade if grade in EXAM_KINDS[kind] else 0
+        subject_key = _key(subject)
+        subjects[section].setdefault(subject_key, subject)
+        marks[section, student_id, subject_key].add(mark)
+        confirmed.add((section, student_id))
+
+    student_ids = {str(student["id"]) for student in students}
+    for selection in selections or []:
+        kind = selection.get("selection_kind")
+        student_id = str(selection.get("identity_id"))
+        subject = str(selection.get("subject") or "").strip()
+        if kind in EXAM_KINDS and student_id in student_ids and subject:
+            add(kind, _grade(str(selection.get("grade_level") or "")), student_id, subject, "☑")
+
+    for student_id, groups in exam_profiles.items():
+        for group in groups:
+            if profile := _explicit_exam_profile(group):
+                kind, grade, subject, mark = profile
+                if not grade:
+                    # Use a unique confirmed class only to place the explicit
+                    # choice within the display, never to supply a choice.
+                    observed = {class_grades[item] for item in student_classes[student_id]} & set(EXAM_KINDS[kind])
+                    grade = next(iter(observed)) if len(observed) == 1 else 0
+                add(kind, grade, student_id, subject, mark)
+
+    matrices = []
+    for kind, grades in EXAM_KINDS.items():
+        title = "ОГЭ" if kind == "oge" else "ЕГЭ · Выбор профиля"
+        for grade in (*grades, 0):
+            section = kind, grade
+            if not grade and section not in subjects:
+                continue
+            exam_subjects = sorted(subjects[section].items())
+            pupils = []
+            for student in students:
+                student_id = str(student["id"])
+                class_ids = student_classes[student_id]
+                in_grade = grade and any(class_grades[class_id] == grade for class_id in class_ids)
+                if not in_grade and (section, student_id) not in confirmed:
+                    continue
+                row_marks = []
+                for subject_key, _ in exam_subjects:
+                    evidence = marks.get((section, student_id, subject_key), set())
+                    tracks = evidence - {"☑"}
+                    if len(tracks) > 1:
+                        row_marks.append("☑ Уровень уточняется")
+                    else:
+                        row_marks.append(next(iter(tracks or evidence), ""))
+                pupils.append((student["display_name"], _named(class_names[class_id] for class_id in class_ids) or "Не указан", row_marks))
+            grade_label = f"{grade} класс" if grade else "Другой или неизвестный класс"
+            matrices.append((f"{title} · {grade_label}", [subject for _, subject in exam_subjects], pupils))
+    return matrices, len(marks)
 
 
 def build_workbook(directory, teacher_colors, timestamp):
     groups = {str(group["id"]): group for group in directory["groups"] if not group.get("archived_at")}
-    students = [student for student in directory["students"] if student.get("status", "active") == "active"]
+    students = sorted((student for student in directory["students"] if student.get("status", "active") == "active"),
+                      key=lambda student: (student["display_name"].casefold(), str(student["id"])))
     teachers = {str(teacher["id"]): teacher for teacher in directory["teachers"] if teacher.get("status", "active") == "active"}
-    class_names = {str(group["id"]): _label(group) for group in groups.values() if group.get("group_type") == "class"}
+    class_names = {str(group["id"]): _class_display_label(group)
+                   for group in groups.values() if group.get("group_type") == "class"}
     class_by_label = {}
     class_grades = {}
     for class_id, label in class_names.items():
         group = groups[class_id]
-        aliases = (group.get("base_class_name"), group["name"], label)
+        aliases = (group.get("base_class_name"), group["name"], _without_base_class_suffix(_label(group)), label)
         class_grades[class_id] = next((grade for alias in aliases if (grade := _grade(alias))), 0)
         for alias in filter(None, aliases):
             key = _class_label_key(alias)
@@ -166,8 +238,7 @@ def build_workbook(directory, teacher_colors, timestamp):
     classes = sorted(class_names, key=lambda class_id: (class_grades[class_id], class_names[class_id].casefold()))
     member_ids = defaultdict(set)
     member_classes = defaultdict(set)
-    class_teachers = defaultdict(set)
-    group_teachers = defaultdict(set)
+    group_teachers = defaultdict(lambda: defaultdict(set))
     matrix = defaultdict(lambda: defaultdict(set))
     subjects = {}
     for source_subject in [*(group.get("subject") for group in groups.values()),
@@ -175,23 +246,27 @@ def build_workbook(directory, teacher_colors, timestamp):
         subject = str(source_subject or "").strip()
         if subject:
             subjects.setdefault(subject.casefold(), subject)
-    student_rows = [["Ученик", "Класс", "Учебные группы", "Экзаменационные группы"]]
-    for student in sorted(students, key=lambda item: item["display_name"].casefold()):
-        base_classes = [groups[str(member["id"])] for member in student.get("base_classes", []) if str(member["id"]) in groups]
-        memberships = [groups[str(member["id"])] for key in ("instructional_memberships", "exam_profile_memberships")
-                       for member in student.get(key, []) if str(member["id"]) in groups]
-        exam_groups = [group for group in memberships if group.get("exam_track") or group.get("group_type") == "exam_track"]
-        study_groups = [group for group in memberships if group not in exam_groups]
-        direct_class = student.get("class_name")
-        if not base_classes and direct_class and (class_id := class_by_label.get(_class_label_key(direct_class))):
-            base_classes.append(groups[class_id])
+    pupil_names = {str(student["id"]): student["display_name"] for student in students}
+    student_classes = {}
+    exam_profiles = {}
+    student_rows = [["Ученик", "Класс", "Учебные группы", "Профильные группы"]]
+    for student in students:
+        student_id = str(student["id"])
+        base_classes = [groups[str(member["id"])] for member in student.get("base_classes", [])
+                        if str(member["id"]) in class_names]
+        study_groups = [groups[str(member["id"])] for member in student.get("instructional_memberships", [])
+                        if str(member["id"]) in groups and str(member["id"]) not in class_names]
+        profile_groups = [groups[str(member["id"])] for member in student.get("exam_profile_memberships", [])
+                          if str(member["id"]) in groups and groups[str(member["id"])].get("group_type") == "exam_track"]
         student_class_ids = {str(group["id"]) for group in base_classes}
-        for group in (*base_classes, *memberships):
+        student_classes[student_id] = student_class_ids
+        exam_profiles[student_id] = profile_groups
+        for group in (*base_classes, *study_groups, *profile_groups):
             group_id = str(group["id"])
-            member_ids[group_id].add(str(student["id"]))
+            member_ids[group_id].add(student_id)
             member_classes[group_id].update(student_class_ids)
-        student_rows.append([student["display_name"], _named(map(_label, base_classes)) or direct_class or "",
-                             _named(map(_label, study_groups)), _named(map(_label, exam_groups))])
+        student_rows.append([student["display_name"], _named(class_names[item] for item in student_class_ids) or "Не указан",
+                             _named(map(_label, study_groups)), _named(map(_label, profile_groups))])
     # A group's pupils can locate an otherwise unscoped group or narrow a
     # declared scope. They cannot extend a teaching assignment to other classes.
     group_scopes = {}
@@ -210,7 +285,7 @@ def build_workbook(directory, teacher_colors, timestamp):
             scope = set(observed)
         group_scopes[group_id] = scope
 
-    teacher_rows = [["Учитель", "Предметы", "Классы и группы", "Проверка назначений"]]
+    teacher_rows = [["Учитель", "Предметы", "Классы и группы", "Требуют уточнения"]]
     teacher_fills = {}
     for teacher_id, teacher in sorted(teachers.items(), key=lambda item: item[1]["display_name"].casefold()):
         labels = []
@@ -225,7 +300,7 @@ def build_workbook(directory, teacher_colors, timestamp):
             group = groups.get(group_id, {})
             subject = str(assignment.get("subject") or group.get("subject") or "").strip()
             subject_key = _key(subject)
-            class_label = assignment.get("assignment_base_class_name", assignment.get("base_class_name"))
+            class_label = _without_base_class_suffix(assignment.get("assignment_base_class_name", assignment.get("base_class_name")) or "")
             grade = _grade(str(assignment.get("grade_level") or ""))
             subgroup = assignment.get("subject_subgroup") or group.get("subject_subgroup")
             exam_track = assignment.get("exam_track") or group.get("exam_track")
@@ -270,26 +345,28 @@ def build_workbook(directory, teacher_colors, timestamp):
             if split_alias:
                 target_label = f"Подгруппа {split_alias.replace('-', '.')}"
             else:
-                target_label = _label(group) if group_id else f"{grade} параллель" if grade else class_label
-            labels.append(" · ".join(dict.fromkeys(filter(None, (target_label, class_label, qualifier)))))
-            if group_id and not (conflicts or crossed_split):
-                group_teachers[group_id].add(teacher_id)
-            for field in conflicts:
-                dimension = "экзаменационное направление" if field == "exam_track" else "подгруппа"
-                review.append(f"{subject} · {target_label}: {dimension} «{assignment[field]}» в назначении, «{group[field]}» в группе")
-            if crossed_split:
-                review.append(f"{subject} · {target_label}: подгруппа «{class_label}» в назначении, «{split_alias}» в группе")
+                target_label = class_names.get(group_id) or (_label(group) if group_id else f"{grade} параллель" if grade else class_label)
+            labels.append(" · ".join(dict.fromkeys(filter(None, (subject, target_label, class_label)))))
+            if group_id and not (conflicts or crossed_split) and (
+                    assigned_classes or (not group_scopes[group_id] and not class_label and not grade and not required)):
+                qualifiers = []
+                if assigned_classes and (class_label or grade or assigned_classes != group_scopes[group_id]):
+                    qualifiers.append(", ".join(class_names[item] for item in classes if item in assigned_classes))
+                if required.get("subject_subgroup") and not actual["subject_subgroup"]:
+                    qualifiers.append(f"Подгруппа {subgroup}")
+                if required.get("exam_track") and not actual["exam_track"]:
+                    qualifiers.append(_scope_label({}, None, exam_track))
+                group_teachers[group_id][teacher_id].add(" · ".join(qualifiers))
+            if conflicts or crossed_split:
+                details = "разные подгруппы" if crossed_split or "subject_subgroup" in conflicts else "разные направления"
+                review.append(" · ".join(filter(None, (subject, target_label, details))))
             for assigned_class in assigned_classes:
-                class_teachers[assigned_class].add(teacher_id)
                 if subject:
                     matrix[subject_key, assigned_class][teacher_id].add(qualifier)
         teacher_rows.append([teacher["display_name"], _named(teacher.get("subjects", [])), _named(labels), _named(review)])
 
     def sorted_teachers(ids):
         return sorted(ids, key=lambda teacher_id: (teachers[teacher_id]["display_name"].casefold(), teacher_id))
-
-    def names(ids):
-        return "\n".join(teachers[teacher_id]["display_name"] for teacher_id in sorted_teachers(ids))
 
     matrix_rows = [["Предмет", *(class_names[class_id] for class_id in classes)]]
     matrix_colors = {}
@@ -307,49 +384,54 @@ def build_workbook(directory, teacher_colors, timestamp):
             if len(scopes) == 1:
                 matrix_colors[len(matrix_rows), column] = teacher_colors.get(next(iter(scopes)))
             if len(scopes) > 1:
-                start = 0
-                runs = []
-                line_index = 0
-                for teacher_id in sorted_teachers(scopes):
-                    color = teacher_colors.get(teacher_id) or ""
-                    rgb = _rgb(color) if re.fullmatch(r"#[\da-fA-F]{6}", color) else _rgb("#19313D")
-                    # Darken swatches for readable text on neutral table rows.
-                    runs.append({"startIndex": start, "format": {
-                        "bold": True, "foregroundColorStyle": {"rgbColor": {key: value * 0.55 for key, value in rgb.items()}}}})
-                    next_index = line_index + len(scopes[teacher_id])
-                    start += sum(len(line.encode("utf-16-le")) // 2 + 1 for line in lines[line_index:next_index])
-                    line_index = next_index
-                matrix_text_runs[len(matrix_rows), column] = runs
+                line_colors = [teacher_colors.get(teacher_id) for teacher_id in sorted_teachers(scopes)
+                               for _ in scopes[teacher_id]]
+                matrix_text_runs[len(matrix_rows), column] = teacher_runs(zip(lines, line_colors, strict=True))
         matrix_rows.append(row)
 
-    classes_rows = [["Класс", "Учеников", "Учителя"]]
-    classes_rows.extend([class_names[class_id], len(member_ids[class_id]), names(class_teachers[class_id])] for class_id in classes)
-    group_rows = [["Группа", "Тип", "Предмет", "Класс", "Учеников", "Учителя"]]
-    group_types = {"exam_track": "Экзаменационная группа", "subject_group": "Предметная группа",
-                   "subject_subgroup": "Предметная подгруппа"}
-    for group_id, group in sorted(groups.items(), key=lambda item: _label(item[1]).casefold()):
-        if group_id not in class_names:
-            group_type = "exam_track" if group.get("exam_track") else group.get("group_type")
-            group_classes = _named(class_names[item] for item in member_classes[group_id]) or group.get("base_class_name") or ""
-            group_rows.append([_label(group), group_types.get(group_type, group_type),
-                               group.get("subject"), group_classes, len(member_ids[group_id]),
-                               names(group_teachers[group_id])])
-    summary = [["Структура школы · My Island", "Снимок справочника"],
-               ["Дата выгрузки (МСК)", timestamp.strftime("%d.%m.%Y %H:%M")],
-               ["Классы", len(classes)], ["Группы", len(group_rows) - 1],
-               ["Учителя", len(teachers)], ["Ученики", len(students)],
-               ["Предметы", len(subjects)]]
+    def sorted_pupils(ids):
+        return sorted(ids, key=lambda student_id: (pupil_names[student_id].casefold(), student_id))
+
+    rosters = [(class_names[class_id], [pupil_names[item] for item in sorted_pupils(member_ids[class_id])])
+               for class_id in classes]
+    blocks = []
+    for group_id, group in sorted(groups.items(), key=lambda item: (
+            min((class_grades[class_id] for class_id in group_scopes[item[0]]), default=_grade(item[1].get("base_class_name"))),
+            _key(item[1].get("subject")), _label(item[1]).casefold())):
+        if group_id in class_names or group.get("group_type") == "exam_track":
+            continue
+        scope = ", ".join(class_names[class_id] for class_id in classes if class_id in group_scopes[group_id])
+        if not scope:
+            declared = _without_base_class_suffix(group.get("base_class_name") or "")
+            scope = f"Параллель: {declared}" if declared and str(declared).isdigit() else declared or "Класс не указан"
+        group_pupils = [(pupil_names[item], _named(class_names[class_id] for class_id in student_classes[item]))
+                        for item in sorted_pupils(member_ids[group_id])]
+        group_staff = []
+        for teacher_id in sorted_teachers(group_teachers[group_id]):
+            teacher_name = teachers[teacher_id]["display_name"]
+            for qualification in sorted(group_teachers[group_id][teacher_id], key=str.casefold):
+                group_staff.append((f"{teacher_name} · {qualification}" if qualification else teacher_name,
+                                    teacher_colors.get(teacher_id)))
+        scope_grades = {class_grades[class_id] for class_id in group_scopes[group_id]} - {0}
+        grade = next(iter(scope_grades)) if len(scope_grades) == 1 else _grade(group.get("base_class_name"))
+        blocks.append((group.get("subject") or "Группы без предмета", grade, _label(group), scope,
+                       group_staff, group_pupils))
+    selections = directory.get("exam_selections")
+    exam_matrices, exam_selection_count = _exam_matrices(selections, students, exam_profiles, student_classes,
+                                                       class_names, class_grades)
+    counts = {"classes": len(classes), "groups": len(blocks), "teachers": len(teachers),
+              "students": len(students), "subjects": len(subjects), "exam_selections": exam_selection_count}
     return {
-        "properties": {"title": WORKBOOK_TITLE,
-                       "locale": "ru_RU", "timeZone": "Europe/Moscow"},
+        "properties": {"title": WORKBOOK_TITLE, "locale": "ru_RU", "timeZone": "Europe/Moscow"},
         "sheets": [
-            _sheet("Сводка", summary, widths=(300, 240)),
-            _sheet("Предметы × классы", matrix_rows, colors=matrix_colors, text_runs=matrix_text_runs, accent="#315A8C",
-                   widths=(230,) + (200,) * len(classes), freeze_first_column=bool(classes)),
-            _sheet("Учителя", teacher_rows, colors=teacher_fills, widths=(265, 255, 330, 470)),
-            _sheet("Ученики", student_rows, widths=(265, 120, 330, 290)),
-            _sheet("Классы", classes_rows, widths=(150, 100, 370)),
-            _sheet("Группы", group_rows, widths=(250, 210, 180, 130, 100, 290)),
+            summary_sheet(counts, timestamp),
+            sheet("Предметы × классы", matrix_rows, colors=matrix_colors, text_runs=matrix_text_runs, accent="#315A8C",
+                  widths=(190,) + (160,) * len(classes), freezes=(1, int(bool(classes)))),
+            sheet("Учителя", teacher_rows, colors=teacher_fills, widths=(240, 200, 320, 280)),
+            sheet("Ученики", student_rows, widths=(245, 120, 310, 260)),
+            classes_sheet(rosters),
+            groups_sheet(blocks),
+            exams_sheet(exam_matrices, selections_available=selections is not None),
         ],
     }
 
@@ -403,13 +485,13 @@ def _destination_state(client, spreadsheet_id):
 def _read_structure_layout(client, spreadsheet_id):
     """Read workbook identity and schema after the caller has checked its access."""
     fields = (f"spreadsheetId,properties.title,developerMetadata,{','.join(BOOK_FEATURES)},"
-              f"sheets(properties(sheetId,title,sheetType,hidden),{','.join(TAB_FEATURES)})")
+              f"sheets(properties(sheetId,title,sheetType,hidden,gridProperties),{','.join(TAB_FEATURES)})")
     path = f"v4/spreadsheets/{spreadsheet_id}"
     result = client.get(SHEETS_URL, path, {"fields": fields, "commentsViewMode": "COMMENTS_VIEW_MODE_INCLUDED"})
     sheets = result.get("sheets", [])
     if (result.get("spreadsheetId") != spreadsheet_id or result.get("properties", {}).get("title") != WORKBOOK_TITLE
             or any(result.get(key) for key in BOOK_FEATURES)
-            or any(any(sheet.get(key) for key in TAB_FEATURES) for sheet in sheets)):
+                or any(any(sheet.get(key) for key in TAB_FEATURES if key != "merges") for sheet in sheets)):
         raise SchoolStructureExportUnavailable(DESTINATION_ERROR)
     tabs = {}
     for sheet in sheets:
@@ -422,29 +504,122 @@ def _read_structure_layout(client, spreadsheet_id):
     metadata = result.get("developerMetadata") or []
     if not metadata and list(tabs) == [INITIAL_TAB]:
         _assert_empty_initial_tab(client, path, spreadsheet_id, tabs[INITIAL_TAB])
-        return tabs, None
-    if (len(metadata) != 1 or metadata[0].get("metadataId") != METADATA_ID
-            or metadata[0].get("metadataKey") != METADATA_KEY or metadata[0].get("visibility") != "PROJECT"
+        return {"tabs": tabs, "exported_at": None, "layout_version": 0, "merges": {}}
+    if (len(metadata) != 1 or metadata[0].get("metadataId") not in {METADATA_ID, V1_METADATA_ID}
+            or metadata[0].get("metadataKey") not in {METADATA_KEY, V1_METADATA_KEY}
+            or metadata[0].get("visibility") != "PROJECT"
             or metadata[0].get("location", {}).get("spreadsheet") is not True
-            or set(tabs) != set(TAB_TITLES)):
+            or set(tabs) not in (set(V1_TAB_TITLES), set(TAB_TITLES))):
         raise SchoolStructureExportUnavailable(DESTINATION_ERROR)
     try:
         state = json.loads(metadata[0]["metadataValue"])
         exported_at = state["exported_at"]
         if state["tabs"] != tabs or datetime.fromisoformat(exported_at).utcoffset() != timezone.utc.utcoffset(None):
             raise ValueError("Invalid metadata")
+        is_v1 = metadata[0]["metadataId"] == V1_METADATA_ID and metadata[0]["metadataKey"] == V1_METADATA_KEY
+        is_v2 = metadata[0]["metadataId"] == METADATA_ID and metadata[0]["metadataKey"] == METADATA_KEY
+        if not (is_v1 or is_v2):
+            raise ValueError("Invalid metadata marker pair")
+        if is_v1:
+            if set(tabs) != set(V1_TAB_TITLES) or state.keys() != {"tabs", "exported_at"}:
+                raise ValueError("Unexpected v1 state")
+            version = 1
+        else:
+            if (set(tabs) != set(TAB_TITLES) or state.get("layout_version") != 2
+                    or set(state) != {"tabs", "exported_at", "layout_version", "merge_fingerprint"}):
+                raise ValueError("Unexpected v2 state")
+            version = 2
+        actual_merges = _canonicalize_actual_merges(sheets)
+        if version == 1:
+            if actual_merges:
+                raise ValueError("Unexpected v1 merges")
+        elif _merge_fingerprint(actual_merges) != state["merge_fingerprint"]:
+            raise ValueError("Unexpected generated merges")
     except (ValueError, KeyError, TypeError):
         raise SchoolStructureExportUnavailable(DESTINATION_ERROR) from None
-    return tabs, exported_at
+    return {"tabs": tabs, "exported_at": exported_at, "layout_version": version,
+            "merges": actual_merges, "merge_fingerprint": state.get("merge_fingerprint") if version == 2 else None}
 
 
-def _publish_requests(workbook, tabs, exported_at):
+def _merge_fingerprint(merges):
+    payload = json.dumps(merges, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _assert_disjoint_merges(ranges):
+    for index, left in enumerate(ranges):
+        for right in ranges[index + 1:]:
+            rows_overlap = max(left["startRowIndex"], right["startRowIndex"]) < min(left["endRowIndex"], right["endRowIndex"])
+            columns_overlap = max(left["startColumnIndex"], right["startColumnIndex"]) < min(
+                left["endColumnIndex"], right["endColumnIndex"])
+            if rows_overlap and columns_overlap:
+                raise ValueError("Overlapping generated merge ranges")
+
+
+def _canonicalize_actual_merges(sheets):
+    result = {}
+    for sheet in sheets:
+        props = sheet.get("properties") or {}
+        title, sheet_id = props.get("title"), props.get("sheetId")
+        ranges = []
+        for item in sheet.get("merges", []):
+            if item.get("sheetId", sheet_id) != sheet_id:
+                raise ValueError("Merge attached to wrong sheet")
+            normalized = {key: item.get(key, 0) for key in
+                          ("startRowIndex", "endRowIndex", "startColumnIndex", "endColumnIndex")}
+            if (any(type(value) is not int or value < 0 for value in normalized.values())
+                    or normalized["startRowIndex"] >= normalized["endRowIndex"]
+                    or normalized["startColumnIndex"] >= normalized["endColumnIndex"]):
+                raise ValueError("Invalid merge range")
+            grid = props.get("gridProperties") or {}
+            if (normalized["endRowIndex"] > grid.get("rowCount", 0)
+                    or normalized["endColumnIndex"] > grid.get("columnCount", 0)):
+                raise ValueError("Merge outside sheet")
+            ranges.append(normalized)
+        if ranges:
+            ranges = sorted(ranges, key=itemgetter("startRowIndex", "endRowIndex", "startColumnIndex", "endColumnIndex"))
+            _assert_disjoint_merges(ranges)
+            result[title] = ranges
+    return result
+
+
+def _workbook_merges(workbook):
+    result = {}
+    for sheet in workbook["sheets"]:
+        title = sheet["properties"]["title"]
+        ranges = sheet.get("merges", [])
+        normalized = []
+        for item in ranges:
+            if (set(item) != {"startRowIndex", "endRowIndex", "startColumnIndex", "endColumnIndex"}
+                    or any(type(value) is not int or value < 0 for value in item.values())
+                    or item["startRowIndex"] >= item["endRowIndex"]
+                    or item["startColumnIndex"] >= item["endColumnIndex"]
+                    or item["endRowIndex"] > sheet["properties"]["gridProperties"]["rowCount"]
+                    or item["endColumnIndex"] > sheet["properties"]["gridProperties"]["columnCount"]):
+                raise SchoolStructureExportUnavailable(DESTINATION_ERROR)
+            normalized.append(dict(item))
+        if normalized:
+            normalized = sorted(normalized, key=itemgetter("startRowIndex", "endRowIndex", "startColumnIndex", "endColumnIndex"))
+            _assert_disjoint_merges(normalized)
+            result[title] = normalized
+    if set(result) - set(TAB_TITLES):
+        raise SchoolStructureExportUnavailable(DESTINATION_ERROR)
+    return result
+
+
+def _publish_requests(workbook, prior_state, exported_at):
+    tabs = prior_state["tabs"]
     initializing = INITIAL_TAB in tabs
+    migrating = not initializing and prior_state["layout_version"] == 1
     if initializing:
         first_id = tabs[INITIAL_TAB]
-        # Fixed, unique IDs ensure a concurrent initialization cannot add a second set of tabs.
-        remaining_ids = [sheet_id for sheet_id in range(18750100, 18750106) if sheet_id != first_id]
-        tabs = dict(zip(TAB_TITLES, [first_id, *remaining_ids[:5]], strict=True))
+        remaining_ids = [sheet_id for sheet_id in range(18750100, 18750107) if sheet_id != first_id]
+        tabs = dict(zip(TAB_TITLES, [first_id, *remaining_ids[:6]], strict=True))
+    elif migrating:
+        if 18750106 in tabs.values():
+            raise SchoolStructureExportUnavailable(DESTINATION_ERROR)
+        tabs = {**tabs, "Экзамены": 18750106}
+    merges = _workbook_merges(workbook)
     requests = [{"updateSpreadsheetProperties": {
         "properties": workbook["properties"], "fields": "title,locale,timeZone",
     }}]
@@ -452,7 +627,9 @@ def _publish_requests(workbook, tabs, exported_at):
         title = sheet["properties"]["title"]
         sheet_id = tabs[title]
         props = {**sheet["properties"], "sheetId": sheet_id}
-        if initializing and index > 0:
+        for old_range in prior_state.get("merges", {}).get(title, []):
+            requests.append({"unmergeCells": {"range": {"sheetId": sheet_id, **old_range}}})
+        if (initializing and index > 0) or (migrating and title == "Экзамены"):
             requests.append({"addSheet": {"properties": props}})
         else:
             requests.append({"updateSheetProperties": {
@@ -470,8 +647,20 @@ def _publish_requests(workbook, tabs, exported_at):
                               "startIndex": offset, "endIndex": offset + 1},
                     "properties": size, "fields": "pixelSize",
                 }})
-    metadata_value = json.dumps({"tabs": tabs, "exported_at": exported_at}, ensure_ascii=False)
+        for new_range in merges.get(title, []):
+            requests.append({"mergeCells": {"range": {"sheetId": sheet_id, **new_range}, "mergeType": "MERGE_ALL"}})
+    metadata_state = {"tabs": tabs, "exported_at": exported_at, "layout_version": 2,
+                      "merge_fingerprint": _merge_fingerprint(merges)}
+    metadata_value = json.dumps(metadata_state, ensure_ascii=False)
     if initializing:
+        requests.append({"createDeveloperMetadata": {"developerMetadata": {
+            "metadataId": METADATA_ID, "metadataKey": METADATA_KEY, "metadataValue": metadata_value,
+            "location": {"spreadsheet": True}, "visibility": "PROJECT",
+        }}})
+    elif prior_state["layout_version"] == 1:
+        requests.append({"deleteDeveloperMetadata": {"dataFilter": {"developerMetadataLookup": {
+            "metadataId": V1_METADATA_ID,
+        }}}})
         requests.append({"createDeveloperMetadata": {"developerMetadata": {
             "metadataId": METADATA_ID, "metadataKey": METADATA_KEY, "metadataValue": metadata_value,
             "location": {"spreadsheet": True}, "visibility": "PROJECT",
@@ -484,10 +673,10 @@ def _publish_requests(workbook, tabs, exported_at):
     return requests
 
 
-def _export_response(spreadsheet_id, exported_at):
+def _export_response(spreadsheet_id, exported_at, sheet_titles=None):
     return {"spreadsheet_id": spreadsheet_id,
             "spreadsheet_url": f"https://docs.google.com/spreadsheets/d/{spreadsheet_id}/edit",
-            "exported_at": exported_at, "sheet_titles": list(TAB_TITLES)}
+            "exported_at": exported_at, "sheet_titles": list(sheet_titles if sheet_titles is not None else TAB_TITLES)}
 
 
 def _export_target(database, settings):
@@ -500,10 +689,12 @@ def _export_target(database, settings):
 
 def school_structure_export_status(database, settings):
     spreadsheet_id, client = _export_target(database, settings)
-    _, exported_at = _destination_state(client, spreadsheet_id)
+    state = _destination_state(client, spreadsheet_id)
+    exported_at = state["exported_at"]
     if exported_at in SYNTHETIC_PROBE_TIMESTAMPS.values():
         exported_at = None
-    return _export_response(spreadsheet_id, exported_at)
+    titles = [title for title in state["tabs"] if title != INITIAL_TAB]
+    return _export_response(spreadsheet_id, exported_at, titles)
 
 
 @contextmanager
@@ -521,18 +712,18 @@ def structure_export_lock(database):
 def export_school_structure(database, settings):
     spreadsheet_id, client = _export_target(database, settings)
     with structure_export_lock(database):
-        tabs, _ = _destination_state(client, spreadsheet_id)
+        prior_state = _destination_state(client, spreadsheet_id)
+        timestamp = datetime.now(ZoneInfo("Europe/Moscow"))
         source = ReadOnlySchoolDatabase(database.database_url)
         with source.connection() as connection:
             snapshot = copy(source)
             snapshot.connection = lambda: nullcontext(connection)
-            directory = school_editor_directory(snapshot)
+            directory = school_editor_directory(snapshot, exam_selection_date=timestamp.date())
             colors = {str(item["teacher_id"]): item["color"] for item in list_colors(snapshot, "school")}
-        timestamp = datetime.now(timezone.utc)
-        exported_at = timestamp.isoformat()
-        workbook = build_workbook(directory, colors, timestamp.astimezone(ZoneInfo("Europe/Moscow")))
+        exported_at = datetime.now(timezone.utc).isoformat()
+        workbook = build_workbook(directory, colors, timestamp)
         _require_private_access(spreadsheet_id)
-        result = client.batch_update_spreadsheet(spreadsheet_id, _publish_requests(workbook, tabs, exported_at))
+        result = client.batch_update_spreadsheet(spreadsheet_id, _publish_requests(workbook, prior_state, exported_at))
         if result.get("spreadsheetId") != spreadsheet_id:
             raise GoogleLiveError("Google Sheets did not confirm the approved spreadsheet ID")
     return _export_response(spreadsheet_id, exported_at)

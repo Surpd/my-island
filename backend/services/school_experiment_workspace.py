@@ -239,14 +239,14 @@ def school_directory(source: ReadOnlySchoolDatabase) -> dict[str, Any]:
     }
 
 
-def school_editor_directory(source: ReadOnlySchoolDatabase) -> dict[str, Any]:
+def school_editor_directory(source: ReadOnlySchoolDatabase, *, exam_selection_date: date | None = None) -> dict[str, Any]:
     """Read the production directory shape used by the local school editor.
 
     Only columns present in the established schema are selected. In particular,
     this remains usable before the additive admin-note and teacher-subject
     migrations; teacher subjects are derived from assignments instead.
     """
-    today = date.today().isoformat()
+    today = (exam_selection_date or date.today()).isoformat()
     with source.connection() as connection:
         archive_column = source.execute(connection, """SELECT 1 FROM information_schema.columns
             WHERE table_schema='public' AND table_name='groups' AND column_name='archived_at'""").fetchone()
@@ -328,6 +328,23 @@ def school_editor_directory(source: ReadOnlySchoolDatabase) -> dict[str, Any]:
             WHERE table_schema='public' AND table_name='teacher_subjects'""").fetchone())
         teacher_subject_rows = [dict(row) for row in source.execute(connection, """SELECT teacher_identity_id,subject
             FROM teacher_subjects WHERE active IS TRUE""").fetchall()] if has_teacher_subjects else []
+        exam_selection_rows = None
+        if exam_selection_date is not None:
+            selection_table = source.execute(
+                connection, "SELECT to_regclass('public.student_selection_facts') AS relation",
+            ).fetchone()
+            if selection_table and selection_table["relation"]:
+                start_year = exam_selection_date.year - (exam_selection_date.month < 9)
+                next_year = start_year + 1
+                exam_selection_rows = [dict(row) for row in source.execute(connection, """
+                    SELECT sf.identity_id, sf.grade_level, sf.subject, sf.selection_kind
+                    FROM student_selection_facts sf JOIN identities i ON i.id = sf.identity_id
+                    WHERE i.kind = 'student' AND i.status = 'active' AND sf.active IS TRUE
+                      AND sf.academic_year IN (?, ?)
+                      AND (sf.valid_from IS NULL OR sf.valid_from <= ?)
+                      AND (sf.valid_until IS NULL OR sf.valid_until >= ?)
+                    ORDER BY sf.grade_level, sf.subject
+                    """, (f"{start_year}/{next_year % 100:02d}", f"{start_year}/{next_year}", today, today)).fetchall()]
         has_admin_note = bool(source.execute(connection, """SELECT 1 FROM information_schema.columns
             WHERE table_schema='public' AND table_name='identities' AND column_name='admin_note'""").fetchone())
         if has_admin_note:
@@ -419,9 +436,12 @@ def school_editor_directory(source: ReadOnlySchoolDatabase) -> dict[str, Any]:
     for group in groups:
         group['id'] = str(group['id'])
         group['default_teacher_identity_id'] = defaults.get(group['id'])
-    return {'groups': groups, 'students': list(students_by_id.values()),
-            'inactive_students': [item for item in people if item['kind'] == 'student' and item['status'] == 'inactive'],
-            'teachers': list(teachers_by_id.values())}
+    result = {'groups': groups, 'students': list(students_by_id.values()),
+              'inactive_students': [item for item in people if item['kind'] == 'student' and item['status'] == 'inactive'],
+              'teachers': list(teachers_by_id.values())}
+    if exam_selection_date is not None:
+        result['exam_selections'] = exam_selection_rows
+    return result
 
 
 def school_teacher_schedule(source: ReadOnlySchoolDatabase, teacher_id: str, week_start: str | None = None) -> dict[str, Any]:
