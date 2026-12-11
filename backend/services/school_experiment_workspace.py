@@ -306,6 +306,7 @@ def school_editor_directory(source: ReadOnlySchoolDatabase) -> dict[str, Any]:
         if has_grade_assignments:
             assignment_rows = [dict(row) for row in source.execute(connection, """SELECT a.id,a.teacher_identity_id,
                     a.group_id,a.grade_level,a.subject,a.subject_subgroup,a.exam_track,a.classroom_course_id,
+                    a.base_class_name AS assignment_base_class_name,
                     a.active,a.valid_from,a.valid_until,a.source,a.source_ref,
                     cc.title AS course_name,g.name AS group_name,g.base_class_name,g.group_type
                 FROM teacher_assignments a JOIN identities i ON i.id=a.teacher_identity_id
@@ -316,6 +317,7 @@ def school_editor_directory(source: ReadOnlySchoolDatabase) -> dict[str, Any]:
         else:
             assignment_rows = [dict(row) for row in source.execute(connection, """SELECT a.id,a.teacher_identity_id,
                     a.group_id,a.subject,a.subject_subgroup,a.exam_track,a.classroom_course_id,
+                    a.base_class_name AS assignment_base_class_name,
                     a.active,a.valid_from,a.valid_until,a.source,a.source_ref,g.name AS group_name,
                     g.base_class_name,g.group_type
                 FROM teacher_assignments a JOIN identities i ON i.id=a.teacher_identity_id

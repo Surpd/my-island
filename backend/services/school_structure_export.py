@@ -47,6 +47,36 @@ def _named_class_ids(label, class_by_label):
             if (key := part if _grade(part) else f"{grade}{part}") in class_by_label}
 
 
+def _class_scope(label, class_by_label, class_names):
+    key = _class_label_key(label)
+    if key.isdigit() and key not in class_by_label:
+        return {class_id for class_id, name in class_names.items() if _grade(name) == int(key)}
+    return _named_class_ids(label, class_by_label)
+
+
+def _key(value):
+    return str(value or "").strip().casefold()
+
+
+def _instructional_split(group):
+    match = re.fullmatch(r"grade7:split:([12])", _key(group.get("name")))
+    return f"7-{match[1]}" if match and group.get("group_type") != "class" else ""
+
+
+def _scope_label(group, subgroup, exam_track):
+    track_labels = {"basic": "Базовый уровень", "advanced": "Профильный уровень"}
+    split_alias = _instructional_split(group)
+    if split_alias:
+        group_label = f"Подгруппа {split_alias.replace('-', '.')}"
+    else:
+        group_label = _label(group) if group and group.get("group_type") != "class" else ""
+    return " · ".join(filter(None, (
+        group_label,
+        f"Подгруппа {subgroup}" if subgroup and not split_alias else "",
+        track_labels.get(_key(exam_track), f"Экзамен: {exam_track}") if exam_track else "",
+    )))
+
+
 def _rgb(value):
     return {key: int(value[index:index + 2], 16) / 255
             for key, index in zip(("red", "green", "blue"), (1, 3, 5))}
@@ -105,7 +135,7 @@ def build_workbook(directory, teacher_colors, timestamp):
     member_classes = defaultdict(set)
     class_teachers = defaultdict(set)
     group_teachers = defaultdict(set)
-    matrix = defaultdict(set)
+    matrix = defaultdict(lambda: defaultdict(set))
     subjects = {}
     for source_subject in [*(group.get("subject") for group in groups.values()),
                            *(subject for teacher in teachers.values() for subject in teacher.get("subjects", []))]:
@@ -129,10 +159,29 @@ def build_workbook(directory, teacher_colors, timestamp):
             member_classes[group_id].update(student_class_ids)
         student_rows.append([student["display_name"], _named(map(_label, base_classes)) or direct_class or "",
                              _named(map(_label, study_groups)), _named(map(_label, exam_groups))])
-    teacher_rows = [["Учитель", "Предметы", "Классы и группы"]]
+    # A group's pupils can locate an otherwise unscoped group or narrow a
+    # declared scope. They cannot extend a teaching assignment to other classes.
+    group_scopes = {}
+    for group_id, group in groups.items():
+        declared_class = group.get("base_class_name")
+        observed = member_classes[group_id]
+        if group_id in class_names:
+            scope = {group_id}
+        elif _instructional_split(group) and _key(declared_class) in {"", _instructional_split(group)}:
+            scope = {class_id for class_id in observed if _grade(class_names[class_id]) == 7}
+        elif declared_class:
+            scope = _class_scope(declared_class, class_by_label, class_names)
+            if observed:
+                scope &= observed
+        else:
+            scope = set(observed)
+        group_scopes[group_id] = scope
+
+    teacher_rows = [["Учитель", "Предметы", "Классы и группы", "Проверка назначений"]]
     teacher_fills = {}
     for teacher_id, teacher in sorted(teachers.items(), key=lambda item: item[1]["display_name"].casefold()):
         labels = []
+        review = []
         teacher_fills[len(teacher_rows), 0] = teacher_colors.get(teacher_id)
         for assignment in teacher.get("teacher_assignments", []):
             if not assignment.get("active"):
@@ -142,24 +191,61 @@ def build_workbook(directory, teacher_colors, timestamp):
                 continue
             group = groups.get(group_id, {})
             subject = str(assignment.get("subject") or group.get("subject") or "").strip()
-            class_label = assignment.get("base_class_name") or group.get("base_class_name") or ""
-            grade = _grade(str(assignment.get("grade_level") or class_label))
-            assigned_classes = {group_id} if group_id in class_names else (
-                member_classes[group_id] | _named_class_ids(class_label, class_by_label))
-            if not group_id or not assigned_classes:
-                assigned_classes.update(item for item in classes if grade and _grade(class_names[item]) == grade)
+            subject_key = _key(subject)
+            class_label = assignment.get("assignment_base_class_name", assignment.get("base_class_name"))
+            grade = _grade(str(assignment.get("grade_level") or ""))
+            subgroup = assignment.get("subject_subgroup") or group.get("subject_subgroup")
+            exam_track = assignment.get("exam_track") or group.get("exam_track")
+            qualifier = _scope_label(group, subgroup, exam_track)
+            if subject:
+                subjects.setdefault(subject_key, subject)
+
             if group_id:
+                assigned_classes = set(group_scopes[group_id])
+            else:
+                assigned_classes = set(classes) if grade or class_label else set()
+            if grade:
+                assigned_classes &= {item for item in classes if _grade(class_names[item]) == grade}
+            split_alias = _instructional_split(group)
+            crossed_split = split_alias and _key(class_label) in {"7-1", "7-2"} and _key(class_label) != split_alias
+            if crossed_split:
+                assigned_classes.clear()
+            elif class_label and (not split_alias or _key(class_label) != split_alias):
+                assigned_classes &= _class_scope(class_label, class_by_label, class_names)
+
+            # A class or grade target can carry an independent subgroup or exam
+            # dimension. Only matching canonical groups locate that dimension.
+            required = {"subject_subgroup": _key(subgroup), "exam_track": _key(exam_track)}
+            required = {field: value for field, value in required.items() if value}
+            actual = {field: _key(group.get(field)) for field in required}
+            conflicts = [field for field, value in required.items() if actual[field] and actual[field] != value]
+            if conflicts:
+                assigned_classes.clear()
+            elif any(not value for value in actual.values()):
+                matching_classes = set()
+                for target_id, target in groups.items():
+                    if (target_id not in class_names and _key(target.get("subject")) == subject_key
+                            and all(_key(target.get(field)) == value for field, value in required.items())):
+                        matching_classes.update(group_scopes[target_id])
+                assigned_classes &= matching_classes
+
+            if split_alias:
+                target_label = f"Подгруппа {split_alias.replace('-', '.')}"
+            else:
+                target_label = _label(group) if group_id else f"{grade} параллель" if grade else class_label
+            labels.append(" · ".join(dict.fromkeys(filter(None, (target_label, class_label, qualifier)))))
+            if group_id and not (conflicts or crossed_split):
                 group_teachers[group_id].add(teacher_id)
-                labels.append(_label(group))
-            elif grade:
-                labels.append(f"{grade} параллель")
+            for field in conflicts:
+                dimension = "экзаменационное направление" if field == "exam_track" else "подгруппа"
+                review.append(f"{subject} · {target_label}: {dimension} «{assignment[field]}» в назначении, «{group[field]}» в группе")
+            if crossed_split:
+                review.append(f"{subject} · {target_label}: подгруппа «{class_label}» в назначении, «{split_alias}» в группе")
             for assigned_class in assigned_classes:
                 class_teachers[assigned_class].add(teacher_id)
                 if subject:
-                    subject_key = subject.casefold()
-                    subjects.setdefault(subject_key, subject)
-                    matrix[subject_key, assigned_class].add(teacher_id)
-        teacher_rows.append([teacher["display_name"], _named(teacher.get("subjects", [])), _named(labels)])
+                    matrix[subject_key, assigned_class][teacher_id].add(qualifier)
+        teacher_rows.append([teacher["display_name"], _named(teacher.get("subjects", [])), _named(labels), _named(review)])
 
     def sorted_teachers(ids):
         return sorted(ids, key=lambda teacher_id: (teachers[teacher_id]["display_name"].casefold(), teacher_id))
@@ -173,21 +259,28 @@ def build_workbook(directory, teacher_colors, timestamp):
     for subject_key, subject in sorted(subjects.items()):
         row = [subject]
         for column, class_id in enumerate(classes, start=1):
-            ids = matrix[subject_key, class_id]
-            row.append(names(ids))
-            if len(ids) == 1:
-                matrix_colors[len(matrix_rows), column] = teacher_colors.get(next(iter(ids)))
-            if len(ids) > 1:
+            scopes = matrix[subject_key, class_id]
+            lines = []
+            for teacher_id in sorted_teachers(scopes):
+                teacher_name = teachers[teacher_id]["display_name"]
+                ordered_scopes = sorted(scopes[teacher_id], key=str.casefold)
+                lines.extend(f"{teacher_name} · {scope}" if scope else teacher_name for scope in ordered_scopes)
+            row.append("\n".join(lines))
+            if len(scopes) == 1:
+                matrix_colors[len(matrix_rows), column] = teacher_colors.get(next(iter(scopes)))
+            if len(scopes) > 1:
                 start = 0
                 runs = []
-                for teacher_id in sorted_teachers(ids):
+                line_index = 0
+                for teacher_id in sorted_teachers(scopes):
                     color = teacher_colors.get(teacher_id) or ""
                     rgb = _rgb(color) if re.fullmatch(r"#[\da-fA-F]{6}", color) else _rgb("#19313D")
                     # Darken swatches for readable text on neutral table rows.
                     runs.append({"startIndex": start, "format": {
                         "bold": True, "foregroundColorStyle": {"rgbColor": {key: value * 0.55 for key, value in rgb.items()}}}})
-                    name = teachers[teacher_id]["display_name"]
-                    start += len(name.encode("utf-16-le")) // 2 + 1
+                    next_index = line_index + len(scopes[teacher_id])
+                    start += sum(len(line.encode("utf-16-le")) // 2 + 1 for line in lines[line_index:next_index])
+                    line_index = next_index
                 matrix_text_runs[len(matrix_rows), column] = runs
         matrix_rows.append(row)
 
@@ -215,7 +308,7 @@ def build_workbook(directory, teacher_colors, timestamp):
             _sheet("Сводка", summary, widths=(300, 240)),
             _sheet("Предметы × классы", matrix_rows, colors=matrix_colors, text_runs=matrix_text_runs, accent="#315A8C",
                    widths=(230,) + (200,) * len(classes), freeze_first_column=bool(classes)),
-            _sheet("Учителя", teacher_rows, colors=teacher_fills, widths=(265, 290, 330)),
+            _sheet("Учителя", teacher_rows, colors=teacher_fills, widths=(265, 255, 330, 470)),
             _sheet("Ученики", student_rows, widths=(265, 120, 330, 290)),
             _sheet("Классы", classes_rows, widths=(150, 100, 370)),
             _sheet("Группы", group_rows, widths=(250, 210, 180, 130, 100, 290)),

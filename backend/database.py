@@ -2184,7 +2184,7 @@ class Database:
                 "EXISTS (SELECT 1 FROM memberships cm JOIN groups cg ON cg.id = cm.group_id "
                 "WHERE cm.identity_id = i.id AND cm.active IS TRUE AND cg.group_type = 'class' "
                 "AND ? IN (cg.name, coalesce(cg.display_name, ''), coalesce(cg.base_class_name, '')) "
-                "AND NOT EXISTS (SELECT 1 FROM membership_overrides mo WHERE mo.identity_id = cm.identity_id AND mo.group_id = cm.group_id AND mo.member_role = 'student' AND mo.action = 'exclude' AND mo.active IS TRUE) "
+                "AND NOT EXISTS (SELECT 1 FROM membership_overrides mo WHERE mo.identity_id = cm.identity_id AND mo.group_id = cm.group_id AND mo.member_role = 'student' AND mo.action = 'exclude' AND mo.active IS TRUE AND (mo.valid_from IS NULL OR mo.valid_from <= CURRENT_DATE) AND (mo.valid_until IS NULL OR mo.valid_until >= CURRENT_DATE)) "
                 "AND (cm.valid_from IS NULL OR cm.valid_from <= CURRENT_DATE) "
                 "AND (cm.valid_until IS NULL OR cm.valid_until >= CURRENT_DATE))"
             )
@@ -2193,7 +2193,7 @@ class Database:
             clauses.append(
                 "EXISTS (SELECT 1 FROM memberships gm WHERE gm.identity_id = i.id "
                 "AND gm.group_id = ? AND gm.active IS TRUE "
-                "AND NOT EXISTS (SELECT 1 FROM membership_overrides mo WHERE mo.identity_id = gm.identity_id AND mo.group_id = gm.group_id AND mo.member_role = 'student' AND mo.action = 'exclude' AND mo.active IS TRUE) "
+                "AND NOT EXISTS (SELECT 1 FROM membership_overrides mo WHERE mo.identity_id = gm.identity_id AND mo.group_id = gm.group_id AND mo.member_role = 'student' AND mo.action = 'exclude' AND mo.active IS TRUE AND (mo.valid_from IS NULL OR mo.valid_from <= CURRENT_DATE) AND (mo.valid_until IS NULL OR mo.valid_until >= CURRENT_DATE)) "
                 "AND (gm.valid_from IS NULL OR gm.valid_from <= CURRENT_DATE) "
                 "AND (gm.valid_until IS NULL OR gm.valid_until >= CURRENT_DATE))"
             )
@@ -2216,7 +2216,7 @@ class Database:
                               g.subject_subgroup, g.exam_track, m.source, m.source_ref
                          FROM memberships m JOIN groups g ON g.id = m.group_id
                         WHERE m.identity_id = ? AND m.active IS TRUE
-                          AND NOT EXISTS (SELECT 1 FROM membership_overrides mo WHERE mo.identity_id = m.identity_id AND mo.group_id = m.group_id AND mo.member_role = 'student' AND mo.action = 'exclude' AND mo.active IS TRUE)
+                          AND NOT EXISTS (SELECT 1 FROM membership_overrides mo WHERE mo.identity_id = m.identity_id AND mo.group_id = m.group_id AND mo.member_role = 'student' AND mo.action = 'exclude' AND mo.active IS TRUE AND (mo.valid_from IS NULL OR mo.valid_from <= CURRENT_DATE) AND (mo.valid_until IS NULL OR mo.valid_until >= CURRENT_DATE))
                           AND (m.valid_from IS NULL OR m.valid_from <= CURRENT_DATE)
                           AND (m.valid_until IS NULL OR m.valid_until >= CURRENT_DATE)
                         ORDER BY g.group_type, g.name""",
@@ -2387,7 +2387,7 @@ class Database:
                 "EXISTS (SELECT 1 FROM memberships cm JOIN groups cg ON cg.id = cm.group_id "
                 "WHERE cm.identity_id = i.id AND cm.active IS TRUE AND cg.group_type = 'class' "
                 "AND ? IN (cg.name, coalesce(cg.display_name, ''), coalesce(cg.base_class_name, '')) "
-                "AND NOT EXISTS (SELECT 1 FROM membership_overrides mo WHERE mo.identity_id = cm.identity_id AND mo.group_id = cm.group_id AND mo.member_role = 'student' AND mo.action = 'exclude' AND mo.active IS TRUE) "
+                "AND NOT EXISTS (SELECT 1 FROM membership_overrides mo WHERE mo.identity_id = cm.identity_id AND mo.group_id = cm.group_id AND mo.member_role = 'student' AND mo.action = 'exclude' AND mo.active IS TRUE AND (mo.valid_from IS NULL OR mo.valid_from <= CURRENT_DATE) AND (mo.valid_until IS NULL OR mo.valid_until >= CURRENT_DATE)) "
                 "AND (cm.valid_from IS NULL OR cm.valid_from <= CURRENT_DATE) "
                 "AND (cm.valid_until IS NULL OR cm.valid_until >= CURRENT_DATE))"
             )
@@ -2396,7 +2396,7 @@ class Database:
             clauses.append(
                 "EXISTS (SELECT 1 FROM memberships gm WHERE gm.identity_id = i.id "
                 "AND gm.group_id = ? AND gm.active IS TRUE "
-                "AND NOT EXISTS (SELECT 1 FROM membership_overrides mo WHERE mo.identity_id = gm.identity_id AND mo.group_id = gm.group_id AND mo.member_role = 'student' AND mo.action = 'exclude' AND mo.active IS TRUE) "
+                "AND NOT EXISTS (SELECT 1 FROM membership_overrides mo WHERE mo.identity_id = gm.identity_id AND mo.group_id = gm.group_id AND mo.member_role = 'student' AND mo.action = 'exclude' AND mo.active IS TRUE AND (mo.valid_from IS NULL OR mo.valid_from <= CURRENT_DATE) AND (mo.valid_until IS NULL OR mo.valid_until >= CURRENT_DATE)) "
                 "AND (gm.valid_from IS NULL OR gm.valid_from <= CURRENT_DATE) "
                 "AND (gm.valid_until IS NULL OR gm.valid_until >= CURRENT_DATE))"
             )
@@ -2443,7 +2443,7 @@ class Database:
                                   g.base_class_name, g.subject_subgroup, g.exam_track, m.source, m.source_ref
                              FROM memberships m JOIN groups g ON g.id = m.group_id
                             WHERE m.identity_id IN ({placeholders}) AND m.active IS TRUE
-                              AND NOT EXISTS (SELECT 1 FROM membership_overrides mo WHERE mo.identity_id = m.identity_id AND mo.group_id = m.group_id AND mo.member_role = 'student' AND mo.action = 'exclude' AND mo.active IS TRUE)
+                              AND NOT EXISTS (SELECT 1 FROM membership_overrides mo WHERE mo.identity_id = m.identity_id AND mo.group_id = m.group_id AND mo.member_role = 'student' AND mo.action = 'exclude' AND mo.active IS TRUE AND (mo.valid_from IS NULL OR mo.valid_from <= CURRENT_DATE) AND (mo.valid_until IS NULL OR mo.valid_until >= CURRENT_DATE))
                               AND (m.valid_from IS NULL OR m.valid_from <= CURRENT_DATE)
                               AND (m.valid_until IS NULL OR m.valid_until >= CURRENT_DATE)
                             ORDER BY g.group_type, g.name""",
@@ -3081,6 +3081,19 @@ class Database:
             raise ValueError("The selected class label matches more than one canonical class group")
         return matches[0] if matches else None
 
+    def _require_no_scheduled_membership_change(self, connection: Any, identity_id: Any, group_ids: list[Any], message: str) -> None:
+        # An open-ended manual decision could supersede a scheduled change even
+        # while leaving its future row intact.
+        for group_id in sorted(group_ids, key=str):
+            future = self.execute(connection, """
+                SELECT 1 WHERE EXISTS (SELECT 1 FROM memberships WHERE identity_id = ? AND group_id = ?
+                    AND member_role = 'student' AND active IS TRUE AND valid_from > CURRENT_DATE)
+                OR EXISTS (SELECT 1 FROM membership_overrides WHERE identity_id = ? AND group_id = ?
+                    AND member_role = 'student' AND active IS TRUE AND valid_from > CURRENT_DATE)""",
+                (identity_id, group_id, identity_id, group_id)).fetchone()
+            if future:
+                raise ValueError(message)
+
     def _apply_class_membership_transfer(self, connection: Any, identity_id: Any, target_group: dict[str, Any], actor_user_id: Any, reason: str) -> dict[str, Any]:
         target_id = target_group["id"]
         effective_on = """active IS TRUE AND (valid_from IS NULL OR valid_from <= CURRENT_DATE)
@@ -3102,17 +3115,9 @@ class Database:
         sources = [group_id for key, group_id in effective_groups.items() if key != target_key]
         target_needs_membership = target_key not in effective_groups
         affected_groups = [*sources, target_id] if sources or target_needs_membership else []
-        # An open-ended class transfer could invalidate a scheduled decision for
-        # either class, even while leaving the future row itself intact.
-        for group_id in sorted(affected_groups, key=str):
-            future = self.execute(connection, f"""
-                SELECT 1 WHERE EXISTS (SELECT 1 FROM memberships WHERE {common} AND group_id = ?
-                    AND active IS TRUE AND valid_from > CURRENT_DATE)
-                OR EXISTS (SELECT 1 FROM membership_overrides WHERE {common} AND group_id = ?
-                    AND active IS TRUE AND valid_from > CURRENT_DATE)""",
-                (identity_id, group_id, identity_id, group_id)).fetchone()
-            if future:
-                raise ValueError("Class transfer conflicts with a scheduled change to class membership")
+        self._require_no_scheduled_membership_change(
+            connection, identity_id, affected_groups, "Class transfer conflicts with a scheduled change to class membership"
+        )
 
         for source_id in sources:
             self.execute(connection, f"UPDATE membership_overrides SET active = FALSE WHERE {common} AND group_id = ? AND {effective_on}", (identity_id, source_id))
@@ -3498,10 +3503,24 @@ class Database:
             class_transfer = bool(target and target["group_type"] == "class")
             if source and (source["group_type"] == "class") != class_transfer:
                 raise ValueError("An administrative class transfer requires another administrative class")
-            already_applied = not class_transfer and all((row := self.execute(connection, "SELECT action FROM membership_overrides WHERE identity_id = ? AND group_id = ? AND member_role = 'student' AND active IS TRUE ORDER BY id DESC LIMIT 1", (identity_id, gid)).fetchone()) and row["action"] == action for gid, action in wanted_actions)
-            if already_applied:
-                return {"identity_id": identity_id, "from_group_id": from_group_id, "to_group_id": to_group_id, "class_transfer": class_transfer, "idempotent": True}
-            if from_group_id:
+            effective_now = """active IS TRUE AND (valid_from IS NULL OR valid_from <= CURRENT_DATE)
+                           AND (valid_until IS NULL OR valid_until >= CURRENT_DATE)"""
+            membership_key = "identity_id = ? AND group_id = ? AND member_role = 'student'"
+            if not class_transfer:
+                pending_actions = []
+                for group_id, action in wanted_actions:
+                    override_actions = {row["action"] for row in self.execute(connection,
+                        f"SELECT action FROM membership_overrides WHERE {membership_key} AND {effective_now}",
+                        (identity_id, group_id)).fetchall()}
+                    effective_action = "exclude" if "exclude" in override_actions else "include" if "include" in override_actions else None
+                    if effective_action != action:
+                        pending_actions.append((group_id, action))
+                wanted_actions = pending_actions
+                if not wanted_actions:
+                    return {"identity_id": identity_id, "from_group_id": from_group_id, "to_group_id": to_group_id, "class_transfer": False, "idempotent": True}
+                self._require_no_scheduled_membership_change(connection, identity_id,
+                    [group_id for group_id, _ in wanted_actions], "Membership change conflicts with a scheduled change to group membership")
+            if from_group_id and (class_transfer or (from_group_id, "exclude") in wanted_actions):
                 effective_source = self.execute(connection, """SELECT 1 WHERE (
                     EXISTS (SELECT 1 FROM memberships m WHERE m.identity_id = ? AND m.group_id = ? AND m.member_role = 'student' AND m.active IS TRUE
                         AND (m.valid_from IS NULL OR m.valid_from <= CURRENT_DATE) AND (m.valid_until IS NULL OR m.valid_until >= CURRENT_DATE))
@@ -3528,13 +3547,21 @@ class Database:
                 if not result["changed"] and not changed_class:
                     return {"identity_id": identity_id, "from_group_id": from_group_id, "to_group_id": to_group_id, "class_transfer": True, "idempotent": True}
             for group_id, action in wanted_actions:
-                if group_id:
-                    self.execute(connection, "UPDATE membership_overrides SET active = FALSE WHERE identity_id = ? AND group_id = ? AND member_role = 'student' AND active IS TRUE", (identity_id, group_id))
-                    override = self.execute(connection, "INSERT INTO membership_overrides(identity_id, group_id, member_role, action, reason, created_by) VALUES (?, ?, 'student', ?, ?, ?) RETURNING id", (identity_id, group_id, action, reason.strip(), actor_user_id)).fetchone()
-                    if action == "include":
-                        self.execute(connection, "INSERT INTO memberships(group_id, identity_id, member_role, source, source_ref, active, created_by) VALUES (?, ?, 'student', 'admin_override', ?, TRUE, ?) ON CONFLICT(group_id, identity_id, member_role, source, source_ref) DO UPDATE SET active = TRUE, created_by = excluded.created_by", (group_id, identity_id, f"membership_override:{override['id']}", actor_user_id))
-                    else:
-                        self.execute(connection, "UPDATE memberships SET active = FALSE WHERE group_id = ? AND identity_id = ? AND source = 'admin_override'", (group_id, identity_id))
+                self.execute(connection, f"UPDATE membership_overrides SET active = FALSE WHERE {membership_key} AND {effective_now}",
+                    (identity_id, group_id))
+                override = self.execute(connection, """INSERT INTO membership_overrides
+                    (identity_id, group_id, member_role, action, reason, created_by)
+                    VALUES (?, ?, 'student', ?, ?, ?) RETURNING id""",
+                    (identity_id, group_id, action, reason.strip(), actor_user_id)).fetchone()
+                if action == "include":
+                    self.execute(connection, """INSERT INTO memberships
+                        (group_id, identity_id, member_role, source, source_ref, active, created_by)
+                        VALUES (?, ?, 'student', 'admin_override', ?, TRUE, ?)""",
+                        (group_id, identity_id, f"membership_override:{override['id']}", actor_user_id))
+                else:
+                    self.execute(connection, f"""UPDATE memberships SET active = FALSE
+                        WHERE {membership_key} AND source = 'admin_override' AND {effective_now}""",
+                        (identity_id, group_id))
             self.execute(connection, "INSERT INTO audit_log(actor_user_id, action, entity_type, details) VALUES (?, 'membership.transferred', 'membership', ?)", (actor_user_id, json.dumps({"identity_id": identity_id, "from_group_id": from_group_id, "to_group_id": to_group_id, "reason": reason.strip(), "class_transfer": class_transfer}, ensure_ascii=False, default=str)))
             return {"identity_id": identity_id, "from_group_id": from_group_id, "to_group_id": to_group_id, "class_transfer": class_transfer, "idempotent": False}
 
@@ -3607,7 +3634,7 @@ class Database:
                           (SELECT ta.teacher_identity_id FROM teacher_assignments ta WHERE ta.group_id = g.id AND ta.subject = COALESCE(g.subject, '') AND ta.source = 'admin_override' AND ta.active IS TRUE ORDER BY ta.id DESC LIMIT 1) AS default_teacher_identity_id,
                           (SELECT ti.display_name FROM teacher_assignments ta JOIN identities ti ON ti.id = ta.teacher_identity_id WHERE ta.group_id = g.id AND ta.subject = COALESCE(g.subject, '') AND ta.source = 'admin_override' AND ta.active IS TRUE AND ti.status = 'active' ORDER BY ta.id DESC LIMIT 1) AS default_teacher_name,
                           g.canonical, g.archived_at,
-                           COUNT(DISTINCT CASE WHEN NOT EXISTS (SELECT 1 FROM membership_overrides mo WHERE mo.identity_id = m.identity_id AND mo.group_id = m.group_id AND mo.member_role = 'student' AND mo.action = 'exclude' AND mo.active IS TRUE) THEN m.identity_id END) AS member_count,
+                           COUNT(DISTINCT CASE WHEN NOT EXISTS (SELECT 1 FROM membership_overrides mo WHERE mo.identity_id = m.identity_id AND mo.group_id = m.group_id AND mo.member_role = 'student' AND mo.action = 'exclude' AND mo.active IS TRUE AND (mo.valid_from IS NULL OR mo.valid_from <= CURRENT_DATE) AND (mo.valid_until IS NULL OR mo.valid_until >= CURRENT_DATE)) THEN m.identity_id END) AS member_count,
                            COUNT(DISTINCT ta.teacher_identity_id) AS teacher_count
                       FROM groups g
                       LEFT JOIN memberships m ON m.group_id = g.id AND m.active IS TRUE
@@ -3628,7 +3655,7 @@ class Database:
                     """SELECT i.id, i.display_name, i.class_name, m.source, m.source_ref
                          FROM memberships m JOIN identities i ON i.id = m.identity_id
                         WHERE m.group_id = ? AND m.active IS TRUE AND i.status = 'active'
-                          AND NOT EXISTS (SELECT 1 FROM membership_overrides mo WHERE mo.identity_id = m.identity_id AND mo.group_id = m.group_id AND mo.member_role = 'student' AND mo.action = 'exclude' AND mo.active IS TRUE)
+                          AND NOT EXISTS (SELECT 1 FROM membership_overrides mo WHERE mo.identity_id = m.identity_id AND mo.group_id = m.group_id AND mo.member_role = 'student' AND mo.action = 'exclude' AND mo.active IS TRUE AND (mo.valid_from IS NULL OR mo.valid_from <= CURRENT_DATE) AND (mo.valid_until IS NULL OR mo.valid_until >= CURRENT_DATE))
                           AND (m.valid_from IS NULL OR m.valid_from <= CURRENT_DATE)
                           AND (m.valid_until IS NULL OR m.valid_until >= CURRENT_DATE)
                         ORDER BY i.display_name""",
@@ -3681,7 +3708,7 @@ class Database:
                           (SELECT ta.teacher_identity_id FROM teacher_assignments ta WHERE ta.group_id = g.id AND ta.subject = COALESCE(g.subject, '') AND ta.source = 'admin_override' AND ta.active IS TRUE ORDER BY ta.id DESC LIMIT 1) AS default_teacher_identity_id,
                           (SELECT ti.display_name FROM teacher_assignments ta JOIN identities ti ON ti.id = ta.teacher_identity_id WHERE ta.group_id = g.id AND ta.subject = COALESCE(g.subject, '') AND ta.source = 'admin_override' AND ta.active IS TRUE AND ti.status = 'active' ORDER BY ta.id DESC LIMIT 1) AS default_teacher_name,
                           g.canonical, g.archived_at,
-                          COUNT(DISTINCT CASE WHEN NOT EXISTS (SELECT 1 FROM membership_overrides mo WHERE mo.identity_id = m.identity_id AND mo.group_id = m.group_id AND mo.member_role = 'student' AND mo.action = 'exclude' AND mo.active IS TRUE) THEN m.identity_id END) AS member_count,
+                          COUNT(DISTINCT CASE WHEN NOT EXISTS (SELECT 1 FROM membership_overrides mo WHERE mo.identity_id = m.identity_id AND mo.group_id = m.group_id AND mo.member_role = 'student' AND mo.action = 'exclude' AND mo.active IS TRUE AND (mo.valid_from IS NULL OR mo.valid_from <= CURRENT_DATE) AND (mo.valid_until IS NULL OR mo.valid_until >= CURRENT_DATE)) THEN m.identity_id END) AS member_count,
                           COUNT(DISTINCT ta.teacher_identity_id) AS teacher_count
                      FROM groups g
                      LEFT JOIN memberships m ON m.group_id = g.id AND m.active IS TRUE
@@ -3995,7 +4022,7 @@ class Database:
                      WHERE m.group_id = ? AND m.member_role = 'student' AND m.active IS TRUE
                        AND (m.valid_from IS NULL OR m.valid_from <= CURRENT_DATE)
                        AND (m.valid_until IS NULL OR m.valid_until >= CURRENT_DATE)
-                      AND NOT EXISTS (SELECT 1 FROM membership_overrides mo WHERE mo.identity_id = i.id AND mo.group_id = m.group_id AND mo.member_role = 'student' AND mo.action = 'exclude' AND mo.active IS TRUE)
+                      AND NOT EXISTS (SELECT 1 FROM membership_overrides mo WHERE mo.identity_id = i.id AND mo.group_id = m.group_id AND mo.member_role = 'student' AND mo.action = 'exclude' AND mo.active IS TRUE AND (mo.valid_from IS NULL OR mo.valid_from <= CURRENT_DATE) AND (mo.valid_until IS NULL OR mo.valid_until >= CURRENT_DATE))
                     ORDER BY i.display_name""",
                 (group_id,),
             ).fetchall()

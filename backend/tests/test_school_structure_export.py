@@ -81,7 +81,7 @@ class SchoolStructureWorkbookTest(unittest.TestCase):
         self.assertEqual(google.method_calls[0][0], "create_spreadsheet")
         self.assertEqual(len(google.create_spreadsheet.call_args.args[0]["sheets"]), 6)
 
-    def test_group_scope_uses_effective_member_classes_and_colors_coteachers(self):
+    def test_group_scope_intersects_declared_classes_and_colors_qualified_coteachers(self):
         grade_a = {"id": "c1", "name": "7-А", "group_type": "class"}
         grade_b = {"id": "c2", "name": "7-Б", "group_type": "class"}
         cross_grade = {"id": "c3", "name": "8-А", "group_type": "class"}
@@ -101,11 +101,97 @@ class SchoolStructureWorkbookTest(unittest.TestCase):
         }, {"t1": "#1155AA", "t2": "#FF4030"}, datetime(2026, 12, 11))
         matrix = workbook["sheets"][1]["data"][0]["rowData"][1]["values"]
         self.assertEqual([cell["userEnteredValue"]["stringValue"] for cell in matrix], [
-            "Математика", "Анна\nБорис", "Анна\nБорис", "Анна\nБорис",
+            "Математика",
+            "Анна · Экзамен · Профильный уровень\nБорис · Экзамен · Профильный уровень",
+            "", "",
         ])
-        self.assertEqual([run["startIndex"] for run in matrix[1]["textFormatRuns"]], [0, 5])
+        self.assertEqual([run["startIndex"] for run in matrix[1]["textFormatRuns"]],
+                         [0, len("Анна · Экзамен · Профильный уровень") + 1])
         students = workbook["sheets"][3]["data"][0]["rowData"]
         self.assertEqual(students[1]["values"][3]["userEnteredValue"], {"stringValue": "Экзамен"})
+
+
+    def test_matrix_intersects_explicit_admin_class_subgroup_and_grade_exam_direction(self):
+        grade_a = {"id": "c1", "name": "9-А", "group_type": "class"}
+        grade_b = {"id": "c2", "name": "9-Б", "group_type": "class"}
+        cross_grade = {"id": "c3", "name": "10-А", "group_type": "class"}
+        advanced = {"id": "profile", "name": "Математика A", "group_type": "subject_group", "subject": "Математика",
+                    "base_class_name": "9-А/Б", "exam_track": "advanced", "subject_subgroup": "A"}
+        basic = {"id": "basic", "name": "Математика Б", "group_type": "subject_group", "subject": "Математика",
+                 "base_class_name": "9-Б", "exam_track": "basic"}
+        general_math = {"id": "general", "name": "Математика", "group_type": "subject_group", "subject": "Математика",
+                        "base_class_name": "9-А/Б"}
+        teachers = [
+            {"id": "unmatched-subgroup", "display_name": "Денис", "teacher_assignments": [
+                {"group_id": "general", "subject_subgroup": "В", "active": True},
+            ]},
+            {"id": "admin-class", "display_name": "Анна", "teacher_assignments": [
+                {"group_id": "profile", "base_class_name": "9-А/Б", "assignment_base_class_name": "9-Б",
+                 "active": True},
+            ]},
+            {"id": "grade", "display_name": "Борис", "teacher_assignments": [
+                {"grade_level": 9, "exam_track": "basic", "subject": "Математика", "active": True},
+            ]},
+            {"id": "incorrect", "display_name": "Виктор", "teacher_assignments": [
+                {"group_id": "profile", "subject_subgroup": "Б", "active": True},
+            ]},
+            {"id": "catalog-only", "display_name": "Галина", "subjects": ["Математика"], "teacher_assignments": []},
+        ]
+        workbook = build_workbook({
+            "groups": [grade_a, grade_b, cross_grade, advanced, basic, general_math], "teachers": teachers,
+            "students": [
+                {"id": "s1", "display_name": "Ученик 1", "base_classes": [grade_a], "instructional_memberships": [advanced]},
+                {"id": "s2", "display_name": "Ученик 2", "base_classes": [grade_b], "instructional_memberships": [advanced, basic]},
+                {"id": "s3", "display_name": "Ученик 3", "base_classes": [cross_grade], "instructional_memberships": [advanced]},
+            ],
+        }, {}, datetime(2026, 12, 11))
+        matrix = workbook["sheets"][1]["data"][0]["rowData"][1]["values"]
+        self.assertEqual([cell["userEnteredValue"]["stringValue"] for cell in matrix], [
+            "Математика", "",
+            "Анна · Математика A · Подгруппа A · Профильный уровень\nБорис · Базовый уровень",
+            "",
+        ])
+
+
+    def test_instructional_split_alias_maps_only_its_observed_administrative_classes(self):
+        grade_a = {"id": "c1", "name": "7-А", "group_type": "class"}
+        grade_b = {"id": "c2", "name": "7-Б", "group_type": "class"}
+        grade_c = {"id": "c3", "name": "7-В", "group_type": "class"}
+        split = {
+            "id": "s1", "name": "grade7:split:1", "display_name": "Математика · 7.1",
+            "group_type": "subject_group", "semantic_dimension": "grade7_shared_split",
+            "role": "instructional_partition", "subject_subgroup": "1",
+        }
+        no_roster = {**split, "id": "s2", "name": "grade7:split:2", "subject_subgroup": "2"}
+        ege = {**split, "id": "ege", "name": "ege:math", "display_name": "ЕГЭ математика",
+               "subject_subgroup": None, "exam_track": "advanced", "base_class_name": "7-А"}
+        teachers = [
+            {"id": "t1", "display_name": "Анна", "teacher_assignments": [
+                {"group_id": "s1", "assignment_base_class_name": "7-1", "subject": "Физика", "active": True},
+            ]},
+            {"id": "t2", "display_name": "Борис", "teacher_assignments": [
+                {"group_id": "s1", "assignment_base_class_name": "7-2", "subject": "Физика", "active": True},
+            ]},
+            {"id": "t3", "display_name": "Виктор", "teacher_assignments": [
+                {"group_id": "s2", "assignment_base_class_name": "7-2", "subject": "Физика", "active": True},
+                {"group_id": "ege", "exam_track": "basic", "subject": "Математика", "active": True},
+            ]},
+        ]
+        workbook = build_workbook({
+            "groups": [grade_a, grade_b, grade_c, split, no_roster, ege], "teachers": teachers,
+            "students": [
+                {"id": "u1", "display_name": "Ученик 1", "base_classes": [grade_a], "instructional_memberships": [split]},
+                {"id": "u2", "display_name": "Ученик 2", "base_classes": [grade_b], "instructional_memberships": [split]},
+            ],
+        }, {}, datetime(2026, 12, 11))
+        matrix = workbook["sheets"][1]["data"][0]["rowData"]
+        rows = [[cell["userEnteredValue"]["stringValue"] for cell in row["values"]] for row in matrix]
+        self.assertIn(["Физика", "Анна · Подгруппа 7.1", "Анна · Подгруппа 7.1", ""], rows)
+        self.assertIn(["Математика", "", "", ""], rows)
+        teacher_rows = workbook["sheets"][2]["data"][0]["rowData"]
+        review = teacher_rows[3]["values"][3]["userEnteredValue"]["stringValue"]
+        self.assertIn("ЕГЭ математика", review)
+        self.assertIn("«basic» в назначении, «advanced» в группе", review)
 
 
 class SchoolStructureExportRoutesTest(unittest.TestCase):
