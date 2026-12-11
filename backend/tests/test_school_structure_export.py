@@ -29,7 +29,10 @@ from backend.services.school_structure_export import (
     school_structure_export_status,
     _merge_fingerprint,
     _publish_requests,
+    _workbook_merges,
+    _read_structure_layout,
 )
+from backend.services.school_structure_probe import _workbook as _synthetic_probe_workbook
 
 APPROVED_URL = "postgresql://postgres.kmrcbewmxeqqxfauiwyy@aws-1-eu-west-1.pooler.supabase.com/postgres"
 def settings(**overrides):
@@ -508,6 +511,64 @@ class SchoolStructurePublishingTest(unittest.TestCase):
                              if item.get("mergeCells", {}).get("range", {}).get("sheetId") == 51)
         self.assertLess(unmerge_index, summary_update)
         self.assertLess(summary_cells, summary_merge)
+
+    def test_merge_readback_requires_canonical_digest_and_marker_pair(self):
+        tabs = dict(zip(TAB_TITLES, range(61, 68)))
+        span = {"startRowIndex": 0, "endRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": 3}
+        actual_merges = {"Сводка": [span]}
+        state = {"tabs": tabs, "exported_at": "2026-12-11T00:00:00+00:00", "layout_version": 2,
+                 "merge_fingerprint": _merge_fingerprint(actual_merges)}
+        response = self.metadata([{
+            "properties": {"sheetId": gid, "title": title, "sheetType": "GRID",
+                           "gridProperties": {"rowCount": 3, "columnCount": 3}},
+            "merges": ([{"sheetId": gid, **span}] if title == "Сводка" else []),
+        } for title, gid in tabs.items()])
+        response["developerMetadata"] = [{"metadataId": METADATA_ID, "metadataKey": METADATA_KEY,
+            "visibility": "PROJECT", "location": {"spreadsheet": True},
+            "metadataValue": json.dumps(state)}]
+        self.google.get.return_value = response
+        readback = _read_structure_layout(self.google, self.target)
+        self.assertEqual(readback["merges"], actual_merges)
+
+        response["sheets"][0]["merges"][0]["endColumnIndex"] = 2
+        with self.assertRaises(SchoolStructureExportUnavailable):
+            _read_structure_layout(self.google, self.target)
+
+        response["sheets"][0]["merges"][0].update(span)
+        response["developerMetadata"][0]["metadataKey"] = V1_METADATA_KEY
+        with self.assertRaises(SchoolStructureExportUnavailable):
+            _read_structure_layout(self.google, self.target)
+
+    def test_synthetic_second_revision_shrinks_stale_rows_after_unmerging(self):
+        first, second = _synthetic_probe_workbook(1), _synthetic_probe_workbook(2)
+        tabs = dict(zip(TAB_TITLES, range(71, 78)))
+        prior = {"tabs": tabs, "exported_at": "2000-01-01T00:00:01+00:00", "layout_version": 2,
+                 "merges": _workbook_merges(first)}
+        requests = _publish_requests(second, prior, "2000-01-01T00:01:02+00:00")
+        before = {sheet["properties"]["title"]: sheet for sheet in first["sheets"]}
+        after = {sheet["properties"]["title"]: sheet for sheet in second["sheets"]}
+        shrinking = [title for title in TAB_TITLES
+                     if after[title]["properties"]["gridProperties"]["rowCount"]
+                     < before[title]["properties"]["gridProperties"]["rowCount"]]
+        self.assertIn("Ученики", shrinking)
+        self.assertIn("Классы", shrinking)
+        for title in shrinking:
+            sheet_id = tabs[title]
+            props = next(item["updateSheetProperties"]["properties"] for item in requests
+                         if item.get("updateSheetProperties", {}).get("properties", {}).get("sheetId") == sheet_id)
+            self.assertEqual(props["gridProperties"]["rowCount"],
+                             after[title]["properties"]["gridProperties"]["rowCount"])
+            cells = next(item["updateCells"] for item in requests
+                         if item.get("updateCells", {}).get("range") == {"sheetId": sheet_id})
+            self.assertEqual(len(cells["rows"]), len(after[title]["data"][0]["rowData"]))
+        for title, ranges in prior["merges"].items():
+            sheet_id = tabs[title]
+            unmerge_indices = [index for index, item in enumerate(requests)
+                               if item.get("unmergeCells", {}).get("range", {}).get("sheetId") == sheet_id]
+            cell_index = next(index for index, item in enumerate(requests)
+                              if item.get("updateCells", {}).get("range") == {"sheetId": sheet_id})
+            self.assertEqual(len(unmerge_indices), len(ranges))
+            self.assertLess(max(unmerge_indices), cell_index)
 
     def test_known_source_or_oauth_mode_is_rejected_before_provider_calls(self):
         with self.assertRaises(SchoolStructureExportUnavailable):

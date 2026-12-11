@@ -3,6 +3,8 @@ from collections import defaultdict
 from contextlib import contextmanager, nullcontext
 from copy import copy
 from datetime import datetime, timezone
+from hashlib import sha256
+from operator import itemgetter
 import json
 import os
 from pathlib import Path
@@ -521,13 +523,11 @@ def _read_structure_layout(client, spreadsheet_id):
         if is_v1:
             if set(tabs) != set(V1_TAB_TITLES) or state.keys() != {"tabs", "exported_at"}:
                 raise ValueError("Unexpected v1 state")
-            expected_merges = {}
             version = 1
         else:
             if (set(tabs) != set(TAB_TITLES) or state.get("layout_version") != 2
                     or set(state) != {"tabs", "exported_at", "layout_version", "merge_fingerprint"}):
                 raise ValueError("Unexpected v2 state")
-            expected_merges = None
             version = 2
         actual_merges = _canonicalize_actual_merges(sheets)
         if version == 1:
@@ -543,8 +543,7 @@ def _read_structure_layout(client, spreadsheet_id):
 
 def _merge_fingerprint(merges):
     payload = json.dumps(merges, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    import hashlib
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    return sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _assert_disjoint_merges(ranges):
@@ -578,7 +577,7 @@ def _canonicalize_actual_merges(sheets):
                 raise ValueError("Merge outside sheet")
             ranges.append(normalized)
         if ranges:
-            ranges = sorted(ranges, key=lambda span: tuple(span.values()))
+            ranges = sorted(ranges, key=itemgetter("startRowIndex", "endRowIndex", "startColumnIndex", "endColumnIndex"))
             _assert_disjoint_merges(ranges)
             result[title] = ranges
     return result
@@ -600,7 +599,7 @@ def _workbook_merges(workbook):
                 raise SchoolStructureExportUnavailable(DESTINATION_ERROR)
             normalized.append(dict(item))
         if normalized:
-            normalized = sorted(normalized, key=lambda span: tuple(span.values()))
+            normalized = sorted(normalized, key=itemgetter("startRowIndex", "endRowIndex", "startColumnIndex", "endColumnIndex"))
             _assert_disjoint_merges(normalized)
             result[title] = normalized
     if set(result) - set(TAB_TITLES):
