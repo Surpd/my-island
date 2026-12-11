@@ -28,6 +28,14 @@ def relation(student, target, student_name, group_name, ref="test!A1", authority
 
 
 class StudentMembershipReconciliationTests(unittest.TestCase):
+    def test_sheet_import_cannot_replace_admin_decisions(self):
+        from backend.handlers.api import create_router
+        from backend.database import Database
+        paths = {(route.path, method) for route in create_router(Database(":memory:")).routes
+                 for method in route.methods if "reconciliation/student-memberships" in route.path}
+        self.assertTrue(paths)
+        self.assertEqual({method for _, method in paths}, {"GET"})
+
     def test_grade9_math_and_english_exactly_one(self):
         students = [identity("s1", "А", "9-А"), identity("s2", "Б", "9-Д")]
         groups = [
@@ -57,7 +65,7 @@ class StudentMembershipReconciliationTests(unittest.TestCase):
             group("sb", "instructional:обществознание:11:база", subject="Обществознание", base_class_name="11", subject_subgroup="База"),
             group("se", "instructional:обществознание:11:угл", subject="Обществознание", base_class_name="11", subject_subgroup="Угл"),
         ]
-        rows = {"Списки по классам 26/27": [[""] * 18 for _ in range(4)], "списки групп 26-27": [[""] * 22 for _ in range(98)], "ОГЭ/ЕГЭ": [], "Структура школы — правила": []}
+        rows = {"Списки по классам 26/27": [[""] * 18 for _ in range(4)], "списки групп 26-27": [[""] * 22 for _ in range(98)], "ОГЭ/ЕГЭ": []}
         rows["Списки по классам 26/27"][0][16] = "11 класс"
         rows["Списки по классам 26/27"][1][16] = "Литературный"
         rows["Списки по классам 26/27"][2][16] = "Егэ"
@@ -76,7 +84,7 @@ class StudentMembershipReconciliationTests(unittest.TestCase):
     def test_selection_does_not_create_membership_and_computed_audiences_are_skipped(self):
         snapshot = ProductionSnapshot([identity("s1", "Выбор", "9-А")], [], [], [], [])
         before = copy.deepcopy(snapshot.__dict__)
-        plan = reconcile_memberships([], snapshot, [], {"Списки по классам 26/27": [], "списки групп 26-27": [], "ОГЭ/ЕГЭ": [], "Структура школы — правила": []})
+        plan = reconcile_memberships([], snapshot, [], {"Списки по классам 26/27": [], "списки групп 26-27": [], "ОГЭ/ЕГЭ": []})
         payload = render_plan_json(plan)
         self.assertEqual(payload["production_writes_performed"], 0)
         self.assertEqual(payload["write_guard"]["student_memberships_inserted"], 0)
@@ -87,7 +95,7 @@ class StudentMembershipReconciliationTests(unittest.TestCase):
         students = [identity("s1", "Ученик", "9-А")]
         groups = [group("g", "grade9-math-A", subject="Математика", base_class_name="9", subject_subgroup="A")]
         current = [{"id": "m1", "identity_id": "s1", "display_name": "Ученик", "identity_status": "active", "group_id": "g", "group_name": "grade9-math-A", "group_type": "subject_group", "source": "admin_override", "source_ref": "manual", "subject": "Математика", "base_class_name": "9", "subject_subgroup": "A", "exam_track": None}]
-        plan = reconcile_memberships([], ProductionSnapshot(students, groups, current, [], []), [], {"Списки по классам 26/27": [], "списки групп 26-27": [], "ОГЭ/ЕГЭ": [], "Структура школы — правила": []})
+        plan = reconcile_memberships([], ProductionSnapshot(students, groups, current, [], []), [], {"Списки по классам 26/27": [], "списки групп 26-27": [], "ОГЭ/ЕГЭ": []})
         self.assertEqual([item["action"] for item in plan.assignments], ["PROTECTED"])
 
     def test_unknown_identity_and_group_remain_unresolved(self):
@@ -117,7 +125,7 @@ class StudentMembershipReconciliationTests(unittest.TestCase):
             group("e", "english:6", subject="Английский язык", subject_subgroup="6"),
         ]
         manual = {"known_exceptions": [{"display_name": "Холодова Татьяна", "exception": "grade9_math_english_partition"}]}
-        plan = reconcile_memberships([], ProductionSnapshot(students, groups, [], [], []), [], {"Списки по классам 26/27": [], "списки групп 26-27": [], "ОГЭ/ЕГЭ": [], "Структура школы — правила": []}, manual)
+        plan = reconcile_memberships([], ProductionSnapshot(students, groups, [], [], []), [], {"Списки по классам 26/27": [], "списки групп 26-27": [], "ОГЭ/ЕГЭ": []}, manual)
         self.assertEqual(plan.human_confirmation_required, [])
         statuses = {item["name"]: item["status"] for item in plan.invariants}
         self.assertEqual(statuses["grade9_math_exactly_one"], "PASS_WITH_KNOWN_EXCEPTION")

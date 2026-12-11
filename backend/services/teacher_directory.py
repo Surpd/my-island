@@ -1,18 +1,10 @@
-"""Conservative teacher-directory extraction and reconciliation.
-
-The sheet is an assignment source, not a student-roster source.  This module
-only creates teacher identities and assignments to groups which already exist
-as canonical school groups; it never touches student memberships.
-"""
+"""Teacher aliases and parsing of historical directory snapshots."""
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
-from backend.services.directory_revisions import directory_import_connection
-from .school_data import stable_fingerprint
 
 
 SHEET_NAME = "Учителя и группы"
@@ -302,72 +294,3 @@ def build_assignment_candidates(rows: Sequence[TeacherRow], groups: Mapping[str,
             if not grades and not english_numbers:
                 issues.append(TeacherIssue(row.teacher, subject, "не указан однозначный класс или группа", row.source_ref))
     return sorted(assignments.values(), key=lambda item: item.natural_key), issues
-
-
-def sync_teacher_directory(database: Any, rows: Sequence[Sequence[Any]], *, spreadsheet_id: str, spreadsheet_title: str, apply: bool = True) -> dict[str, Any]:
-    """Stage and apply one deterministic teacher snapshot transactionally."""
-    parsed_rows, parse_issues = parse_teacher_rows(rows)
-    with directory_import_connection(database) as connection:
-        raw_source = json.dumps({"sheet": SHEET_NAME, "rows": [list(row) for row in rows]}, ensure_ascii=False, sort_keys=True)
-        source_key = f"google:{spreadsheet_id}:{SHEET_NAME}"
-        source = database.execute(connection, """INSERT INTO school_sources(source_type, external_key, display_name, location_ref, authority_status, configuration)
-          VALUES ('other', ?, ?, ?, 'authoritative', ?) ON CONFLICT(source_type, external_key) DO UPDATE SET display_name=excluded.display_name, location_ref=excluded.location_ref, authority_status='authoritative' RETURNING id""", (source_key, f"Учителя и группы · {spreadsheet_title}", f"{spreadsheet_id}:{SHEET_NAME}", json.dumps({"role": "teacher_assignments"}, ensure_ascii=False))).fetchone()
-        source_id = source["id"]
-        fingerprint = stable_fingerprint(raw_source)
-        existing_snapshot = database.execute(connection, "SELECT id, is_last_known_valid FROM school_source_snapshots WHERE source_id = ? AND fingerprint = ?", (source_id, fingerprint)).fetchone()
-        if existing_snapshot:
-            snapshot_id = existing_snapshot["id"]
-        else:
-            run = database.execute(connection, "INSERT INTO school_sync_runs(source_id, mode, status, idempotency_key, diagnostics) VALUES (?, 'incremental', 'started', ?, '{}') RETURNING id", (source_id, fingerprint)).fetchone()
-            previous = database.execute(connection, "SELECT id FROM school_source_snapshots WHERE source_id = ? AND is_last_known_valid IS TRUE ORDER BY created_at DESC LIMIT 1", (source_id,)).fetchone()
-            snapshot = database.execute(connection, """INSERT INTO school_source_snapshots(source_id, sync_run_id, previous_snapshot_id, fingerprint, observed_at, raw_payload, structural_payload, status, is_last_known_valid)
-              VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, ?, ?, 'valid', TRUE) RETURNING id""", (source_id, run["id"], previous["id"] if previous else None, fingerprint, raw_source, json.dumps({"rows": len(parsed_rows), "issues": len(parse_issues)}, ensure_ascii=False))).fetchone()
-            snapshot_id = snapshot["id"]
-            if previous:
-                database.execute(connection, "UPDATE school_source_snapshots SET is_last_known_valid = FALSE, status = 'superseded' WHERE id = ?", (previous["id"],))
-            for parsed in parsed_rows:
-                payload = {"teacher": parsed.teacher, "subject": parsed.subject, "audiences": parsed.audiences, "note": parsed.note}
-                database.execute(connection, "INSERT INTO school_source_records(snapshot_id, record_key, fingerprint, source_ref, change_kind, parse_status, raw_payload, structural_payload) VALUES (?, ?, ?, ?, 'new', 'validated', ?, ?)", (snapshot_id, f"row:{parsed.row_number}", stable_fingerprint(payload), parsed.source_ref, json.dumps(payload, ensure_ascii=False), json.dumps(payload, ensure_ascii=False)))
-            database.execute(connection, "UPDATE school_sync_runs SET status = 'applied', finished_at = CURRENT_TIMESTAMP WHERE id = ?", (run["id"],))
-        group_rows = database.execute(connection, "SELECT id,name,group_type,subject,base_class_name,subject_subgroup,exam_track,canonical FROM groups WHERE canonical IS TRUE").fetchall()
-        groups = {str(row["name"]): dict(row) for row in group_rows}
-        candidates, mapping_issues = build_assignment_candidates(parsed_rows, groups)
-        issues = parse_issues + mapping_issues
-        teacher_ids: dict[str, Any] = {}
-        source_teacher_refs = {
-            canonical_teacher_name(row.teacher): row.source_ref for row in parsed_rows
-        }
-        for name, source_ref in sorted(source_teacher_refs.items()):
-            identity = database.execute(connection, "SELECT * FROM identities WHERE kind = 'teacher' AND status = 'active' AND lower(replace(display_name, 'ё', 'е')) = lower(replace(?, 'ё', 'е')) ORDER BY id LIMIT 1", (name,)).fetchone()
-            if not identity:
-                identity = database.execute(connection, "INSERT INTO identities(kind, display_name, status, origin, source_ref) VALUES ('teacher', ?, 'active', 'official_import', ?) RETURNING *", (name, source_ref)).fetchone()
-            teacher_ids[name] = identity["id"]
-            external_key = f"teacher:{name}"
-            database.execute(connection, """INSERT INTO school_source_mappings(source_id, external_key, mapping_type, identity_id, status, manually_confirmed, evidence)
-              VALUES (?, ?, 'identity', ?, 'confirmed', FALSE, ?) ON CONFLICT(source_id, external_key, mapping_type) WHERE valid_until IS NULL AND status <> 'revoked' DO UPDATE SET identity_id=excluded.identity_id, evidence=excluded.evidence""", (source_id, external_key, identity["id"], json.dumps({"source_ref": source_ref, "source_name": name}, ensure_ascii=False)))
-        desired_refs: set[str] = set()
-        counts = {"KEEP": 0, "ADD": 0, "REMOVE": 0, "UNRESOLVED": len(issues)}
-        for candidate in candidates:
-            identity_id = teacher_ids[candidate.teacher]
-            group = groups[candidate.group_name]
-            source_ref = candidate.source_ref
-            desired_refs.add(f"{identity_id}|{group['id']}|{candidate.subject}|{source_ref}")
-            existing = database.execute(connection, "SELECT id, source, active FROM teacher_assignments WHERE teacher_identity_id = ? AND group_id = ? AND subject = ? AND active IS TRUE ORDER BY CASE WHEN source = 'manual_confirmation' THEN 0 ELSE 1 END LIMIT 1", (identity_id, group["id"], candidate.subject)).fetchone()
-            if existing:
-                counts["KEEP"] += 1
-                continue
-            if apply:
-                database.execute(connection, """INSERT INTO teacher_assignments(teacher_identity_id, group_id, subject, base_class_name, subject_subgroup, exam_track, capability, source, source_ref, active)
-                  VALUES (?, ?, ?, ?, ?, ?, ?, 'official_import', ?, TRUE)
-                  ON CONFLICT(teacher_identity_id, group_id, subject, capability, source, source_ref) DO UPDATE SET active=TRUE, base_class_name=excluded.base_class_name, subject_subgroup=excluded.subject_subgroup, exam_track=excluded.exam_track""", (identity_id, group["id"], candidate.subject, candidate.base_class_name, candidate.subject_subgroup, candidate.exam_track, "teach", source_ref))
-            counts["ADD"] += 1
-        stale = database.execute(connection, "SELECT id, teacher_identity_id, group_id, subject, source_ref FROM teacher_assignments WHERE source = 'official_import' AND active IS TRUE AND source_ref LIKE ?", (f"{SHEET_NAME}!A%",)).fetchall()
-        for item in stale:
-            ref = f"{item['teacher_identity_id']}|{item['group_id']}|{item['subject']}|{item['source_ref']}"
-            if ref not in desired_refs:
-                if apply:
-                    database.execute(connection, "UPDATE teacher_assignments SET active = FALSE, valid_until = CURRENT_DATE WHERE id = ?", (item["id"],))
-                counts["REMOVE"] += 1
-        for issue in issues:
-            database.execute(connection, "INSERT INTO school_resolution_issues(sync_run_id, issue_type, status, details, evidence) SELECT id, ?, 'open', ?, ? FROM school_sync_runs WHERE source_id = ? ORDER BY id DESC LIMIT 1", ("teacher_assignment_unresolved", issue.details, json.dumps({"teacher": issue.teacher, "subject": issue.subject, "source_ref": issue.source_ref}, ensure_ascii=False), source_id))
-        return {"source_id": source_id, "snapshot_id": snapshot_id, "rows": len(parsed_rows), "candidates": len(candidates), "issues": len(issues), "counts": counts, "student_memberships_touched": 0}

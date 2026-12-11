@@ -298,7 +298,8 @@ test('compact journal menu shares layout space and can be pinned', async ({ page
   await assertLayout(58);
   await expect(sidebar.getByRole('button', { name: 'Журналы и оценки', exact: true })).toHaveAttribute('aria-current', 'page');
   const navigation = sidebar.getByRole('navigation', { name: 'Основные разделы' });
-  await expect(navigation.locator('button')).toHaveCount(9);
+  await expect(navigation.locator('button')).toHaveCount(10);
+  await expect(navigation.getByRole('button', { name: 'Задания и материалы', exact: true })).toBeVisible();
   await expect(navigation.getByRole('button', { name: 'Аналитика', exact: true })).toBeVisible();
   await expect(sidebar.locator('.admin-legacy-nav')).toHaveCount(0);
   await wrap.scrollIntoViewIfNeeded();

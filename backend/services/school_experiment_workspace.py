@@ -294,18 +294,19 @@ def school_editor_directory(source: ReadOnlySchoolDatabase) -> dict[str, Any]:
         # Keep an aggregate view of overlaps in the source membership rows.
         # Effective memberships below still honor overrides; this diagnostic
         # lets administrators see source collisions even when an override masks
-        # them from the current roster. Student IDs never leave this service.
+        # them from the current roster. Only overlap counts are projected.
         source_memberships = [dict(row) for row in source.execute(connection, """SELECT DISTINCT m.identity_id,m.group_id
             FROM memberships m JOIN identities i ON i.id=m.identity_id JOIN groups g ON g.id=m.group_id
             WHERE m.active IS TRUE AND m.member_role='student' AND i.kind='student' AND i.status='active'
               AND g.canonical IS TRUE AND g.group_type <> 'class'
-              AND (m.valid_from IS NULL OR m.valid_from <= ?) AND (m.valid_until IS NULL OR m.valid_until >= ?)
+              AND m.source <> 'admin_override' AND (m.valid_from IS NULL OR m.valid_from <= ?) AND (m.valid_until IS NULL OR m.valid_until >= ?)
             ORDER BY m.group_id""", (today,today)).fetchall()]
         has_grade_assignments = bool(source.execute(connection, """SELECT 1 FROM information_schema.columns
             WHERE table_schema='public' AND table_name='teacher_assignments' AND column_name='grade_level'""").fetchone())
         if has_grade_assignments:
             assignment_rows = [dict(row) for row in source.execute(connection, """SELECT a.id,a.teacher_identity_id,
                     a.group_id,a.grade_level,a.subject,a.subject_subgroup,a.exam_track,a.classroom_course_id,
+                    a.base_class_name AS assignment_base_class_name,
                     a.active,a.valid_from,a.valid_until,a.source,a.source_ref,
                     cc.title AS course_name,g.name AS group_name,g.base_class_name,g.group_type
                 FROM teacher_assignments a JOIN identities i ON i.id=a.teacher_identity_id
@@ -316,6 +317,7 @@ def school_editor_directory(source: ReadOnlySchoolDatabase) -> dict[str, Any]:
         else:
             assignment_rows = [dict(row) for row in source.execute(connection, """SELECT a.id,a.teacher_identity_id,
                     a.group_id,a.subject,a.subject_subgroup,a.exam_track,a.classroom_course_id,
+                    a.base_class_name AS assignment_base_class_name,
                     a.active,a.valid_from,a.valid_until,a.source,a.source_ref,g.name AS group_name,
                     g.base_class_name,g.group_type
                 FROM teacher_assignments a JOIN identities i ON i.id=a.teacher_identity_id
@@ -361,18 +363,25 @@ def school_editor_directory(source: ReadOnlySchoolDatabase) -> dict[str, Any]:
     students_by_id = {str(item['id']): {**item, 'id': str(item['id']), 'memberships': [],
                                       'instructional_memberships': [], 'base_classes': [],
                                       'exam_profile_memberships': []} for item in student_rows}
+    effective_by_student_group: dict[tuple[str, str], dict[str, Any]] = {}
     for membership in memberships:
-        identity_id = str(membership['identity_id'])
+        key = (str(membership['identity_id']), str(membership['group_id']))
+        current = effective_by_student_group.get(key)
+        if current is None or (membership['source'] == 'admin_override' and current['source'] != 'admin_override'):
+            effective_by_student_group[key] = membership
+
+    for (identity_id, group_id), membership in effective_by_student_group.items():
         student = students_by_id.get(identity_id)
         if not student:
             continue
-        group_id = str(membership['group_id'])
         row = {**membership, 'id': group_id, 'group_id': group_id,
                'identity_id': identity_id, 'group_name': membership['group_name'],
                'name': membership['group_name']}
         if membership['group_type'] == 'class':
             student['base_classes'].append({**group_by_id.get(group_id, {}), 'id': group_id,
                                             'name': membership['group_name']})
+        # An exam-tagged teaching roster still belongs to instruction. The
+        # separate exam profile relation is represented by the group type.
         elif membership['group_type'] == 'exam_track':
             student['exam_profile_memberships'].append(row)
             student['memberships'].append(row)
@@ -411,6 +420,7 @@ def school_editor_directory(source: ReadOnlySchoolDatabase) -> dict[str, Any]:
         group['id'] = str(group['id'])
         group['default_teacher_identity_id'] = defaults.get(group['id'])
     return {'groups': groups, 'students': list(students_by_id.values()),
+            'inactive_students': [item for item in people if item['kind'] == 'student' and item['status'] == 'inactive'],
             'teachers': list(teachers_by_id.values())}
 
 

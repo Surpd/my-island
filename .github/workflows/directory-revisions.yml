@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/directory-revisions.yml'
+      - '.project-identity.json'
       - 'backend/database.py'
       - 'backend/handlers/api.py'
       - 'backend/handlers/school_directory_api.py'
@@ -16,12 +17,16 @@ on:
       - 'backend/services/student_membership_apply.py'
       - 'backend/tests/test_journal_admin_matching.py'
       - 'backend/services/school_experiment_workspace.py'
+      - 'backend/services/school_structure_export.py'
+      - 'backend/services/google_sheets_auth.py'
+      - 'backend/tests/test_school_structure_export.py'
       - 'backend/tests/test*directory*.py'
       - 'components/*directory*.tsx'
       - 'components/use-live-revision.ts'
       - 'tests/live-revision.test.mjs'
       - 'components/schedule-constructor.tsx'
       - 'e2e/*directory*'
+      - 'e2e/school-structure-export-ui.spec.ts'
 
 permissions:
   contents: read
@@ -70,7 +75,7 @@ jobs:
           backend.tests.test_school_directory_admin_projection backend.tests.test_schedule_experiments
           backend.tests.test_school_experiment_workspace backend.tests.test_constructor_preview_auth
           backend.tests.test_teacher_directory backend.tests.test_teacher_directory_reconciliation
-          backend.tests.test_school_group_archive -v
+          backend.tests.test_school_group_archive backend.tests.test_school_structure_export -v
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -80,4 +85,4 @@ jobs:
       - run: npx --no-install tsc --noEmit
       - run: npx --no-install playwright install --with-deps chromium
       - name: Verify school directory forms in Chromium
-        run: npx --no-install playwright test e2e/directory-editor.spec.ts e2e/teacher-directory.spec.ts e2e/directory-live.spec.ts
+        run: npx --no-install playwright test e2e/directory-editor.spec.ts e2e/school-structure-export-ui.spec.ts e2e/teacher-directory.spec.ts e2e/directory-live.spec.ts

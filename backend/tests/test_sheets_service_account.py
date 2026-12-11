@@ -8,7 +8,9 @@ from urllib.request import Request
 from backend.database import Database
 from backend.services.google_contract import SHEETS_READ_SCOPE, SHEETS_WRITE_SCOPE
 from backend.services.google_live import GoogleLiveError, GoogleApiError, _request_json
-from backend.services.google_sheets_auth import SERVICE_ACCOUNT, ServiceAccountSheetsClient, sheets_client, _service_client
+from backend.services.google_sheets_auth import (
+    SERVICE_ACCOUNT, _service_client, sheets_client, structure_export_client,
+)
 from backend.services.journal_notifications import process_journal_cycle
 from backend.tests.test_journal_cycle_notifications import report, tab
 from backend.services.google_sync_service import _client, refresh_classroom
@@ -38,6 +40,12 @@ class SheetsCredentialsTests(unittest.TestCase):
                 export_client(Mock(), self.settings)
         self.assertEqual(self.make.call_args_list[0].kwargs["scopes"], [SHEETS_READ_SCOPE])
         self.assertEqual(self.make.call_args_list[1].kwargs["scopes"], [SHEETS_WRITE_SCOPE])
+
+    def test_structure_export_uses_only_sheets_scope(self):
+        client = structure_export_client(self.settings)
+        self.assertEqual(self.make.call_args.kwargs["scopes"], [SHEETS_WRITE_SCOPE])
+        with self.assertRaises(GoogleLiveError):
+            client.get("https://www.googleapis.com/", "drive/v3/files/fixture/permissions")
 
     def test_refresh_and_process_restart_create_valid_credentials(self):
         client, _ = sheets_client(self.settings)

@@ -478,14 +478,18 @@ class JournalImportPostgresTests(unittest.TestCase):
 
     def test_workbook_lock_blocks_reclaim_until_lock_is_released(self):
         spreadsheet_id = "synthetic-lock"
+        with self.database.connection() as connection:
+            stale_run_id = connection.execute(
+                "INSERT INTO journal_sync_runs(spreadsheet_id, grade, subject, trigger_kind, status, started_at, progress_at) "
+                "VALUES (%s, 9, 'Математика', 'manual', 'running', CURRENT_TIMESTAMP - INTERVAL '31 minutes', CURRENT_TIMESTAMP) RETURNING id",
+                (spreadsheet_id,),
+            ).fetchone()["id"]
+        self.assertIsNone(self.database.start_journal_sync(spreadsheet_id, 9, "Математика"))
+
         with self.database.journal_workbook_lock(spreadsheet_id) as acquired:
             self.assertTrue(acquired)
             with self.database.connection() as connection:
-                stale_run_id = connection.execute(
-                    "INSERT INTO journal_sync_runs(spreadsheet_id, grade, subject, trigger_kind, status, started_at) "
-                    "VALUES (%s, 9, 'Математика', 'manual', 'running', CURRENT_TIMESTAMP - INTERVAL '31 minutes') RETURNING id",
-                    (spreadsheet_id,),
-                ).fetchone()["id"]
+                connection.execute("UPDATE journal_sync_runs SET progress_at = started_at WHERE id = %s", (stale_run_id,))
 
             self.assertIsNone(self.database.start_journal_sync(spreadsheet_id, 9, "Математика"))
             still_running = self._rows("SELECT status FROM journal_sync_runs WHERE id = %s", (stale_run_id,))[0]

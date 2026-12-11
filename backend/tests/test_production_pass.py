@@ -4,10 +4,11 @@ import os
 import tempfile
 import threading
 import unittest
+from unittest.mock import Mock, patch
 
 from backend.database import Database
 from backend.services.journal_import import parse_journal_values, sync_journal_values
-from backend.services.google_sync_service import _resolve_sheet_title
+from backend.services.google_sync_service import refresh_journal
 from backend.services.google_sheets import parse_school_schedule_values
 from backend.services.admin import assign_homeroom, assign_teacher, override_membership
 from backend.services.teacher import journal_view
@@ -40,7 +41,24 @@ class JournalTests(unittest.TestCase):
     ]
 
     def test_current_journal_tab_matching_ignores_incidental_whitespace(self):
-        self.assertEqual(_resolve_sheet_title(["Русский язык ", "Математика "], "Математика"), "Математика ")
+        client = Mock()
+        client.spreadsheet.return_value = {
+            "sheets": [
+                {"properties": {"sheetId": 1, "title": "English "}},
+                {"properties": {"sheetId": 2, "title": "Mathematics "}},
+            ],
+        }
+        client.sheet_values.return_value = self.VALUES
+        with tempfile.TemporaryDirectory() as directory:
+            database = Database(os.path.join(directory, "journal.db"))
+            database.initialize()
+            with patch("backend.services.google_sync_service._client", return_value=(client, None)):
+                result = refresh_journal(database, Mock(), 9, "Mathematics", spreadsheet_id="synthetic-journal")
+
+        self.assertEqual(result["sheet_id"], 2)
+        client.sheet_values.assert_called_once_with(
+            "synthetic-journal", "'Mathematics '!A:ZZ", value_render_option="UNFORMATTED_VALUE",
+        )
 
     def test_current_gradebook_layout_is_parsed_without_summary_columns(self):
         parsed = parse_journal_values(self.VALUES, grade=9, subject="Математика", sheet_title="Математика")

@@ -42,7 +42,7 @@ from backend.services.school_directory_bootstrap import (
 CLASS_TAB = "Списки по классам 26/27"
 GROUP_TAB = "списки групп 26-27"
 EXAM_TAB = "ОГЭ/ЕГЭ"
-RULE_TAB = "Структура школы — правила"
+RULE_SOURCE = "My Island"
 REPORT_DATE = "2026-09-08"
 
 
@@ -367,11 +367,11 @@ def build_expected_memberships(source_rows: Mapping[str, Sequence[Sequence[Any]]
         if grade in {"5", "6", "7", "8"}:
             course = next((g for g in canonical_groups if g.get("name") == "generic:course-choice"), None)
             if course:
-                _add_expected(expected, identity, course, ["Структура школы — правила!A2:F33", "target-rule:grades-5-8"], RULE_TAB, "Grade 5-8 stable course-choice rule")
+                _add_expected(expected, identity, course, ["target-rule:grades-5-8"], RULE_SOURCE, "Grade 5-8 stable course-choice rule")
         if grade in {"7", "8"}:
             digital = next((g for g in canonical_groups if g.get("name") == "generic:digital-track"), None)
             if digital:
-                _add_expected(expected, identity, digital, ["Структура школы — правила!A4:F33", "target-rule:grades-7-8"], RULE_TAB, "Grade 7-8 stable digital-track rule")
+                _add_expected(expected, identity, digital, ["target-rule:grades-7-8"], RULE_SOURCE, "Grade 7-8 stable digital-track rule")
 
     for membership in roster_members:
         source_group = next((g for g in roster_groups if g.name == membership.group), None)
@@ -398,7 +398,7 @@ def build_expected_memberships(source_rows: Mapping[str, Sequence[Sequence[Any]]
         if lit_ege_ids.issubset(class11_ids):
             for identity_id in sorted(class11_ids - lit_ege_ids):
                 identity = next(item for item in snapshot.identities if str(item["id"]) == identity_id)
-                _add_expected(expected, identity, lit_base, ["списки групп 26-27!R50", "derived=11-minus-literature-ege"], "Структура школы — правила", "Grade 11 Literature Base = class 11 minus Literature EGE")
+                _add_expected(expected, identity, lit_base, ["списки групп 26-27!R50", "derived=11-minus-literature-ege"], RULE_SOURCE, "Grade 11 Literature Base = class 11 minus Literature EGE")
         else:
             issues.append(Issue("source_contradiction", "Literature EGE is not a subset of Grade 11 class", {"class11_ids": sorted(class11_ids), "literature_ege_ids": sorted(lit_ege_ids), "rule": "Grade 11 Literature Base = class 11 minus Literature EGE"}))
 
@@ -454,7 +454,7 @@ def _stale_action(row: dict[str, Any], expected: Sequence[ExpectedRelation], cur
 
 def reconcile_memberships(expected: Sequence[ExpectedRelation], snapshot: ProductionSnapshot, issues: Sequence[Issue], source_rows: Mapping[str, Sequence[Sequence[Any]]], manual_resolutions: Mapping[str, Any] | None = None) -> DryRunPlan:
     manual_resolutions = manual_resolutions or {}
-    plan = DryRunPlan(source_tabs={"spreadsheet_title": "Расписание  2026/27", "tabs": [CLASS_TAB, GROUP_TAB, EXAM_TAB, RULE_TAB]}, expected=list(expected), issues=list(issues), source_rows={key: len(value) for key, value in source_rows.items()}, canonical_students_inspected=len(snapshot.identities))
+    plan = DryRunPlan(source_tabs={"spreadsheet_title": "Расписание  2026/27", "tabs": [CLASS_TAB, GROUP_TAB, EXAM_TAB]}, expected=list(expected), issues=list(issues), source_rows={key: len(value) for key, value in source_rows.items()}, canonical_students_inspected=len(snapshot.identities))
     current = _current_by_key(snapshot.memberships)
     expected_by_key = {item.key(): item for item in expected}
     for key, item in sorted(expected_by_key.items(), key=lambda pair: (pair[1].identity_name, pair[1].group_name)):
@@ -690,7 +690,7 @@ def fetch_authoritative_sources(settings: Settings, database: Database | None = 
     titles = [str((sheet.get("properties") or {}).get("title", "")) for sheet in metadata.get("sheets") or []]
     resolved: dict[str, str] = {}
     ranges: list[str] = []
-    requested = [CLASS_TAB, GROUP_TAB, EXAM_TAB, RULE_TAB]
+    requested = [CLASS_TAB, GROUP_TAB, EXAM_TAB]
     for requested_title in requested:
         actual = next((item for item in titles if item.casefold() == requested_title.casefold()), None)
         if not actual:

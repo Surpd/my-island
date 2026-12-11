@@ -35,20 +35,6 @@ class RevisionContract:
         self.assertEqual(item["field_values"], {"status": {"before": "active", "after": "inactive"}})
         self.assertNotIn("private fixture note", str(item))
 
-    def test_teacher_import_preserves_manual_assignment_dimensions(self):
-        from backend.services.google_sync_service import _apply_plan, _reconciliation_inputs
-        from backend.services.teacher_directory_reconciliation import ReconciliationAssignment, TeacherReconciliationPlan
-        self.db.set_teacher_assignment(self.teacher, self.group, "Math", True, self.actor, base_class_name="8")
-        desired = ReconciliationAssignment(str(self.teacher), "Fixture", "Math", str(self.group), "Fixture",
-                                           "9", None, None, "fixture-source")
-        revision = self.revision()
-        with self.db.connection() as connection:
-            _, _, rows, _ = _reconciliation_inputs(self.db, connection)
-            current = [row for row in rows if str(row["teacher_id"]) == str(self.teacher)]
-            report = _apply_plan(self.db, connection, TeacherReconciliationPlan(assignments=[desired], current_assignments=current))
-        self.assertFalse(report["UPDATE"])
-        self.assertEqual(self.revision(), revision)
-
     def test_homeroom_relation_invalidates_teacher_and_class(self):
         group = self.db.create_group("C " + self.suffix, "class")
         before = self.revision()
@@ -135,6 +121,65 @@ class RevisionContract:
         self.assertEqual(stale.exception.status_code, 409)
         self.assertEqual(directory_history(self.db, "groups", self.group)["items"][0]["changed_fields"], ["assignments"])
 
+    def test_subgroup_transfer_preserves_dated_membership_records(self):
+        student = self.db.create_identity("student", "Membership " + self.suffix)["id"]
+        source = self.group
+        target = self.db.create_group("Target " + self.suffix, "instructional")["id"]
+        imported = self.db.create_membership(source, student, "student", "official_import", "roster:1")["id"]
+        with self.db.connection() as connection:
+            expired_membership = self.db.execute(connection, """INSERT INTO memberships
+                (group_id, identity_id, member_role, source, source_ref, valid_until)
+                VALUES (?, ?, 'student', 'admin_override', 'historic:1', '2000-01-01') RETURNING id""", (source, student)).fetchone()["id"]
+            expired_target_membership = self.db.execute(connection, """INSERT INTO memberships
+                (group_id, identity_id, member_role, source, source_ref, valid_until)
+                VALUES (?, ?, 'student', 'admin_override', 'historic:2', '2000-01-01') RETURNING id""", (target, student)).fetchone()["id"]
+            expired_override = self.db.execute(connection, """INSERT INTO membership_overrides
+                (identity_id, group_id, member_role, action, valid_until)
+                VALUES (?, ?, 'student', 'include', '2000-01-01') RETURNING id""", (student, target)).fetchone()["id"]
+            expired_exclusion = self.db.execute(connection, """INSERT INTO membership_overrides
+                (identity_id, group_id, member_role, action, valid_until)
+                VALUES (?, ?, 'student', 'exclude', '2000-01-01') RETURNING id""", (student, target)).fetchone()["id"]
+            future_override = self.db.execute(connection, """INSERT INTO membership_overrides
+                (identity_id, group_id, member_role, action, valid_from)
+                VALUES (?, ?, 'student', 'exclude', '2099-01-01') RETURNING id""", (student, source)).fetchone()["id"]
+            future_membership = self.db.execute(connection, """INSERT INTO memberships
+                (group_id, identity_id, member_role, source, source_ref, valid_from)
+                VALUES (?, ?, 'student', 'admin_override', 'scheduled:1', '2099-01-01') RETURNING id""", (target, student)).fetchone()["id"]
+
+        before = self.revision(student)
+        with self.assertRaisesRegex(ValueError, "scheduled change"):
+            self.db.update_student_memberships(student, source, target, self.actor)
+        with self.assertRaisesRegex(ValueError, "scheduled change"):
+            self.db.set_membership_override(student, source, "student", "exclude", self.actor)
+        self.assertEqual(self.revision(student), before)
+        with self.db.connection() as connection:
+            self.db.execute(connection, "UPDATE membership_overrides SET active = FALSE WHERE id = ?", (future_override,))
+        with self.assertRaisesRegex(ValueError, "scheduled change"):
+            self.db.update_student_memberships(student, source, target, self.actor)
+        with self.assertRaisesRegex(ValueError, "scheduled change"):
+            self.db.set_membership_override(student, target, "student", "include", self.actor)
+        with self.db.connection() as connection:
+            self.assertTrue(self.db.execute(connection, "SELECT active FROM memberships WHERE id = ?", (future_membership,)).fetchone()["active"])
+            self.db.execute(connection, "UPDATE memberships SET active = FALSE WHERE id = ?", (future_membership,))
+
+        explicit_exclusion = self.db.set_membership_override(student, target, "student", "exclude", self.actor)
+        self.assertEqual(explicit_exclusion["action"], "exclude")
+        self.assertEqual(self.db.list_group_students(target), [])
+        result = self.db.update_student_memberships(student, source, target, self.actor)
+        self.assertFalse(result["idempotent"])
+        self.assertTrue(self.db.update_student_memberships(student, source, target, self.actor)["idempotent"])
+        with self.db.connection() as connection:
+            for membership_id in (imported, expired_membership, expired_target_membership):
+                self.assertTrue(self.db.execute(connection, "SELECT active FROM memberships WHERE id = ?", (membership_id,)).fetchone()["active"])
+            for override_id in (expired_override, expired_exclusion):
+                self.assertTrue(self.db.execute(connection, "SELECT active FROM membership_overrides WHERE id = ?", (override_id,)).fetchone()["active"])
+            new_target = self.db.execute(connection, """SELECT source_ref FROM memberships WHERE group_id = ? AND identity_id = ?
+                AND valid_from IS NULL AND valid_until IS NULL AND active IS TRUE""", (target, student)).fetchall()
+            self.assertEqual(len(new_target), 1)
+            self.assertTrue(new_target[0]["source_ref"].startswith("membership_override:"))
+        self.assertEqual(self.db.list_group_students(source), [])
+        self.assertEqual([row["id"] for row in self.db.list_group_students(target)], [student])
+
     def test_batch_memberships_and_group_fields_roll_back_together(self):
         student = self.db.create_identity("student", "Fixture student " + self.suffix)["id"]
         group_rev = self.db.get_group(self.group)["revision"]
@@ -197,19 +242,13 @@ URL = os.getenv("MY_ISLAND_DIRECTORY_TEST_DATABASE_URL", "")
 @unittest.skipUnless(URL, "requires isolated directory PostgreSQL fixture")
 class PostgresDirectoryTests(RevisionContract, unittest.TestCase):
     def test_import_failure_rolls_back_on_autocommit_connection(self):
-        from unittest.mock import patch
-        from backend.services.google_sync_service import refresh_teacher_directory_reconciliation_apply
+        from backend.services.directory_revisions import directory_import_connection
         database = Database(database_url=URL, autocommit=True)
         revision = self.revision()
-
-        def interrupted(db, connection):
-            db.execute(connection, "UPDATE identities SET status='inactive' WHERE id=?", (self.teacher,))
-            raise RuntimeError("interrupted import")
-
-        with patch("backend.services.google_sync_service._structured_teacher_source", return_value=("book", "test", "sheet", [])), \
-                patch("backend.services.google_sync_service._ensure_literature_11_base", side_effect=interrupted):
-            with self.assertRaisesRegex(RuntimeError, "interrupted import"):
-                refresh_teacher_directory_reconciliation_apply(database, None)
+        with self.assertRaisesRegex(RuntimeError, "interrupted import"):
+            with directory_import_connection(database) as connection:
+                database.execute(connection, "UPDATE identities SET status='inactive' WHERE id=?", (self.teacher,))
+                raise RuntimeError("interrupted import")
         self.assertEqual(self.revision(), revision)
 
     @classmethod

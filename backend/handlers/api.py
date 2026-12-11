@@ -71,10 +71,6 @@ from backend.services.school_experiment_workspace import (
 from backend.services.student_schedule_validation import validate_student_projections
 from backend.services.teacher import journal_view
 from backend.config import get_settings
-from backend.services.student_membership_reconciliation import run_live_dry_run, GoogleLiveError as ReconciliationGoogleLiveError
-from backend.services.student_membership_apply import StudentMembershipApplyBlocked, apply_reviewed_plan, _readback
-from backend.services.student_membership_manual_resolutions import load_manual_resolutions
-from backend.services.student_membership_reconciliation import fetch_authoritative_sources, load_production_snapshot
 from backend.services.telegram_admin_bot import handle_telegram_update, notify_registration_result
 
 logger = logging.getLogger(__name__)
@@ -368,10 +364,6 @@ class JournalTeamMembersPayload(BaseModel):
 
 class BrowserCodePayload(BaseModel):
     code: str = Field(max_length=256)
-
-
-class ReconciliationReviewPayload(BaseModel):
-    approved: bool = True
 
 
 class ScheduleDraftPayload(BaseModel):
@@ -1242,8 +1234,8 @@ def create_router(database: Database) -> APIRouter:
         require_role(telegram_user, "admin")
         if kind not in {None, "student", "teacher"}:
             raise HTTPException(status_code=400, detail="kind must be student or teacher")
-        if include_inactive and kind != "teacher":
-            raise HTTPException(status_code=400, detail="include_inactive is available only for teachers")
+        if include_inactive and kind not in {"student", "teacher"}:
+            raise HTTPException(status_code=400, detail="include_inactive requires a student or teacher directory")
         return {"items": database.list_people_library_summary(kind=kind, query=q, class_name=class_name, group_id=group_id, has_issues=has_issues, protected=protected, include_inactive=include_inactive)}
 
     @router.get("/admin/people/filters")
@@ -1336,16 +1328,20 @@ def create_router(database: Database) -> APIRouter:
         return verify_google_status(get_settings())
 
     @router.post("/admin/google/sheets/probe")
-    def admin_sheets_probe(source: str = Query(pattern="^(5|6|7|8|9|10|11|school|export)$"), renew: bool = False,
+    def admin_sheets_probe(source: str = Query(pattern="^(5|6|7|8|9|10|11|school|export|structure)$"), renew: bool = False,
                            x_journal_cron_secret: str | None = Header(default=None, alias="X-Journal-Cron-Secret")):
         settings = get_settings()
         import time
+        expiry_var = "GOOGLE_SHEETS_STRUCTURE_PROBE_UNTIL" if source == "structure" else "GOOGLE_SHEETS_PROBE_UNTIL"
         try:
-            until = int(os.getenv("GOOGLE_SHEETS_PROBE_UNTIL", "0"))
+            until = int(os.getenv(expiry_var, "0"))
         except ValueError:
             until = 0
         if until <= time.time() or not settings.journal_cron_secret or not x_journal_cron_secret or not hmac.compare_digest(settings.journal_cron_secret, x_journal_cron_secret):
             raise HTTPException(status_code=401, detail="Deployment probe authorization failed")
+        if source == "structure":
+            from backend.services.school_structure_probe import structure_probe
+            return structure_probe(database, settings)
         from backend.services.sheets_probe import read_probe, export_probe
         try:
             result = export_probe(settings) if source == "export" else read_probe(settings, source, renew=renew)
@@ -1410,53 +1406,6 @@ def create_router(database: Database) -> APIRouter:
         if not run:
             raise HTTPException(status_code=404, detail="Reconciliation run was not found")
         return run
-
-    @router.post("/admin/reconciliation/student-memberships/dry-run")
-    def student_membership_reconciliation_dry_run(init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):
-        telegram_user = authenticate(init_data, x_dev_auth, x_telegram_init_data)
-        actor = require_role(telegram_user, "admin")
-        try:
-            payload = run_live_dry_run(database, get_settings())
-        except (ReconciliationGoogleLiveError, ValueError, RuntimeError) as error:
-            raise HTTPException(status_code=502, detail=str(error)) from error
-        run_id = database.create_reconciliation_run(actor["id"], payload)
-        database.record_audit_event("student_membership_reconciliation.dry_run", "reconciliation_run", {"run_id": run_id, "mode": "read_only", "summary": payload.get("summary", {})}, actor["id"])
-        return {"id": run_id, "status": "ready_for_review", "payload": payload}
-
-    @router.post("/admin/reconciliation/student-memberships/runs/{run_id}/review")
-    def review_student_membership_reconciliation(run_id: str, payload: ReconciliationReviewPayload, init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):
-        telegram_user = authenticate(init_data, x_dev_auth, x_telegram_init_data)
-        actor = require_role(telegram_user, "admin")
-        if not payload.approved:
-            raise HTTPException(status_code=400, detail="Use a new dry-run after rejecting a plan")
-        run = database.mark_reconciliation_reviewed(run_id, actor["id"])
-        if not run:
-            raise HTTPException(status_code=409, detail="Run is missing or is no longer reviewable")
-        database.record_audit_event("student_membership_reconciliation.reviewed", "reconciliation_run", {"run_id": run_id}, actor["id"])
-        return run
-
-    @router.post("/admin/reconciliation/student-memberships/apply")
-    def apply_student_membership_reconciliation(run_id: str, init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):
-        telegram_user = authenticate(init_data, x_dev_auth, x_telegram_init_data)
-        actor = require_role(telegram_user, "admin")
-        run = database.get_reconciliation_run(run_id)
-        if not run or run.get("status") != "approved":
-            raise HTTPException(status_code=409, detail="A reviewed reconciliation run is required")
-        try:
-            settings = get_settings()
-            source_rows, source_meta = fetch_authoritative_sources(settings)
-            snapshot = load_production_snapshot(database)
-            manual = load_manual_resolutions()
-            current_payload = run_live_dry_run(database, settings)
-            if json.dumps(current_payload.get("summary", {}), sort_keys=True) != json.dumps(run["payload"].get("summary", {}), sort_keys=True):
-                raise StudentMembershipApplyBlocked("Reviewed run is stale; run a new dry-run")
-            result = apply_reviewed_plan(database, settings, run["payload"], source_rows, source_meta, snapshot, current_payload, manual)
-            result["readback"] = _readback(database, result["teacher_before"])
-        except (ReconciliationGoogleLiveError, StudentMembershipApplyBlocked, ValueError, RuntimeError) as error:
-            raise HTTPException(status_code=409, detail=str(error)) from error
-        stored = database.finish_reconciliation_run(run_id, result)
-        database.record_audit_event("student_membership_reconciliation.applied", "reconciliation_run", {"run_id": run_id, "readback": result.get("readback")}, actor["id"])
-        return stored
 
     @router.get("/admin/groups")
     def admin_groups(include_archived: bool = False, init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data")):
@@ -2673,6 +2622,23 @@ def create_router(database: Database) -> APIRouter:
                     item["selection_stale"] = bool(active.get("selection_stale"))
                     item["selected_revision"] = active.get("selected_revision")
         return {"items": items}
+
+    @router.get("/admin/school-structure/export")
+    @router.post("/admin/school-structure/export")
+    def admin_school_structure_export(request: Request, init_data: str | None = None,
+                                      x_dev_auth: str | None = Header(default=None),
+                                      x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data"),
+                                      my_island_admin_session: str | None = Cookie(default=None)):
+        # A browser token must pass the normal session verification. Reject
+        # development impersonation even where development auth is enabled.
+        browser_auth = x_dev_auth if x_dev_auth and x_dev_auth.startswith("browser:") else None
+        principal = authenticate(init_data, browser_auth, x_telegram_init_data, my_island_admin_session)
+        require_role(principal, "admin")
+        from backend.handlers.school_directory_api import school_structure_export_response
+
+        if request.headers.get("x-preview-id") or request.headers.get("x-student-preview-id"):
+            raise HTTPException(status_code=403, detail="Preview sessions are read-only")
+        return school_structure_export_response(database, status_only=request.method == "GET")
 
     @router.get("/admin/schedule/experiments/school/directory")
     def admin_school_directory(init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data"), x_school_admin_session: str | None = Header(default=None)):

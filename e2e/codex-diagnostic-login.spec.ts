@@ -54,7 +54,12 @@ test('diagnostic login loads the existing admin shell, never borrowing the human
   await expect(page.getByRole('heading', { name: 'Расписание школы' })).toBeVisible();
   await page.getByRole('button', { name: 'Настройки', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Backend и школьная база' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Переподключить Google' })).toHaveCount(0);
+  const integrations = page.getByRole('region', { name: 'Подключения Google' });
+  await expect(integrations).toBeVisible();
+  await expect(integrations.getByRole('button')).toHaveCount(0);
+  await expect(integrations.getByRole('link')).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Google Sheets', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Google Classroom', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Журналы и оценки', exact: true }).click();
   await page.getByRole('tablist', { name: 'Класс', exact: true }).getByRole('tab', { name: /^9 класс/ }).click();
   await expect(page.getByRole('rowheader', { name: 'Диагностический предмет' })).toBeVisible();

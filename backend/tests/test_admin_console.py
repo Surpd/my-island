@@ -102,9 +102,12 @@ class AdminConsoleDatabaseTests(unittest.TestCase):
             self.database.create_identity("teacher", "Учитель Тест 2", actor_user_id=self.user_id)
 
     def test_membership_transfer_preserves_imported_rows_and_hides_excluded_members(self):
-        source = self.database.create_group("9-А", "class", base_class_name="9-А", actor_user_id=self.user_id)
+        base_class = self.database.create_group("9-А", "class", base_class_name="9-А", actor_user_id=self.user_id)
+        source = self.database.create_group("math-B", "subject_group", subject="Математика", base_class_name="9", actor_user_id=self.user_id)
         target = self.database.create_group("math-A", "subject_group", subject="Математика", base_class_name="9", actor_user_id=self.user_id)
         student = self.database.create_identity("student", "Тестовый ученик", "9-А", actor_user_id=self.user_id)
+        with self.assertRaisesRegex(ValueError, "requires another administrative class"):
+            self.database.update_student_memberships(student["id"], base_class["id"], target["id"], self.user_id)
         imported = self.database.create_membership(source["id"], student["id"], "student", "official_import", "source:row:1")
         self.database.update_student_memberships(student["id"], source["id"], target["id"], self.user_id, "Перевод")
         with self.database.connection() as connection:
@@ -115,6 +118,7 @@ class AdminConsoleDatabaseTests(unittest.TestCase):
         self.assertEqual(excluded["action"], "exclude")
         self.assertEqual(included["action"], "include")
         groups = {item["id"]: item for item in self.database.list_groups_admin()}
+        self.assertEqual(groups[base_class["id"]]["student_count"], 1)
         self.assertEqual(groups[source["id"]]["student_count"], 0)
         self.assertEqual(groups[target["id"]]["student_count"], 1)
 

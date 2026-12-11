@@ -134,7 +134,11 @@ export function membershipGroupId(membership: DirectoryRow): string {
 }
 
 export function studentMemberships(student: DirectoryRow): DirectoryRow[] {
-  const all = [...((student.instructional_memberships || []) as DirectoryRow[]), ...((student.memberships || []) as DirectoryRow[])];
+  const all = [
+    ...((student.instructional_memberships || []) as DirectoryRow[]),
+    ...((student.exam_profile_memberships || []) as DirectoryRow[]),
+    ...((student.memberships || []) as DirectoryRow[]),
+  ];
   return all.filter((item, index) => all.findIndex((other) => membershipGroupId(other) === membershipGroupId(item)) === index);
 }
 

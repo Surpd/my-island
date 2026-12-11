@@ -37,10 +37,15 @@ class ServiceAccountSheetsClient(GoogleLiveClient):
             raise GoogleLiveError("Sheets credentials cannot be used for other Google services")
         return super().get(base_url, path, params)
 
-
 @lru_cache(maxsize=4)
 def _service_client(path: str, write: bool) -> ServiceAccountSheetsClient:
     return ServiceAccountSheetsClient(path, write)
+
+
+def structure_export_client(settings: Any) -> ServiceAccountSheetsClient:
+    if settings.local_test_mode or settings.google_sheets_auth_mode != "service_account":
+        raise GoogleLiveError("School structure export requires the Sheets service account")
+    return _service_client(settings.google_sheets_service_account_file, write=True)
 
 
 def sheets_client(settings: Any, database: Any = None, *, write: bool = False) -> tuple[GoogleLiveClient, str]:

@@ -269,3 +269,22 @@ test('two open group forms preserve the second draft on a stale save', async ({ 
     await second.close();
   }
 });
+
+test('directory export status loads the saved sheet and refreshes it on request', async ({ page }) => {
+  const calls: string[] = [];
+  const sheetUrl = 'https://docs.google.com/spreadsheets/d/synthetic-school-test/edit';
+  await page.route('**/api/admin/school-structure/export', async route => {
+    calls.push(route.request().method());
+    await route.fulfill({ json: { spreadsheet_id: 'synthetic-school-test', spreadsheet_url: sheetUrl, exported_at: '2026-12-11T06:00:00Z' } });
+  });
+  await page.goto('/admin/people?role=admin');
+  const action = page.getByRole('button', { name: 'Обновить выгрузку' });
+  await expect(action).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Открыть таблицу выгрузки' })).toHaveAttribute('href', sheetUrl);
+  await expect(page.getByText(/^Последняя успешная выгрузка:/)).toBeVisible();
+  await expect.poll(() => calls).toEqual(['GET']);
+  await action.click();
+  await expect.poll(() => calls).toEqual(['GET', 'POST']);
+  await expect(page.getByRole('link', { name: 'Открыть таблицу выгрузки' })).toHaveAttribute('href', sheetUrl);
+  await expect(page.getByText(/^Последняя успешная выгрузка:/)).toBeVisible();
+});
