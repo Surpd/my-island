@@ -9,9 +9,9 @@ from backend.config import Settings
 from backend.handlers.api import create_router
 from backend.services.google_live import GoogleApiError, GoogleLiveError
 from backend.services.sheets_probe import read_probe, export_probe
-from backend.services.school_structure_export import INITIAL_TAB
+from backend.services.school_structure_export import INITIAL_TAB, SYNTHETIC_PROBE_TIMESTAMPS
 from backend.services.school_structure_probe import (
-    PINNED_SPREADSHEET_ID, REVISIONS, _grid_fingerprint, _published_tab_ids, structure_probe,
+    PINNED_SPREADSHEET_ID, _grid_fingerprint, _published_tab_ids, structure_probe,
 )
 
 class ProbeTests(unittest.TestCase):
@@ -114,12 +114,12 @@ class StructureProbeTests(unittest.TestCase):
         self.assertEqual(self._verify_readback.call_count, 2)
 
         self.google.batch_update_spreadsheet.reset_mock()
-        self._destination_state.return_value = self.tabs, REVISIONS[1]
+        self._destination_state.return_value = self.tabs, SYNTHETIC_PROBE_TIMESTAMPS[1]
         self.assertEqual(self.run_probe()["status"], "passed")
         self.google.batch_update_spreadsheet.assert_called_once()
 
         self.google.batch_update_spreadsheet.reset_mock()
-        self._destination_state.return_value = self.tabs, REVISIONS[2]
+        self._destination_state.return_value = self.tabs, SYNTHETIC_PROBE_TIMESTAMPS[2]
         self.assertEqual(self.run_probe()["status"], "passed")
         self.google.batch_update_spreadsheet.assert_not_called()
 
@@ -136,7 +136,7 @@ class StructureProbeTests(unittest.TestCase):
     def test_does_not_write_to_altered_real_wrong_or_busy_target(self):
         self._destination_state.return_value = self.tabs, "2026-12-11T00:00:00+00:00"
         self.assertEqual(self.run_probe(), {"status": "blocked", "phase": "destination"})
-        self._destination_state.return_value = self.tabs, REVISIONS[1]
+        self._destination_state.return_value = self.tabs, SYNTHETIC_PROBE_TIMESTAMPS[1]
         self._verify_readback.side_effect = GoogleLiveError("Altered contents")
         self.assertEqual(self.run_probe()["phase"], "destination")
         self.database.execute.return_value.fetchone.return_value = {"acquired": False}

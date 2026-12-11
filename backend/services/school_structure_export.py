@@ -23,6 +23,10 @@ INITIAL_TAB = "MY_ISLAND_STRUCTURE_INIT"
 TAB_TITLES = ("Сводка", "Предметы × классы", "Учителя", "Ученики", "Классы", "Группы")
 METADATA_KEY = "my-island-school-structure-v1"
 METADATA_ID = 18750063
+SYNTHETIC_PROBE_TIMESTAMPS = {
+    1: "2000-01-01T00:00:01+00:00",
+    2: "2000-01-01T00:01:02+00:00",
+}
 IDENTITY_PATH = Path(__file__).resolve().parents[2] / ".project-identity.json"
 SHEETS_URL = "https://sheets.googleapis.com/"
 TAB_FEATURES = ("merges", "conditionalFormats", "filterViews", "protectedRanges", "basicFilter",
@@ -503,6 +507,8 @@ def _export_target(database, settings):
 def school_structure_export_status(database, settings):
     spreadsheet_id, client = _export_target(database, settings)
     _, exported_at = _destination_state(client, spreadsheet_id)
+    if exported_at in SYNTHETIC_PROBE_TIMESTAMPS.values():
+        exported_at = None
     return _export_response(spreadsheet_id, exported_at)
 
 

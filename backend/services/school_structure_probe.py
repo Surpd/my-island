@@ -11,6 +11,7 @@ from backend.services.school_structure_export import (
     INITIAL_TAB,
     METADATA_ID,
     SHEETS_URL,
+    SYNTHETIC_PROBE_TIMESTAMPS,
     TAB_TITLES,
     WORKBOOK_TITLE,
     SchoolStructureExportBusy,
@@ -30,7 +31,6 @@ SYNTHETIC_TEACHER_ID = "smoke-teacher-001"
 SYNTHETIC_CLASS_ID = "smoke-class-001"
 SYNTHETIC_SUBJECT_GROUP_ID = "smoke-group-001"
 SYNTHETIC_COLOR = "#D13B7A"
-REVISIONS = {1: "2000-01-01T00:00:01+00:00", 2: "2000-01-01T00:01:02+00:00"}
 
 
 def _synthetic_directory(revision: int) -> dict:
@@ -155,7 +155,7 @@ def _verify_readback(client, spreadsheet_id: str, workbook: dict, prior_tabs: di
 
 
 def _workbook(revision):
-    timestamp = datetime.fromisoformat(REVISIONS[revision]).astimezone(ZoneInfo("Europe/Moscow"))
+    timestamp = datetime.fromisoformat(SYNTHETIC_PROBE_TIMESTAMPS[revision]).astimezone(ZoneInfo("Europe/Moscow"))
     return build_workbook(_synthetic_directory(revision), {SYNTHETIC_TEACHER_ID: SYNTHETIC_COLOR}, timestamp)
 
 
@@ -195,7 +195,7 @@ def structure_probe(database, settings):
             if exported_at is None:
                 revisions = (1, 2)
             else:
-                completed = next((revision for revision, stamp in REVISIONS.items() if stamp == exported_at), None)
+                completed = next((revision for revision, stamp in SYNTHETIC_PROBE_TIMESTAMPS.items() if stamp == exported_at), None)
                 if completed is None:
                     return {"status": "blocked", "phase": phase}
                 # A known timestamp alone grants nothing: verify that every populated
@@ -206,7 +206,7 @@ def structure_probe(database, settings):
 
             for revision in revisions:
                 workbook = _workbook(revision)
-                exported_at = REVISIONS[revision]
+                exported_at = SYNTHETIC_PROBE_TIMESTAMPS[revision]
                 phase = "drive_acl"
                 _check_permissions(client, spreadsheet_id)
                 phase = f"write_{revision}"

@@ -19,6 +19,7 @@ from backend.services.school_structure_export import (
     INITIAL_TAB,
     METADATA_ID,
     METADATA_KEY,
+    SYNTHETIC_PROBE_TIMESTAMPS,
     TAB_TITLES,
     WORKBOOK_TITLE,
     SchoolStructureExportUnavailable,
@@ -274,6 +275,15 @@ class SchoolStructurePublishingTest(unittest.TestCase):
         new_marker = batch[-1]["updateDeveloperMetadata"]["developerMetadata"]
         self.assertEqual(json.loads(new_marker["metadataValue"]),
                          {**state, "exported_at": repeated["exported_at"]})
+
+    def test_status_hides_both_synthetic_probe_timestamps(self):
+        for timestamp in SYNTHETIC_PROBE_TIMESTAMPS.values():
+            with self.subTest(timestamp=timestamp):
+                self.managed_metadata({"tabs": dict(zip(TAB_TITLES, range(6))), "exported_at": timestamp})
+                response = school_structure_export_status(self.database, settings())
+                self.assertIsNone(response["exported_at"])
+                self.assertEqual(response["spreadsheet_id"], self.target)
+        self.google.batch_update_spreadsheet.assert_not_called()
 
     def test_known_source_or_oauth_mode_is_rejected_before_provider_calls(self):
         with self.assertRaises(SchoolStructureExportUnavailable):
