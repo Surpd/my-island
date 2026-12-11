@@ -382,7 +382,7 @@ export function SchoolDirectoryAdmin({ api, section, schoolMode = false, live = 
       name: String(groupDraft.name || groupDraft.display_name).trim(),
       display_name: String(groupDraft.display_name || groupDraft.name).trim(),
       subject: groupDraft.subject || '', group_type: groupDraft.group_type || 'instructional', comment: groupDraft.comment || '',
-      ...(!groupDraft.id && groupDraft.group_type !== 'class' ? {
+      ...(groupDraft.group_type !== 'class' ? {
         subject_subgroup: String(groupDraft.subject_subgroup || '').trim() || null,
         exam_track: examTrack(groupDraft) || null,
       } : {}),
@@ -580,7 +580,7 @@ export function SchoolDirectoryAdmin({ api, section, schoolMode = false, live = 
       {schoolMode && !schoolWritable ? <p className="school-source-note">Школьный справочник открыт только для чтения. Настройки можно просмотреть.</p> : null}
       <label className="school-field">Название<input value={groupDraft.display_name ?? groupDraft.name ?? ''} onChange={(e) => setGroupDraft({ ...groupDraft, display_name: e.target.value, name: groupDraft.id ? groupDraft.name : e.target.value })} placeholder="Например, Английский B" /></label><label className="school-field">Предмет или направление<input value={groupDraft.subject || ''} onChange={(e) => setGroupDraft({ ...groupDraft, subject: e.target.value })} placeholder="Математика, Английский…" /></label>{groupDraft.id && subjectLabel(groupDraft.subject) !== subjectLabel(groupDraft._original_subject) ? <p className="school-group-warning" role="alert">Изменение основного предмета влияет на классификацию группы. Предметы существующих занятий и назначений останутся прежними.</p> : null}{!groupDraft._addOnly ? <><label className="school-field">Преподаватель по умолчанию<select value={groupDraft.default_teacher_identity_id || ''} onChange={(e) => setGroupDraft({ ...groupDraft, default_teacher_identity_id: e.target.value })}><option value="">Не назначен</option>{data.teachers.filter((t) => t.status !== "inactive").map((t) => <option key={t.id} value={t.id}>{title(t)}</option>)}</select></label><label className="school-field">Комментарий<textarea value={groupDraft.comment || ''} onChange={(e) => setGroupDraft({ ...groupDraft, comment: e.target.value })} placeholder="Необязательно" /></label></> : null}
       {!groupDraft.id ? <label className="school-field">Тип группы<select value={groupDraft.group_type} onChange={(e) => setGroupDraft({ ...groupDraft, group_type: e.target.value })}><option value="instructional">Учебная группа</option><option value="class">Административный класс</option><option value="exam_track">Экзаменационная группа</option></select></label> : null}
-      {!groupDraft.id && groupDraft.group_type !== 'class' ? <>
+      {groupDraft.group_type !== 'class' ? <>
         <label className="school-field">Подгруппа<input value={groupDraft.subject_subgroup || ''} onChange={(event) => setGroupDraft({ ...groupDraft, subject_subgroup: event.target.value })} /></label>
         <label className="school-field">Экзаменационный профиль<input value={groupDraft.exam_track || ''} onChange={(event) => setGroupDraft({ ...groupDraft, exam_track: event.target.value })} placeholder="ОГЭ или ЕГЭ" /></label>
       </> : null}
@@ -591,7 +591,7 @@ export function SchoolDirectoryAdmin({ api, section, schoolMode = false, live = 
         <DirectoryConflict key={String(remoteGroup.revision)} api={api}
           historyPath={`${schoolMode ? '/api/admin/school' : '/api/admin'}/directory/history/groups/${groupDraft.id}`}
           base={groupDraft._base} draft={groupDraft} remote={remoteGroup}
-          fields={{ display_name: 'Название', group_type: 'Тип группы', subject: 'Предмет', comment: 'Комментарий', default_teacher_identity_id: 'Преподаватель' }}
+          fields={{ display_name: 'Название', group_type: 'Тип группы', subject: 'Предмет', subject_subgroup: 'Подгруппа', exam_track: 'Экзаменационный профиль', comment: 'Комментарий', default_teacher_identity_id: 'Преподаватель' }}
           apply={(merged) => { setError(''); setGroupDraft({ ...merged, _base: remoteGroup, _original_subject: remoteGroup.subject,
             _original_default_teacher_identity_id: remoteGroup.default_teacher_identity_id }); }} />}
       {groupDraft.id && !remoteGroup && <p role="alert">Запись удалена. Введённые значения остаются в форме для копирования.</p>}
