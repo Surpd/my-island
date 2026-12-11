@@ -1,19 +1,35 @@
-"""Publish a private, point-in-time school directory workbook."""
+"""Refresh the private workbook dedicated to the school directory."""
 from collections import defaultdict
 from contextlib import nullcontext
 from copy import copy
-from datetime import datetime
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
 import re
 from zoneinfo import ZoneInfo
 
-from backend.services.google_contract import SHEETS_WRITE_SCOPE
-from backend.services.google_live import GoogleLiveError, GoogleTokenStore, load_google_client
-from backend.services.google_oauth import google_config
+from backend.services.google_contract import SCHOOL_SCHEDULE_SPREADSHEET_ID
+from backend.services.google_live import GoogleLiveError
+from backend.services.google_sheets_auth import SERVICE_ACCOUNT, structure_export_client
+from backend.services.google_sync_service import CURRENT_JOURNAL_SPREADSHEETS
+from backend.services.schedule_sheet_publishing import TEST_EXPORT_TARGET
 from backend.services.school_experiment_workspace import ReadOnlySchoolDatabase, school_class_label, school_editor_directory
 from backend.services.teacher_ui_colors import list_colors
 
 APPROVED_ACCOUNT = "antischool.island@gmail.com"
-APPROVED_OAUTH_CLIENT = "527485591204-plnvki3n358tlb9d52olk98hqrsv6ech.apps.googleusercontent.com"
+WORKBOOK_TITLE = "My Island — Структура школы"
+INITIAL_TAB = "MY_ISLAND_STRUCTURE_INIT"
+TAB_TITLES = ("Сводка", "Предметы × классы", "Учителя", "Ученики", "Классы", "Группы")
+METADATA_KEY = "my-island-school-structure-v1"
+METADATA_ID = 18750063
+IDENTITY_PATH = Path(__file__).resolve().parents[2] / ".project-identity.json"
+SHEETS_URL = "https://sheets.googleapis.com/"
+TAB_FEATURES = ("merges", "conditionalFormats", "filterViews", "protectedRanges", "basicFilter",
+                "charts", "bandedRanges", "rowGroups", "columnGroups", "slicers", "tables", "developerMetadata",
+                "embeddedImages", "drawings", "commentAnchors")
+BOOK_FEATURES = ("namedRanges", "dataSources", "dataSourceSchedules", "comments")
+DESTINATION_ERROR = "Не удалось подтвердить, что таблица закреплена за экспортом структуры школы."
 
 
 class SchoolStructureExportUnavailable(Exception):
@@ -316,7 +332,7 @@ def build_workbook(directory, teacher_colors, timestamp):
                ["Учителя", len(teachers)], ["Ученики", len(students)],
                ["Предметы", len(subjects)]]
     return {
-        "properties": {"title": f"My Island · Структура школы · {timestamp:%Y-%m-%d %H-%M}",
+        "properties": {"title": WORKBOOK_TITLE,
                        "locale": "ru_RU", "timeZone": "Europe/Moscow"},
         "sheets": [
             _sheet("Сводка", summary, widths=(300, 240)),
@@ -330,32 +346,179 @@ def build_workbook(directory, teacher_colors, timestamp):
     }
 
 
-def export_school_structure(database, settings):
-    # A user-owned OAuth credential can create a private Drive file. The
-    # service account used for shared workbooks cannot own such files.
-    config = google_config(settings)
-    if (settings.local_test_mode or not database.database_url or not config.oauth_ready
-            or settings.google_oauth_client_id != APPROVED_OAUTH_CLIENT
-            or settings.google_oauth_allowed_email.casefold() != APPROVED_ACCOUNT
-            or not settings.google_oauth_token_encryption_key or not database.get_google_oauth_credential()):
-        raise SchoolStructureExportUnavailable("Подключите школьный Google-аккаунт с разрешением на экспорт Google Sheets.")
-    store = GoogleTokenStore(database=database, encryption_key=settings.google_oauth_token_encryption_key)
+def _approved_spreadsheet_id(settings):
     try:
-        client, account = load_google_client(config, store, APPROVED_ACCOUNT)
-    except GoogleLiveError:
-        raise SchoolStructureExportUnavailable("Переподключите школьный Google-аккаунт для экспорта.") from None
-    if account != APPROVED_ACCOUNT or SHEETS_WRITE_SCOPE not in str(client.token.get("scope") or "").split():
-        raise SchoolStructureExportUnavailable("Переподключите школьный Google-аккаунт с разрешением на запись в Google Sheets.")
-    source = ReadOnlySchoolDatabase(database.database_url)
-    with source.connection() as connection:
-        snapshot = copy(source)
-        snapshot.connection = lambda: nullcontext(connection)
-        directory = school_editor_directory(snapshot)
-        colors = {str(item["teacher_id"]): item["color"] for item in list_colors(snapshot, "school")}
-    workbook = build_workbook(directory, colors, datetime.now(ZoneInfo("Europe/Moscow")))
-    result = client.create_spreadsheet(workbook)
-    spreadsheet_id = str(result.get("spreadsheetId") or "")
-    if not re.fullmatch(r"[a-zA-Z0-9_-]+", spreadsheet_id):
-        raise GoogleLiveError("Google Sheets did not return a valid spreadsheet ID")
+        targets = json.loads(IDENTITY_PATH.read_text(encoding="utf-8"))["approvedExternalTargets"]
+        destination = targets["googleSheetsStructureExport"]["spreadsheetId"]
+        other_approved_ids = {target.get("spreadsheetId") for name, target in targets.items()
+                              if name != "googleSheetsStructureExport" and isinstance(target, dict)}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        raise SchoolStructureExportUnavailable(DESTINATION_ERROR) from None
+    if (not isinstance(destination, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", destination)
+            or destination in other_approved_ids
+            or destination in {SCHOOL_SCHEDULE_SPREADSHEET_ID, TEST_EXPORT_TARGET,
+                               settings.google_sheets_spreadsheet_id, *CURRENT_JOURNAL_SPREADSHEETS.values(),
+                               os.getenv("GOOGLE_SCHEDULE_EXPORT_SPREADSHEET_ID", "").strip()}):
+        raise SchoolStructureExportUnavailable(DESTINATION_ERROR)
+    return destination
+
+
+def _check_permissions(client, spreadsheet_id):
+    acl = client.drive_permissions(spreadsheet_id)
+    permissions = acl.get("permissions") or []
+    expected = {(APPROVED_ACCOUNT, "owner"), (SERVICE_ACCOUNT, "writer")}
+    if (acl.get("nextPageToken") or len(permissions) != len(expected)
+            or any(item.get("type") != "user" or item.get("deleted") or item.get("pendingOwner") or item.get("view")
+                   for item in permissions)
+            or {(str(item.get("emailAddress") or "").casefold(), item.get("role"))
+                for item in permissions} != expected):
+        raise SchoolStructureExportUnavailable("Таблица должна быть доступна только владельцу и сервисному аккаунту My Island.")
+
+
+def _assert_empty_initial_tab(client, path, spreadsheet_id, sheet_id):
+    # Request the whole initial tab so notes, formatting and formulas anywhere
+    # in the grid also prevent initialization over an existing workbook.
+    result = client.get(SHEETS_URL, path, {
+        "ranges": f"'{INITIAL_TAB}'",
+        "fields": ("spreadsheetId,properties.title,sheets(properties(sheetId,title),"
+                   "data(rowData(values(userEnteredValue,userEnteredFormat,note,textFormatRuns,"
+                   "dataValidation,pivotTable,dataSourceTable,dataSourceFormula,chipRuns)),"
+                   "rowMetadata(developerMetadata),columnMetadata(developerMetadata)))"),
+    })
+    sheets = result.get("sheets", [])
+    if (result.get("spreadsheetId") != spreadsheet_id or result.get("properties", {}).get("title") != WORKBOOK_TITLE
+            or len(sheets) != 1 or sheets[0].get("properties") != {"sheetId": sheet_id, "title": INITIAL_TAB}
+            or any(any(cell for row in grid.get("rowData", []) for cell in row.get("values", []))
+                   or any(grid.get("rowMetadata", [])) or any(grid.get("columnMetadata", []))
+                   for grid in sheets[0].get("data", []))):
+        raise SchoolStructureExportUnavailable(DESTINATION_ERROR)
+
+
+def _destination_state(client, spreadsheet_id):
+    _check_permissions(client, spreadsheet_id)
+    fields = (f"spreadsheetId,properties.title,developerMetadata,{','.join(BOOK_FEATURES)},"
+              f"sheets(properties(sheetId,title,sheetType,hidden),{','.join(TAB_FEATURES)})")
+    path = f"v4/spreadsheets/{spreadsheet_id}"
+    result = client.get(SHEETS_URL, path, {"fields": fields, "commentsViewMode": "COMMENTS_VIEW_MODE_INCLUDED"})
+    sheets = result.get("sheets", [])
+    if (result.get("spreadsheetId") != spreadsheet_id or result.get("properties", {}).get("title") != WORKBOOK_TITLE
+            or any(result.get(key) for key in BOOK_FEATURES)
+            or any(any(sheet.get(key) for key in TAB_FEATURES) for sheet in sheets)):
+        raise SchoolStructureExportUnavailable(DESTINATION_ERROR)
+    tabs = {}
+    for sheet in sheets:
+        props = sheet.get("properties") or {}
+        title, sheet_id = props.get("title"), props.get("sheetId")
+        if (props.get("sheetType") != "GRID" or props.get("hidden") or title in tabs
+                or type(sheet_id) is not int or sheet_id < 0 or sheet_id in tabs.values()):
+            raise SchoolStructureExportUnavailable(DESTINATION_ERROR)
+        tabs[title] = sheet_id
+    metadata = result.get("developerMetadata") or []
+    if not metadata and list(tabs) == [INITIAL_TAB]:
+        _assert_empty_initial_tab(client, path, spreadsheet_id, tabs[INITIAL_TAB])
+        return tabs, None
+    if (len(metadata) != 1 or metadata[0].get("metadataId") != METADATA_ID
+            or metadata[0].get("metadataKey") != METADATA_KEY or metadata[0].get("visibility") != "PROJECT"
+            or metadata[0].get("location", {}).get("spreadsheet") is not True
+            or set(tabs) != set(TAB_TITLES)):
+        raise SchoolStructureExportUnavailable(DESTINATION_ERROR)
+    try:
+        state = json.loads(metadata[0]["metadataValue"])
+        exported_at = state["exported_at"]
+        if state["tabs"] != tabs or datetime.fromisoformat(exported_at).utcoffset() != timezone.utc.utcoffset(None):
+            raise ValueError("Invalid metadata")
+    except (ValueError, KeyError, TypeError):
+        raise SchoolStructureExportUnavailable(DESTINATION_ERROR) from None
+    return tabs, exported_at
+
+
+def _publish_requests(workbook, tabs, exported_at):
+    initializing = INITIAL_TAB in tabs
+    if initializing:
+        first_id = tabs[INITIAL_TAB]
+        # Fixed, unique IDs ensure a concurrent initialization cannot add a second set of tabs.
+        remaining_ids = [sheet_id for sheet_id in range(18750100, 18750106) if sheet_id != first_id]
+        tabs = dict(zip(TAB_TITLES, [first_id, *remaining_ids[:5]], strict=True))
+    requests = [{"updateSpreadsheetProperties": {
+        "properties": workbook["properties"], "fields": "title,locale,timeZone",
+    }}]
+    for index, sheet in enumerate(workbook["sheets"]):
+        title = sheet["properties"]["title"]
+        sheet_id = tabs[title]
+        props = {**sheet["properties"], "sheetId": sheet_id}
+        if initializing and index > 0:
+            requests.append({"addSheet": {"properties": props}})
+        else:
+            requests.append({"updateSheetProperties": {
+                "properties": props, "fields": "title,gridProperties,tabColorStyle",
+            }})
+        grid = sheet["data"][0]
+        requests.append({"updateCells": {
+            "range": {"sheetId": sheet_id}, "rows": grid["rowData"],
+            "fields": "userEnteredValue,userEnteredFormat,textFormatRuns,note,dataValidation,chipRuns",
+        }})
+        for dimension, key in (("COLUMNS", "columnMetadata"), ("ROWS", "rowMetadata")):
+            for offset, size in enumerate(grid[key]):
+                requests.append({"updateDimensionProperties": {
+                    "range": {"sheetId": sheet_id, "dimension": dimension,
+                              "startIndex": offset, "endIndex": offset + 1},
+                    "properties": size, "fields": "pixelSize",
+                }})
+    metadata_value = json.dumps({"tabs": tabs, "exported_at": exported_at}, ensure_ascii=False)
+    if initializing:
+        requests.append({"createDeveloperMetadata": {"developerMetadata": {
+            "metadataId": METADATA_ID, "metadataKey": METADATA_KEY, "metadataValue": metadata_value,
+            "location": {"spreadsheet": True}, "visibility": "PROJECT",
+        }}})
+    else:
+        requests.append({"updateDeveloperMetadata": {
+            "dataFilters": [{"developerMetadataLookup": {"metadataId": METADATA_ID}}],
+            "developerMetadata": {"metadataValue": metadata_value}, "fields": "metadataValue",
+        }})
+    return requests
+
+
+def _export_response(spreadsheet_id, exported_at):
     return {"spreadsheet_id": spreadsheet_id,
-            "spreadsheet_url": f"https://docs.google.com/spreadsheets/d/{spreadsheet_id}/edit"}
+            "spreadsheet_url": f"https://docs.google.com/spreadsheets/d/{spreadsheet_id}/edit",
+            "exported_at": exported_at, "sheet_titles": list(TAB_TITLES)}
+
+
+def _export_target(database, settings):
+    if (settings.local_test_mode or not database.database_url
+            or settings.google_sheets_auth_mode != "service_account"):
+        raise SchoolStructureExportUnavailable("Для экспорта требуется сервисный аккаунт My Island.")
+    spreadsheet_id = _approved_spreadsheet_id(settings)
+    return spreadsheet_id, structure_export_client(settings)
+
+
+def school_structure_export_status(database, settings):
+    spreadsheet_id, client = _export_target(database, settings)
+    _, exported_at = _destination_state(client, spreadsheet_id)
+    return _export_response(spreadsheet_id, exported_at)
+
+
+def export_school_structure(database, settings):
+    spreadsheet_id, client = _export_target(database, settings)
+    # A transaction-scoped lock works across Render processes and transaction
+    # pool routing. Keep the validation, snapshot and atomic Sheets write ordered.
+    with database.connection() as lock_connection:
+        lock = database.execute(lock_connection, "SELECT pg_try_advisory_xact_lock(hashtext(?)) AS acquired",
+                                ("my-island:school-structure-export",)).fetchone()
+        if not lock or not lock["acquired"]:
+            raise SchoolStructureExportUnavailable("Экспорт уже выполняется. Повторите попытку позже.")
+        tabs, _ = _destination_state(client, spreadsheet_id)
+        source = ReadOnlySchoolDatabase(database.database_url)
+        with source.connection() as connection:
+            snapshot = copy(source)
+            snapshot.connection = lambda: nullcontext(connection)
+            directory = school_editor_directory(snapshot)
+            colors = {str(item["teacher_id"]): item["color"] for item in list_colors(snapshot, "school")}
+        timestamp = datetime.now(timezone.utc)
+        exported_at = timestamp.isoformat()
+        workbook = build_workbook(directory, colors, timestamp.astimezone(ZoneInfo("Europe/Moscow")))
+        _check_permissions(client, spreadsheet_id)
+        result = client.batch_update_spreadsheet(spreadsheet_id, _publish_requests(workbook, tabs, exported_at))
+        if result.get("spreadsheetId") != spreadsheet_id:
+            raise GoogleLiveError("Google Sheets did not confirm the approved spreadsheet ID")
+    return _export_response(spreadsheet_id, exported_at)

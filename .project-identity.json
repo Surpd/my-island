@@ -19,6 +19,12 @@
       "databaseHost": "db.kmrcbewmxeqqxfauiwyy.supabase.co",
       "region": "eu-west-1"
     },
+    "googleSheetsStructureExport": {
+      "spreadsheetId": "10-ukRN1t48pjY-38kL2vWIJwPQ3iAmG8Dbgl6ob8xRg",
+      "spreadsheetTitle": "My Island — Структура школы",
+      "ownerAccountEmail": "antischool.island@gmail.com",
+      "serviceAccountEmail": "my-island-sheets@my-island-507717.iam.gserviceaccount.com"
+    },
     "googleSheetsScheduleSource": {
       "spreadsheetId": "1j5dI2VbT0RoW2A5ZkCpMYVdt7cSY4ZjNxQaMWtu--Fo",
       "spreadsheetTitle": "Расписание  2026/27",

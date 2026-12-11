@@ -27,10 +27,7 @@ def build_google_authorization_url(settings: Settings, state: str, prompt: str |
     if integration == "classroom":
         scopes = (*GOOGLE_IDENTITY_SCOPES, *CLASSROOM_READ_SCOPES)
     elif integration == "google":
-        if schedule_export:
-            sheets_scopes = (SHEETS_WRITE_SCOPE,)
-        else:
-            sheets_scopes = () if settings.google_sheets_auth_mode == "service_account" else (SHEETS_READ_SCOPE,)
+        sheets_scopes = () if settings.google_sheets_auth_mode == 'service_account' else (SHEETS_WRITE_SCOPE if schedule_export else SHEETS_READ_SCOPE,)
         scopes = (*GOOGLE_IDENTITY_SCOPES, *sheets_scopes)
     else:
         raise ValueError("Unknown Google integration")

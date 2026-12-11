@@ -261,13 +261,6 @@ class GoogleLiveClient:
             self.token["google_account_email"] = email
         return profile
 
-    def create_spreadsheet(self, spreadsheet: dict[str, Any]) -> dict[str, Any]:
-        return _request_json(Request(
-            "https://sheets.googleapis.com/v4/spreadsheets?fields=spreadsheetId",
-            data=json.dumps(spreadsheet, ensure_ascii=False).encode("utf-8"),
-            headers={"Authorization": f"Bearer {self._access_token()}", "Content-Type": "application/json"},
-            method="POST"))
-
     def batch_update_spreadsheet(self, spreadsheet_id: str, requests: list[dict[str, Any]]) -> dict[str, Any]:
         # Export target validation belongs to the publishing service. Credentials
         # are never returned to the browser or embedded in generated requests.

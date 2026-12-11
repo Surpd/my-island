@@ -34,18 +34,44 @@ export function SchoolDirectoryAdmin({ api, section, schoolMode = false, live = 
   const [error, setError] = useState('');
   const [exporting, setExporting] = useState(false);
   const [exportUrl, setExportUrl] = useState('');
+  const [exportedAt, setExportedAt] = useState<string | null>(null);
+  const [exportError, setExportError] = useState('');
   const exportPending = useRef(false);
+  const exportRequestVersion = useRef(0);
+  useEffect(() => {
+    if (section !== 'groups' || !live || exportPending.current) return;
+    let active = true;
+    const requestVersion = ++exportRequestVersion.current;
+    void api<{ spreadsheet_url: string | null; exported_at: string | null }>('/api/admin/school-structure/export')
+      .then((result) => {
+        if (!active || requestVersion !== exportRequestVersion.current) return;
+        setExportUrl(result.spreadsheet_url || '');
+        setExportedAt(result.exported_at || null);
+        setExportError('');
+      })
+      .catch((reason) => {
+        if (active && requestVersion === exportRequestVersion.current) {
+          setExportError(reason instanceof Error ? reason.message : 'Не удалось загрузить статус выгрузки.');
+        }
+      });
+    return () => { active = false; };
+  }, [api, section, live]);
   const exportStructure = async () => {
     if (exportPending.current) return;
     exportPending.current = true;
+    const requestVersion = ++exportRequestVersion.current;
     setExporting(true);
-    setExportUrl('');
-    setError('');
+    setExportError('');
     try {
-      const result = await api<{ spreadsheet_url: string }>('/api/admin/school-structure/export', { method: 'POST' });
-      setExportUrl(result.spreadsheet_url);
+      const result = await api<{ spreadsheet_url: string; exported_at: string | null }>('/api/admin/school-structure/export', { method: 'POST' });
+      if (requestVersion === exportRequestVersion.current) {
+        setExportUrl(result.spreadsheet_url);
+        setExportedAt(result.exported_at || null);
+      }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Не удалось создать таблицу.');
+      if (requestVersion === exportRequestVersion.current) {
+        setExportError(reason instanceof Error ? reason.message : 'Не удалось обновить выгрузку.');
+      }
     } finally {
       exportPending.current = false;
       setExporting(false);
@@ -536,9 +562,9 @@ export function SchoolDirectoryAdmin({ api, section, schoolMode = false, live = 
     <div className="school-editor-heading"><span className={schoolMode ? `school-connection ${connectionLost ? 'is-disconnected' : 'is-connected'}` : 'school-connection'}><i />{schoolMode ? connectionLost ? 'Supabase · Нет связи' : 'Supabase · Подключено' : connectionLabel}</span></div>
     {live && <div className="admin-button-row">
       <button className="admin-button" disabled={exporting || connectionLost} onClick={() => void exportStructure()}>
-        {exporting ? 'Создаём таблицу…' : 'Экспорт в новую Google Таблицу'}
+        {exporting ? 'Обновляем…' : 'Обновить выгрузку'}
       </button>
-      <span aria-live="polite">{exportUrl && <a className="admin-link" href={exportUrl} target="_blank" rel="noreferrer">Открыть созданную таблицу</a>}</span>
+      <span aria-live="polite">{exportUrl && <a className="admin-link" href={exportUrl} target="_blank" rel="noreferrer">Открыть таблицу выгрузки</a>}{exportedAt ? <small>Последняя успешная выгрузка: {new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Moscow' }).format(new Date(exportedAt))}</small> : null}{exportError ? <small role="alert" className="admin-error-text">{exportError}</small> : null}</span>
     </div>}
     <div className="school-editor-tabs" role="tablist" aria-label="Раздел справочника">{([['board', 'Доска'], ['students', 'Ученики']] as const).map(([key, label]) => <button role="tab" aria-selected={view === key} key={key} className={view === key ? 'is-active' : ''} onClick={() => setView(key)}>{label}</button>)}</div>
     {view === 'board' ? <>

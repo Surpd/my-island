@@ -1,3 +1,4 @@
+import json
 import os
 from contextlib import nullcontext
 from datetime import datetime
@@ -10,22 +11,26 @@ from fastapi.testclient import TestClient
 
 from backend.handlers.api import create_router
 from backend.handlers.school_directory_api import create_school_directory_router
-from backend.services.google_contract import SHEETS_READ_SCOPE, SHEETS_WRITE_SCOPE
+from backend.services.google_contract import SCHOOL_SCHEDULE_SPREADSHEET_ID
+from backend.services.google_live import GoogleLiveError
+from backend.services.google_sheets_auth import SERVICE_ACCOUNT
 from backend.services.school_structure_export import (
     APPROVED_ACCOUNT,
-    APPROVED_OAUTH_CLIENT,
+    INITIAL_TAB,
+    METADATA_ID,
+    METADATA_KEY,
+    TAB_TITLES,
+    WORKBOOK_TITLE,
     SchoolStructureExportUnavailable,
     build_workbook,
     export_school_structure,
+    school_structure_export_status,
 )
 
 APPROVED_URL = "postgresql://postgres.kmrcbewmxeqqxfauiwyy@aws-1-eu-west-1.pooler.supabase.com/postgres"
 def settings(**overrides):
     values = dict(app_env="production", database_url=APPROVED_URL, local_test_mode=False,
-                  google_oauth_client_id=APPROVED_OAUTH_CLIENT,
-                  google_oauth_allowed_email=APPROVED_ACCOUNT,
-                  google_oauth_client_secret="fixture", google_oauth_redirect_uri="https://example.invalid",
-                  google_oauth_token_encryption_key="fixture", google_sheets_spreadsheet_id="",
+                  google_sheets_auth_mode="service_account", google_sheets_spreadsheet_id="",
                   google_classroom_course_id="")
     return SimpleNamespace(**(values | overrides))
 
@@ -53,33 +58,6 @@ class SchoolStructureWorkbookTest(unittest.TestCase):
         student = sheets["Ученики"][1]["values"][0]["userEnteredValue"]
         self.assertEqual(student, {"stringValue": '=IMPORTDATA("example")'})
         self.assertEqual(sheets["Классы"][1]["values"][1]["userEnteredValue"], {"numberValue": 1})
-
-    def test_rejects_unapproved_configuration_and_read_only_grants(self):
-        database = Mock(database_url=APPROVED_URL)
-        with patch("backend.services.school_structure_export.load_google_client") as load:
-            with self.assertRaises(SchoolStructureExportUnavailable):
-                export_school_structure(database, settings(google_oauth_allowed_email="wrong@example.invalid"))
-            load.assert_not_called()
-            client = Mock(token={"scope": SHEETS_READ_SCOPE})
-            load.return_value = client, APPROVED_ACCOUNT
-            with self.assertRaises(SchoolStructureExportUnavailable):
-                export_school_structure(database, settings())
-            client.create_spreadsheet.assert_not_called()
-
-    def test_create_uses_only_the_new_workbook_and_derives_its_url_from_the_id(self):
-        database = Mock(database_url=APPROVED_URL)
-        google = Mock(token={"scope": SHEETS_WRITE_SCOPE})
-        google.create_spreadsheet.return_value = {"spreadsheetId": "new-book", "spreadsheetUrl": "https://example.invalid"}
-        with patch("backend.services.school_structure_export.ReadOnlySchoolDatabase.connection", return_value=nullcontext(Mock())), \
-                patch("backend.services.school_structure_export.load_google_client", return_value=(google, APPROVED_ACCOUNT)), \
-                patch("backend.services.school_structure_export.school_editor_directory", return_value={
-                    "groups": [], "students": [], "teachers": [],
-                }), patch("backend.services.school_structure_export.list_colors", return_value=[]):
-            output = export_school_structure(database, settings())
-        self.assertEqual(output, {"spreadsheet_id": "new-book", "spreadsheet_url": "https://docs.google.com/spreadsheets/d/new-book/edit"})
-        self.assertEqual(len(google.method_calls), 1)
-        self.assertEqual(google.method_calls[0][0], "create_spreadsheet")
-        self.assertEqual(len(google.create_spreadsheet.call_args.args[0]["sheets"]), 6)
 
     def test_group_scope_intersects_declared_classes_and_colors_qualified_coteachers(self):
         grade_a = {"id": "c1", "name": "7-А", "group_type": "class"}
@@ -211,6 +189,132 @@ class SchoolStructureWorkbookTest(unittest.TestCase):
         self.assertIn("«basic» в назначении, «advanced» в группе", review)
 
 
+
+class SchoolStructurePublishingTest(unittest.TestCase):
+    def setUp(self):
+        self.target = "structure-book"
+        self.database = Mock(database_url=APPROVED_URL)
+        self.database.connection.return_value = nullcontext(Mock())
+        self.database.execute.return_value.fetchone.return_value = {"acquired": True}
+        self.google = Mock()
+        self.google.drive_permissions.return_value = {"permissions": [
+            {"type": "user", "role": "owner", "emailAddress": APPROVED_ACCOUNT},
+            {"type": "user", "role": "writer", "emailAddress": SERVICE_ACCOUNT},
+        ]}
+        self.google.batch_update_spreadsheet.return_value = {"spreadsheetId": self.target}
+        self.identity = Mock()
+        self.approve_target(self.target)
+        for replacement in (
+            patch("backend.services.school_structure_export.IDENTITY_PATH", self.identity),
+            patch("backend.services.school_structure_export.structure_export_client", return_value=self.google),
+            patch("backend.services.school_structure_export.ReadOnlySchoolDatabase.connection",
+                  return_value=nullcontext(Mock())),
+            patch("backend.services.school_structure_export.school_editor_directory",
+                  return_value={"groups": [], "students": [], "teachers": []}),
+            patch("backend.services.school_structure_export.list_colors", return_value=[]),
+        ):
+            replacement.start()
+            self.addCleanup(replacement.stop)
+
+    def approve_target(self, target):
+        self.identity.read_text.return_value = json.dumps({
+            "approvedExternalTargets": {"googleSheetsStructureExport": {"spreadsheetId": target}},
+        })
+
+    def metadata(self, sheets):
+        return {"spreadsheetId": self.target, "properties": {"title": WORKBOOK_TITLE}, "sheets": sheets}
+
+    def initial_metadata(self, *, cell=None):
+        init_props = {"sheetId": 0, "title": INITIAL_TAB}
+        layout = self.metadata([{"properties": {**init_props, "sheetType": "GRID"}}])
+        checked = self.metadata([{"properties": init_props, "data": [
+            {"rowData": [{"values": [cell]}]} if cell else {},
+        ]}])
+        self.google.get.side_effect = [layout, checked]
+
+    def managed_metadata(self, state):
+        result = self.metadata([{"properties": {"sheetId": gid, "title": title, "sheetType": "GRID"}}
+                                for title, gid in state["tabs"].items()])
+        result["developerMetadata"] = [{
+            "metadataId": METADATA_ID, "metadataKey": METADATA_KEY, "visibility": "PROJECT",
+            "location": {"spreadsheet": True}, "metadataValue": json.dumps(state),
+        }]
+        self.google.get.side_effect = None
+        self.google.get.return_value = result
+        return result
+
+    def test_initialization_and_repeat_keep_the_same_book_and_sheet_ids(self):
+        self.initial_metadata()
+        initial = school_structure_export_status(self.database, settings())
+        self.assertIsNone(initial["exported_at"])
+        metadata_request, grid_request = self.google.get.call_args_list
+        self.assertEqual(metadata_request.args[2]["commentsViewMode"], "COMMENTS_VIEW_MODE_INCLUDED")
+        self.assertEqual(grid_request.args[2]["ranges"], f"'{INITIAL_TAB}'")
+        self.google.batch_update_spreadsheet.assert_not_called()
+        self.initial_metadata()
+        first = export_school_structure(self.database, settings())
+        target, batch = self.google.batch_update_spreadsheet.call_args.args
+        self.assertEqual(target, self.target)
+        self.assertEqual(first["spreadsheet_url"], "https://docs.google.com/spreadsheets/d/structure-book/edit")
+        self.assertEqual(first["sheet_titles"], list(TAB_TITLES))
+        self.assertEqual(sum("addSheet" in req for req in batch), 5)
+        marker = batch[-1]["createDeveloperMetadata"]["developerMetadata"]
+        state = json.loads(marker["metadataValue"])
+        self.assertEqual(first["exported_at"], state["exported_at"])
+        self.assertEqual(state["tabs"]["Сводка"], 0)
+        self.managed_metadata(state)
+        self.assertEqual(school_structure_export_status(self.database, settings()), first)
+
+        repeated = export_school_structure(self.database, settings())
+        target, batch = self.google.batch_update_spreadsheet.call_args.args
+        self.assertEqual(target, self.target)
+        self.assertFalse(any("addSheet" in req for req in batch))
+        self.assertEqual([req["updateCells"]["range"] for req in batch if "updateCells" in req],
+                         [{"sheetId": gid} for gid in state["tabs"].values()])
+        new_marker = batch[-1]["updateDeveloperMetadata"]["developerMetadata"]
+        self.assertEqual(json.loads(new_marker["metadataValue"]),
+                         {**state, "exported_at": repeated["exported_at"]})
+
+    def test_known_source_or_oauth_mode_is_rejected_before_provider_calls(self):
+        with self.assertRaises(SchoolStructureExportUnavailable):
+            export_school_structure(self.database, settings(google_sheets_auth_mode="oauth"))
+        self.approve_target(SCHOOL_SCHEDULE_SPREADSHEET_ID)
+        with self.assertRaises(SchoolStructureExportUnavailable):
+            export_school_structure(self.database, settings())
+        self.assertEqual(self.google.method_calls, [])
+
+    def test_extra_permission_or_nonblank_initial_cell_prevents_write(self):
+        permissions = self.google.drive_permissions.return_value["permissions"]
+        permissions.append({"type": "anyone", "role": "reader"})
+        with self.assertRaises(SchoolStructureExportUnavailable):
+            export_school_structure(self.database, settings())
+        self.google.get.assert_not_called()
+        permissions.pop()
+        self.initial_metadata(cell={"note": "Occupied"})
+        with self.assertRaises(SchoolStructureExportUnavailable):
+            export_school_structure(self.database, settings())
+        self.google.batch_update_spreadsheet.assert_not_called()
+
+    def test_replaced_tab_or_missing_marker_prevents_write(self):
+        state = {"tabs": dict(zip(TAB_TITLES, range(6))), "exported_at": "2026-12-11T00:00:00+00:00"}
+        response = self.managed_metadata(state)
+        response["sheets"][1]["properties"]["sheetId"] = 99
+        with self.assertRaises(SchoolStructureExportUnavailable):
+            export_school_structure(self.database, settings())
+        response["sheets"][1]["properties"]["sheetId"] = 1
+        del response["developerMetadata"]
+        with self.assertRaises(SchoolStructureExportUnavailable):
+            export_school_structure(self.database, settings())
+        self.google.batch_update_spreadsheet.assert_not_called()
+
+    def test_failure_does_not_report_success_or_retry_write(self):
+        self.initial_metadata()
+        self.google.batch_update_spreadsheet.side_effect = GoogleLiveError("No confirmation")
+        with self.assertRaises(GoogleLiveError):
+            export_school_structure(self.database, settings())
+        self.google.batch_update_spreadsheet.assert_called_once()
+
+
 class SchoolStructureExportRoutesTest(unittest.TestCase):
     def test_both_routes_require_admin_and_use_canonical_backend_database(self):
         database = Mock(database_url=APPROVED_URL)
@@ -227,15 +331,22 @@ class SchoolStructureExportRoutesTest(unittest.TestCase):
         exported = {"spreadsheet_id": "created-book", "spreadsheet_url": "https://docs.google.com/spreadsheets/d/created-book/edit"}
         with patch.dict(os.environ, {"MY_ISLAND_CONSOLIDATED_SCHEDULE": "1"}, clear=True), \
                 patch("backend.handlers.school_directory_api.get_settings", return_value=settings()), \
-                patch("backend.services.school_structure_export.export_school_structure", return_value=exported) as export:
+                patch("backend.services.school_structure_export.export_school_structure", return_value=exported) as export, \
+                patch("backend.services.school_structure_export.school_structure_export_status", return_value=exported) as status:
             browser_path = "/api/admin/school-structure/export"
             school_path = "/api/admin/school/school-structure/export"
             self.assertEqual(client.post(browser_path, headers={"X-Dev-Auth": "admin:1"}).status_code, 401)
             self.assertEqual(client.post(browser_path, headers={"X-Dev-Auth": "browser:student-token"}).status_code, 403)
             self.assertEqual(client.post(school_path, headers={"X-School-Admin-Session": "student-token"}).status_code, 401)
+            self.assertEqual(client.get(browser_path, headers={"X-Dev-Auth": "browser:student-token"}).status_code, 403)
+            self.assertEqual(client.get(school_path, headers={"X-School-Admin-Session": "student-token"}).status_code, 401)
             export.assert_not_called()
+            status.assert_not_called()
             approved_session[0] = True
             self.assertEqual(client.post(browser_path, headers={"X-Dev-Auth": "browser:admin-token"}).json(), exported)
             self.assertEqual(client.post(school_path, headers={"X-School-Admin-Session": "admin-token"}).json(), exported)
+            self.assertEqual(client.get(browser_path, headers={"X-Dev-Auth": "browser:admin-token"}).json(), exported)
+            self.assertEqual(client.get(school_path, headers={"X-School-Admin-Session": "admin-token"}).json(), exported)
             self.assertEqual(export.call_count, 2)
+            self.assertEqual(status.call_count, 2)
             self.assertIs(export.call_args.args[0], database)

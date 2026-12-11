@@ -2619,8 +2619,9 @@ def create_router(database: Database) -> APIRouter:
                     item["selected_revision"] = active.get("selected_revision")
         return {"items": items}
 
+    @router.get("/admin/school-structure/export")
     @router.post("/admin/school-structure/export")
-    def admin_school_structure_export(init_data: str | None = None,
+    def admin_school_structure_export(request: Request, init_data: str | None = None,
                                       x_dev_auth: str | None = Header(default=None),
                                       x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data"),
                                       my_island_admin_session: str | None = Cookie(default=None)):
@@ -2631,7 +2632,9 @@ def create_router(database: Database) -> APIRouter:
         require_role(principal, "admin")
         from backend.handlers.school_directory_api import school_structure_export_response
 
-        return school_structure_export_response(database)
+        if request.headers.get("x-preview-id") or request.headers.get("x-student-preview-id"):
+            raise HTTPException(status_code=403, detail="Preview sessions are read-only")
+        return school_structure_export_response(database, status_only=request.method == "GET")
 
     @router.get("/admin/schedule/experiments/school/directory")
     def admin_school_directory(init_data: str | None = None, x_dev_auth: str | None = Header(default=None), x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data"), x_school_admin_session: str | None = Header(default=None)):
