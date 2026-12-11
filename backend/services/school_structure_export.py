@@ -1,6 +1,6 @@
 """Refresh the private workbook dedicated to the school directory."""
 from collections import defaultdict
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from copy import copy
 from datetime import datetime, timezone
 import json
@@ -33,6 +33,14 @@ DESTINATION_ERROR = "Не удалось подтвердить, что табл
 
 
 class SchoolStructureExportUnavailable(Exception):
+    pass
+
+
+class SchoolStructureExportBusy(SchoolStructureExportUnavailable):
+    pass
+
+
+class SchoolStructureExportPermissionError(SchoolStructureExportUnavailable):
     pass
 
 
@@ -372,7 +380,7 @@ def _check_permissions(client, spreadsheet_id):
                    for item in permissions)
             or {(str(item.get("emailAddress") or "").casefold(), item.get("role"))
                 for item in permissions} != expected):
-        raise SchoolStructureExportUnavailable("Таблица должна быть доступна только владельцу и сервисному аккаунту My Island.")
+        raise SchoolStructureExportPermissionError("Таблица должна быть доступна только владельцу и сервисному аккаунту My Island.")
 
 
 def _assert_empty_initial_tab(client, path, spreadsheet_id, sheet_id):
@@ -498,15 +506,21 @@ def school_structure_export_status(database, settings):
     return _export_response(spreadsheet_id, exported_at)
 
 
-def export_school_structure(database, settings):
-    spreadsheet_id, client = _export_target(database, settings)
+@contextmanager
+def structure_export_lock(database):
     # A transaction-scoped lock works across Render processes and transaction
     # pool routing. Keep the validation, snapshot and atomic Sheets write ordered.
     with database.connection() as lock_connection:
         lock = database.execute(lock_connection, "SELECT pg_try_advisory_xact_lock(hashtext(?)) AS acquired",
                                 ("my-island:school-structure-export",)).fetchone()
         if not lock or not lock["acquired"]:
-            raise SchoolStructureExportUnavailable("Экспорт уже выполняется. Повторите попытку позже.")
+            raise SchoolStructureExportBusy("Экспорт уже выполняется. Повторите попытку позже.")
+        yield
+
+
+def export_school_structure(database, settings):
+    spreadsheet_id, client = _export_target(database, settings)
+    with structure_export_lock(database):
         tabs, _ = _destination_state(client, spreadsheet_id)
         source = ReadOnlySchoolDatabase(database.database_url)
         with source.connection() as connection:
