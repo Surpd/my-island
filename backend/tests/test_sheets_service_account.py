@@ -9,7 +9,7 @@ from backend.database import Database
 from backend.services.google_contract import SHEETS_READ_SCOPE, SHEETS_WRITE_SCOPE
 from backend.services.google_live import GoogleLiveError, GoogleApiError, _request_json
 from backend.services.google_sheets_auth import (
-    DRIVE_METADATA_READ_SCOPE, SERVICE_ACCOUNT, _export_client, _service_client, sheets_client, structure_export_client,
+    SERVICE_ACCOUNT, _service_client, sheets_client, structure_export_client,
 )
 from backend.services.journal_notifications import process_journal_cycle
 from backend.tests.test_journal_cycle_notifications import report, tab
@@ -21,7 +21,6 @@ from backend.services.google_integration_status import sheets_status
 class SheetsCredentialsTests(unittest.TestCase):
     def setUp(self):
         _service_client.cache_clear()
-        _export_client.cache_clear()
         self.settings = SimpleNamespace(google_sheets_auth_mode="service_account",
             google_sheets_service_account_file="/synthetic/key.json", local_test_mode=False,
             google_sheets_spreadsheet_id="schedule", google_oauth_token_encryption_key="", google_oauth_allowed_email="antischool.island@gmail.com", telegram_bot_token="synthetic-bot")
@@ -31,7 +30,6 @@ class SheetsCredentialsTests(unittest.TestCase):
         self.make = self.factory.start()
         self.addCleanup(self.factory.stop)
         self.addCleanup(_service_client.cache_clear)
-        self.addCleanup(_export_client.cache_clear)
 
     def test_sheets_and_export_do_not_load_invalid_user_oauth(self):
         with patch("backend.services.google_sheets_auth.load_google_client", side_effect=AssertionError("OAuth consulted")):
@@ -43,18 +41,11 @@ class SheetsCredentialsTests(unittest.TestCase):
         self.assertEqual(self.make.call_args_list[0].kwargs["scopes"], [SHEETS_READ_SCOPE])
         self.assertEqual(self.make.call_args_list[1].kwargs["scopes"], [SHEETS_WRITE_SCOPE])
 
-    def test_structure_export_checks_published_permissions_with_its_own_scope(self):
+    def test_structure_export_uses_only_sheets_scope(self):
         client = structure_export_client(self.settings)
-        self.assertEqual(self.make.call_args.kwargs["scopes"], [SHEETS_WRITE_SCOPE, DRIVE_METADATA_READ_SCOPE])
-        with patch("backend.services.google_live._request_json", return_value={"permissions": []}) as request:
-            self.assertEqual(client.drive_permissions("fixture"), {"permissions": []})
-            url = request.call_args.args[0].full_url
-            self.assertTrue(url.startswith("https://www.googleapis.com/drive/v3/files/fixture/permissions?"))
-            self.assertIn("includePermissionsForView=published", url)
-        current_client, _ = sheets_client(self.settings, write=True)
         self.assertEqual(self.make.call_args.kwargs["scopes"], [SHEETS_WRITE_SCOPE])
         with self.assertRaises(GoogleLiveError):
-            current_client.drive_permissions("fixture")
+            client.get("https://www.googleapis.com/", "drive/v3/files/fixture/permissions")
 
     def test_refresh_and_process_restart_create_valid_credentials(self):
         client, _ = sheets_client(self.settings)

@@ -2,30 +2,25 @@
 from functools import lru_cache
 from threading import RLock
 from typing import Any
-from urllib.parse import quote
 
 from backend.services.google_contract import SHEETS_READ_SCOPE, SHEETS_WRITE_SCOPE
 from backend.services.google_live import GoogleLiveClient, GoogleLiveError, GoogleTokenStore, load_google_client
 from backend.services.google_oauth import google_config
 
-DRIVE_METADATA_READ_SCOPE = "https://www.googleapis.com/auth/drive.metadata.readonly"
 SERVICE_ACCOUNT = "my-island-sheets@my-island-507717.iam.gserviceaccount.com"
 
 
 class ServiceAccountSheetsClient(GoogleLiveClient):
-    def __init__(self, path: str, write: bool = False, *, check_drive_acl: bool = False):
+    def __init__(self, path: str, write: bool = False):
         from google.oauth2.service_account import Credentials
         try:
-            scopes = [SHEETS_WRITE_SCOPE if write else SHEETS_READ_SCOPE]
-            if check_drive_acl:
-                scopes.append(DRIVE_METADATA_READ_SCOPE)
-            self.credentials = Credentials.from_service_account_file(path, scopes=scopes)
+            self.credentials = Credentials.from_service_account_file(
+                path, scopes=[SHEETS_WRITE_SCOPE if write else SHEETS_READ_SCOPE])
             if self.credentials.service_account_email != SERVICE_ACCOUNT or self.credentials.project_id != "my-island-507717":
                 raise ValueError("Unexpected service account")
         except Exception:
             raise GoogleLiveError("Sheets service account file is unavailable or invalid") from None
         self.lock = RLock()
-        self.check_drive_acl = check_drive_acl
 
     def _access_token(self) -> str:
         from google.auth.transport.requests import Request
@@ -42,34 +37,15 @@ class ServiceAccountSheetsClient(GoogleLiveClient):
             raise GoogleLiveError("Sheets credentials cannot be used for other Google services")
         return super().get(base_url, path, params)
 
-    def drive_permissions(self, spreadsheet_id: str) -> dict:
-        if not self.check_drive_acl:
-            raise GoogleLiveError("Drive permission checks are disabled for these credentials")
-        return super().get(
-            "https://www.googleapis.com/",
-            f"drive/v3/files/{quote(spreadsheet_id, safe='')}/permissions",
-            {
-                "fields": "nextPageToken,permissions(type,role,emailAddress,deleted,pendingOwner,view)",
-                "includePermissionsForView": "published",
-                "pageSize": "100",
-            },
-        )
-
-
-@lru_cache(maxsize=2)
-def _export_client(path: str) -> ServiceAccountSheetsClient:
-    return ServiceAccountSheetsClient(path, write=True, check_drive_acl=True)
+@lru_cache(maxsize=4)
+def _service_client(path: str, write: bool) -> ServiceAccountSheetsClient:
+    return ServiceAccountSheetsClient(path, write)
 
 
 def structure_export_client(settings: Any) -> ServiceAccountSheetsClient:
     if settings.local_test_mode or settings.google_sheets_auth_mode != "service_account":
         raise GoogleLiveError("School structure export requires the Sheets service account")
-    return _export_client(settings.google_sheets_service_account_file)
-
-
-@lru_cache(maxsize=4)
-def _service_client(path: str, write: bool) -> ServiceAccountSheetsClient:
-    return ServiceAccountSheetsClient(path, write)
+    return _service_client(settings.google_sheets_service_account_file, write=True)
 
 
 def sheets_client(settings: Any, database: Any = None, *, write: bool = False) -> tuple[GoogleLiveClient, str]:

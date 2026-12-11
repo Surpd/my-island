@@ -6,6 +6,7 @@ import json
 from zoneinfo import ZoneInfo
 
 from backend.services.google_live import GoogleApiError, GoogleLiveError
+from backend.services.google_sheets_auth import structure_export_client
 from backend.services.school_structure_export import (
     DESTINATION_ERROR,
     INITIAL_TAB,
@@ -15,11 +16,10 @@ from backend.services.school_structure_export import (
     TAB_TITLES,
     WORKBOOK_TITLE,
     SchoolStructureExportBusy,
-    SchoolStructureExportPermissionError,
     SchoolStructureExportUnavailable,
-    _export_target,
-    _check_permissions,
-    _destination_state,
+    _approved_spreadsheet_id,
+    _read_structure_layout,
+    _require_private_access,
     _publish_requests,
     build_workbook,
     structure_export_lock,
@@ -92,7 +92,7 @@ def _published_tab_ids(prior_tabs: dict) -> dict:
 
 def _verify_readback(client, spreadsheet_id: str, workbook: dict, prior_tabs: dict,
                      exported_at: str) -> dict:
-    state_tabs, actual_timestamp = _destination_state(client, spreadsheet_id)
+    state_tabs, actual_timestamp = _read_structure_layout(client, spreadsheet_id)
     expected_tabs = _published_tab_ids(prior_tabs)
     if state_tabs != expected_tabs or actual_timestamp != exported_at:
         raise GoogleLiveError("Synthetic export readback metadata did not match")
@@ -159,18 +159,18 @@ def _workbook(revision):
     return build_workbook(_synthetic_directory(revision), {SYNTHETIC_TEACHER_ID: SYNTHETIC_COLOR}, timestamp)
 
 
-def _provider_status(error, phase):
+def _probe_target(database, settings):
+    if (settings.local_test_mode or not database.database_url
+            or settings.google_sheets_auth_mode != "service_account"):
+        raise SchoolStructureExportUnavailable("Sheets service account required for the synthetic probe")
+    spreadsheet_id = _approved_spreadsheet_id(settings)
+    if spreadsheet_id != PINNED_SPREADSHEET_ID:
+        raise SchoolStructureExportUnavailable("Synthetic probe target is unrecognized")
+    return spreadsheet_id, structure_export_client(settings)
+
+
+def _provider_status(error):
     if isinstance(error, GoogleApiError):
-        payload = error.body.get("error", {}) if isinstance(error.body, dict) else {}
-        details = payload.get("details", []) if isinstance(payload, dict) else []
-        drive_disabled = any(
-            isinstance(detail, dict) and detail.get("reason") == "SERVICE_DISABLED"
-            and isinstance(detail.get("metadata"), dict)
-            and detail["metadata"].get("service") == "drive.googleapis.com"
-            for detail in details or []
-        )
-        if drive_disabled or (phase == "drive_acl" and error.reason == "accessNotConfigured"):
-            return "drive_api_disabled"
         if error.status in {401, 403, 404}:
             return "access_denied"
         if error.status == 400:
@@ -182,16 +182,14 @@ def structure_probe(database, settings):
     """Run or safely resume the two synthetic exports. Return only diagnostic enums."""
     phase = "configuration"
     try:
-        spreadsheet_id, client = _export_target(database, settings)
-        if spreadsheet_id != PINNED_SPREADSHEET_ID:
-            return {"status": "blocked", "phase": phase}
+        spreadsheet_id, client = _probe_target(database, settings)
 
         phase = "lock"
         with structure_export_lock(database):
-            phase = "drive_acl"
-            _check_permissions(client, spreadsheet_id)
+            phase = "anonymous_access"
+            _require_private_access(spreadsheet_id)
             phase = "destination"
-            tabs, exported_at = _destination_state(client, spreadsheet_id)
+            tabs, exported_at = _read_structure_layout(client, spreadsheet_id)
             if exported_at is None:
                 revisions = (1, 2)
             else:
@@ -207,8 +205,8 @@ def structure_probe(database, settings):
             for revision in revisions:
                 workbook = _workbook(revision)
                 exported_at = SYNTHETIC_PROBE_TIMESTAMPS[revision]
-                phase = "drive_acl"
-                _check_permissions(client, spreadsheet_id)
+                phase = "anonymous_access"
+                _require_private_access(spreadsheet_id)
                 phase = f"write_{revision}"
                 try:
                     result = client.batch_update_spreadsheet(
@@ -221,16 +219,14 @@ def structure_probe(database, settings):
                     try:
                         tabs = _verify_readback(client, spreadsheet_id, workbook, tabs, exported_at)
                     except (GoogleLiveError, SchoolStructureExportUnavailable, KeyError, IndexError):
-                        return {"status": _provider_status(error, phase), "phase": phase}
+                        return {"status": _provider_status(error), "phase": phase}
                 else:
                     phase = f"readback_{revision}"
                     tabs = _verify_readback(client, spreadsheet_id, workbook, tabs, exported_at)
         return {"status": "passed", "phase": "complete"}
     except SchoolStructureExportBusy:
         return {"status": "busy", "phase": phase}
-    except SchoolStructureExportPermissionError:
-        return {"status": "blocked", "phase": "drive_acl"}
     except SchoolStructureExportUnavailable:
         return {"status": "blocked", "phase": phase}
     except Exception as error:
-        return {"status": _provider_status(error, phase), "phase": phase}
+        return {"status": _provider_status(error), "phase": phase}
