@@ -95,6 +95,9 @@ class StructureProbeTests(unittest.TestCase):
         self.settings = Mock(local_test_mode=False, google_sheets_auth_mode="service_account")
         self.seed = {INITIAL_TAB: 0}
         self.tabs = _published_tab_ids(self.seed)
+        self.seed_state = {"tabs": self.seed, "exported_at": None, "layout_version": 0, "merges": {}}
+        self.live_state = {"tabs": self.tabs, "exported_at": None, "layout_version": 2,
+                           "merges": {}, "merge_fingerprint": "synthetic"}
         self.database.connection.return_value = nullcontext(Mock())
         self.database.execute.return_value.fetchone.return_value = {"acquired": True}
         self.google.batch_update_spreadsheet.return_value = {"spreadsheetId": PINNED_SPREADSHEET_ID}
@@ -102,8 +105,8 @@ class StructureProbeTests(unittest.TestCase):
             ("_approved_spreadsheet_id", PINNED_SPREADSHEET_ID),
             ("structure_export_client", self.google),
             ("_require_private_access", None),
-            ("_read_structure_layout", (self.seed, None)),
-            ("_verify_readback", self.tabs),
+            ("_read_structure_layout", self.seed_state),
+            ("_verify_readback", self.live_state),
         ):
             patcher = patch("backend.services.school_structure_probe." + name, return_value=result)
             self.addCleanup(patcher.stop)
@@ -120,12 +123,12 @@ class StructureProbeTests(unittest.TestCase):
         self.assertEqual(self._verify_readback.call_count, 2)
 
         self.google.batch_update_spreadsheet.reset_mock()
-        self._read_structure_layout.return_value = self.tabs, SYNTHETIC_PROBE_TIMESTAMPS[1]
+        self._read_structure_layout.return_value = {**self.live_state, "exported_at": SYNTHETIC_PROBE_TIMESTAMPS[1]}
         self.assertEqual(self.run_probe()["status"], "passed")
         self.google.batch_update_spreadsheet.assert_called_once()
 
         self.google.batch_update_spreadsheet.reset_mock()
-        self._read_structure_layout.return_value = self.tabs, SYNTHETIC_PROBE_TIMESTAMPS[2]
+        self._read_structure_layout.return_value = {**self.live_state, "exported_at": SYNTHETIC_PROBE_TIMESTAMPS[2]}
         self.assertEqual(self.run_probe()["status"], "passed")
         self.google.batch_update_spreadsheet.assert_not_called()
 
@@ -140,9 +143,9 @@ class StructureProbeTests(unittest.TestCase):
         self.assertIn("updateDeveloperMetadata", calls[1].args[1][-1])
 
     def test_does_not_write_to_altered_real_wrong_or_busy_target(self):
-        self._read_structure_layout.return_value = self.tabs, "2026-12-11T00:00:00+00:00"
+        self._read_structure_layout.return_value = {**self.live_state, "exported_at": "2026-12-11T00:00:00+00:00"}
         self.assertEqual(self.run_probe(), {"status": "blocked", "phase": "destination"})
-        self._read_structure_layout.return_value = self.tabs, SYNTHETIC_PROBE_TIMESTAMPS[1]
+        self._read_structure_layout.return_value = {**self.live_state, "exported_at": SYNTHETIC_PROBE_TIMESTAMPS[1]}
         self._verify_readback.side_effect = GoogleLiveError("Altered contents")
         self.assertEqual(self.run_probe()["phase"], "destination")
         self.database.execute.return_value.fetchone.return_value = {"acquired": False}

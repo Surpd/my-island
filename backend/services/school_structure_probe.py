@@ -11,6 +11,7 @@ from backend.services.school_structure_export import (
     DESTINATION_ERROR,
     INITIAL_TAB,
     METADATA_ID,
+    METADATA_KEY,
     SHEETS_URL,
     SYNTHETIC_PROBE_TIMESTAMPS,
     TAB_TITLES,
@@ -21,6 +22,8 @@ from backend.services.school_structure_export import (
     _read_structure_layout,
     _require_private_access,
     _publish_requests,
+    _workbook_merges,
+    _merge_fingerprint,
     build_workbook,
     structure_export_lock,
 )
@@ -86,15 +89,20 @@ def _published_tab_ids(prior_tabs: dict) -> dict:
     if INITIAL_TAB not in prior_tabs:
         return prior_tabs
     first_id = prior_tabs[INITIAL_TAB]
-    remaining_ids = [sheet_id for sheet_id in range(18750100, 18750106) if sheet_id != first_id]
-    return dict(zip(TAB_TITLES, [first_id, *remaining_ids[:5]], strict=True))
+    remaining_ids = [sheet_id for sheet_id in range(18750100, 18750107) if sheet_id != first_id]
+    return dict(zip(TAB_TITLES, [first_id, *remaining_ids[:6]], strict=True))
 
 
-def _verify_readback(client, spreadsheet_id: str, workbook: dict, prior_tabs: dict,
+def _verify_readback(client, spreadsheet_id: str, workbook: dict, prior_state: dict,
                      exported_at: str) -> dict:
-    state_tabs, actual_timestamp = _read_structure_layout(client, spreadsheet_id)
-    expected_tabs = _published_tab_ids(prior_tabs)
-    if state_tabs != expected_tabs or actual_timestamp != exported_at:
+    actual_state = _read_structure_layout(client, spreadsheet_id)
+    if INITIAL_TAB in prior_state["tabs"]:
+        expected_tabs = _published_tab_ids(prior_state["tabs"])
+    elif prior_state["layout_version"] == 1:
+        expected_tabs = {**prior_state["tabs"], "Экзамены": 18750106}
+    else:
+        expected_tabs = prior_state["tabs"]
+    if actual_state["tabs"] != expected_tabs or actual_state["exported_at"] != exported_at:
         raise GoogleLiveError("Synthetic export readback metadata did not match")
 
     fields = ("spreadsheetId,properties(title),developerMetadata,"
@@ -109,12 +117,12 @@ def _verify_readback(client, spreadsheet_id: str, workbook: dict, prior_tabs: di
     remote = {sheet.get("properties", {}).get("title"): sheet for sheet in response.get("sheets", [])}
     expected_sheets = {sheet["properties"]["title"]: sheet for sheet in workbook["sheets"]}
     if set(remote) != set(TAB_TITLES):
-        raise GoogleLiveError("Synthetic export readback did not contain all six tabs")
+        raise GoogleLiveError("Synthetic export readback did not contain all seven tabs")
 
     for title in TAB_TITLES:
         actual_sheet = remote[title]
         expected_sheet = expected_sheets[title]
-        if actual_sheet.get("properties", {}).get("sheetId") != state_tabs[title]:
+        if actual_sheet.get("properties", {}).get("sheetId") != actual_state["tabs"][title]:
             raise GoogleLiveError("Synthetic export readback changed a tab ID")
         actual_grid = actual_sheet["properties"].get("gridProperties") or {}
         expected_grid = expected_sheet["properties"]["gridProperties"]
@@ -147,11 +155,13 @@ def _verify_readback(client, spreadsheet_id: str, workbook: dict, prior_tabs: di
         raise GoogleLiveError("Synthetic export matrix color did not match")
 
     metadata = response.get("developerMetadata") or []
+    expected_metadata = {"tabs": expected_tabs, "exported_at": exported_at, "layout_version": 2,
+                         "merge_fingerprint": _merge_fingerprint(_workbook_merges(workbook))}
     if (len(metadata) != 1 or metadata[0].get("metadataId") != METADATA_ID
-            or metadata[0].get("metadataValue") != json.dumps(
-                {"tabs": state_tabs, "exported_at": exported_at}, ensure_ascii=False)):
+            or metadata[0].get("metadataKey") != METADATA_KEY
+            or metadata[0].get("metadataValue") != json.dumps(expected_metadata, ensure_ascii=False)):
         raise GoogleLiveError("Synthetic export readback timestamp or metadata did not match")
-    return state_tabs
+    return actual_state
 
 
 def _workbook(revision):
@@ -189,7 +199,8 @@ def structure_probe(database, settings):
             phase = "anonymous_access"
             _require_private_access(spreadsheet_id)
             phase = "destination"
-            tabs, exported_at = _read_structure_layout(client, spreadsheet_id)
+            prior_state = _read_structure_layout(client, spreadsheet_id)
+            exported_at = prior_state["exported_at"]
             if exported_at is None:
                 revisions = (1, 2)
             else:
@@ -198,8 +209,7 @@ def structure_probe(database, settings):
                     return {"status": "blocked", "phase": phase}
                 # A known timestamp alone grants nothing: verify that every populated
                 # coordinate and tab matches the exact fixture before writing again.
-                prior_tabs = {INITIAL_TAB: tabs["Сводка"]}
-                _verify_readback(client, spreadsheet_id, _workbook(completed), prior_tabs, exported_at)
+                _verify_readback(client, spreadsheet_id, _workbook(completed), prior_state, exported_at)
                 revisions = (2,) if completed == 1 else ()
 
             for revision in revisions:
@@ -210,19 +220,19 @@ def structure_probe(database, settings):
                 phase = f"write_{revision}"
                 try:
                     result = client.batch_update_spreadsheet(
-                        spreadsheet_id, _publish_requests(workbook, tabs, exported_at))
+                        spreadsheet_id, _publish_requests(workbook, prior_state, exported_at))
                     if result.get("spreadsheetId") != spreadsheet_id:
                         raise GoogleLiveError("Google Sheets did not confirm the pinned spreadsheet ID")
                 except GoogleLiveError as error:
                     # An ambiguous write is never replayed in the same request.
                     # If the readback verifies the exact next revision, it did commit.
                     try:
-                        tabs = _verify_readback(client, spreadsheet_id, workbook, tabs, exported_at)
+                        prior_state = _verify_readback(client, spreadsheet_id, workbook, prior_state, exported_at)
                     except (GoogleLiveError, SchoolStructureExportUnavailable, KeyError, IndexError):
                         return {"status": _provider_status(error), "phase": phase}
                 else:
                     phase = f"readback_{revision}"
-                    tabs = _verify_readback(client, spreadsheet_id, workbook, tabs, exported_at)
+                    prior_state = _verify_readback(client, spreadsheet_id, workbook, prior_state, exported_at)
         return {"status": "passed", "phase": "complete"}
     except SchoolStructureExportBusy:
         return {"status": "busy", "phase": phase}
