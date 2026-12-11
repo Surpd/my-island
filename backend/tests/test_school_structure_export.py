@@ -13,9 +13,7 @@ from backend.handlers.api import create_router
 from backend.handlers.school_directory_api import create_school_directory_router
 from backend.services.google_contract import SCHOOL_SCHEDULE_SPREADSHEET_ID
 from backend.services.google_live import GoogleLiveError
-from backend.services.google_sheets_auth import SERVICE_ACCOUNT
 from backend.services.school_structure_export import (
-    APPROVED_ACCOUNT,
     INITIAL_TAB,
     METADATA_ID,
     METADATA_KEY,
@@ -198,13 +196,12 @@ class SchoolStructurePublishingTest(unittest.TestCase):
         self.database.connection.return_value = nullcontext(Mock())
         self.database.execute.return_value.fetchone.return_value = {"acquired": True}
         self.google = Mock()
-        self.google.drive_permissions.return_value = {"permissions": [
-            {"type": "user", "role": "owner", "emailAddress": APPROVED_ACCOUNT},
-            {"type": "user", "role": "writer", "emailAddress": SERVICE_ACCOUNT},
-        ]}
         self.google.batch_update_spreadsheet.return_value = {"spreadsheetId": self.target}
         self.identity = Mock()
         self.approve_target(self.target)
+        privacy = patch("backend.services.school_structure_export.anonymous_export_denied", return_value=True)
+        self.anonymous_denied = privacy.start()
+        self.addCleanup(privacy.stop)
         for replacement in (
             patch("backend.services.school_structure_export.IDENTITY_PATH", self.identity),
             patch("backend.services.school_structure_export.structure_export_client", return_value=self.google),
@@ -293,17 +290,26 @@ class SchoolStructurePublishingTest(unittest.TestCase):
             export_school_structure(self.database, settings())
         self.assertEqual(self.google.method_calls, [])
 
-    def test_extra_permission_or_nonblank_initial_cell_prevents_write(self):
-        permissions = self.google.drive_permissions.return_value["permissions"]
-        permissions.append({"type": "anyone", "role": "reader"})
+    def test_unknown_anonymous_access_or_nonblank_initial_cell_prevents_write(self):
+        self.anonymous_denied.return_value = False
         with self.assertRaises(SchoolStructureExportUnavailable):
             export_school_structure(self.database, settings())
+        with self.assertRaises(SchoolStructureExportUnavailable):
+            school_structure_export_status(self.database, settings())
         self.google.get.assert_not_called()
-        permissions.pop()
+        self.anonymous_denied.return_value = True
         self.initial_metadata(cell={"note": "Occupied"})
         with self.assertRaises(SchoolStructureExportUnavailable):
             export_school_structure(self.database, settings())
         self.google.batch_update_spreadsheet.assert_not_called()
+
+    def test_anonymous_access_is_confirmed_again_before_writing(self):
+        self.initial_metadata()
+        self.anonymous_denied.side_effect = [True, False]
+        with self.assertRaises(SchoolStructureExportUnavailable):
+            export_school_structure(self.database, settings())
+        self.google.batch_update_spreadsheet.assert_not_called()
+
 
     def test_replaced_tab_or_missing_marker_prevents_write(self):
         state = {"tabs": dict(zip(TAB_TITLES, range(6))), "exported_at": "2026-12-11T00:00:00+00:00"}

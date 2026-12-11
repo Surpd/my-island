@@ -11,13 +11,13 @@ from zoneinfo import ZoneInfo
 
 from backend.services.google_contract import SCHOOL_SCHEDULE_SPREADSHEET_ID
 from backend.services.google_live import GoogleLiveError
-from backend.services.google_sheets_auth import SERVICE_ACCOUNT, structure_export_client
+from backend.services.google_sheets_auth import structure_export_client
 from backend.services.google_sync_service import CURRENT_JOURNAL_SPREADSHEETS
 from backend.services.schedule_sheet_publishing import TEST_EXPORT_TARGET
+from backend.services.school_structure_privacy import anonymous_export_denied
 from backend.services.school_experiment_workspace import ReadOnlySchoolDatabase, school_class_label, school_editor_directory
 from backend.services.teacher_ui_colors import list_colors
 
-APPROVED_ACCOUNT = "antischool.island@gmail.com"
 WORKBOOK_TITLE = "My Island — Структура школы"
 INITIAL_TAB = "MY_ISLAND_STRUCTURE_INIT"
 TAB_TITLES = ("Сводка", "Предметы × классы", "Учителя", "Ученики", "Классы", "Группы")
@@ -41,10 +41,6 @@ class SchoolStructureExportUnavailable(Exception):
 
 
 class SchoolStructureExportBusy(SchoolStructureExportUnavailable):
-    pass
-
-
-class SchoolStructureExportPermissionError(SchoolStructureExportUnavailable):
     pass
 
 
@@ -375,16 +371,9 @@ def _approved_spreadsheet_id(settings):
     return destination
 
 
-def _check_permissions(client, spreadsheet_id):
-    acl = client.drive_permissions(spreadsheet_id)
-    permissions = acl.get("permissions") or []
-    expected = {(APPROVED_ACCOUNT, "owner"), (SERVICE_ACCOUNT, "writer")}
-    if (acl.get("nextPageToken") or len(permissions) != len(expected)
-            or any(item.get("type") != "user" or item.get("deleted") or item.get("pendingOwner") or item.get("view")
-                   for item in permissions)
-            or {(str(item.get("emailAddress") or "").casefold(), item.get("role"))
-                for item in permissions} != expected):
-        raise SchoolStructureExportPermissionError("Таблица должна быть доступна только владельцу и сервисному аккаунту My Island.")
+def _require_private_access(spreadsheet_id):
+    if not anonymous_export_denied(spreadsheet_id):
+        raise SchoolStructureExportUnavailable("Google не подтвердил, что анонимный экспорт таблицы закрыт.")
 
 
 def _assert_empty_initial_tab(client, path, spreadsheet_id, sheet_id):
@@ -407,7 +396,12 @@ def _assert_empty_initial_tab(client, path, spreadsheet_id, sheet_id):
 
 
 def _destination_state(client, spreadsheet_id):
-    _check_permissions(client, spreadsheet_id)
+    _require_private_access(spreadsheet_id)
+    return _read_structure_layout(client, spreadsheet_id)
+
+
+def _read_structure_layout(client, spreadsheet_id):
+    """Read workbook identity and schema after the caller has checked its access."""
     fields = (f"spreadsheetId,properties.title,developerMetadata,{','.join(BOOK_FEATURES)},"
               f"sheets(properties(sheetId,title,sheetType,hidden),{','.join(TAB_FEATURES)})")
     path = f"v4/spreadsheets/{spreadsheet_id}"
@@ -537,7 +531,7 @@ def export_school_structure(database, settings):
         timestamp = datetime.now(timezone.utc)
         exported_at = timestamp.isoformat()
         workbook = build_workbook(directory, colors, timestamp.astimezone(ZoneInfo("Europe/Moscow")))
-        _check_permissions(client, spreadsheet_id)
+        _require_private_access(spreadsheet_id)
         result = client.batch_update_spreadsheet(spreadsheet_id, _publish_requests(workbook, tabs, exported_at))
         if result.get("spreadsheetId") != spreadsheet_id:
             raise GoogleLiveError("Google Sheets did not confirm the approved spreadsheet ID")

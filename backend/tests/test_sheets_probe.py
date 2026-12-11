@@ -3,13 +3,17 @@ import os
 import unittest
 from dataclasses import replace
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError, URLError
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from backend.config import Settings
 from backend.handlers.api import create_router
 from backend.services.google_live import GoogleApiError, GoogleLiveError
 from backend.services.sheets_probe import read_probe, export_probe
-from backend.services.school_structure_export import INITIAL_TAB, SYNTHETIC_PROBE_TIMESTAMPS
+from backend.services.school_structure_export import (
+    INITIAL_TAB, SYNTHETIC_PROBE_TIMESTAMPS, SchoolStructureExportUnavailable,
+)
+from backend.services.school_structure_privacy import _NoRedirect, anonymous_export_denied
 from backend.services.school_structure_probe import (
     PINNED_SPREADSHEET_ID, _grid_fingerprint, _published_tab_ids, structure_probe,
 )
@@ -87,16 +91,18 @@ class ProbeTests(unittest.TestCase):
 
 class StructureProbeTests(unittest.TestCase):
     def setUp(self):
-        self.database, self.settings, self.google = Mock(), Mock(), Mock()
+        self.database, self.google = Mock(), Mock()
+        self.settings = Mock(local_test_mode=False, google_sheets_auth_mode="service_account")
         self.seed = {INITIAL_TAB: 0}
         self.tabs = _published_tab_ids(self.seed)
         self.database.connection.return_value = nullcontext(Mock())
         self.database.execute.return_value.fetchone.return_value = {"acquired": True}
         self.google.batch_update_spreadsheet.return_value = {"spreadsheetId": PINNED_SPREADSHEET_ID}
         for name, result in (
-            ("_export_target", (PINNED_SPREADSHEET_ID, self.google)),
-            ("_check_permissions", None),
-            ("_destination_state", (self.seed, None)),
+            ("_approved_spreadsheet_id", PINNED_SPREADSHEET_ID),
+            ("structure_export_client", self.google),
+            ("_require_private_access", None),
+            ("_read_structure_layout", (self.seed, None)),
             ("_verify_readback", self.tabs),
         ):
             patcher = patch("backend.services.school_structure_probe." + name, return_value=result)
@@ -114,12 +120,12 @@ class StructureProbeTests(unittest.TestCase):
         self.assertEqual(self._verify_readback.call_count, 2)
 
         self.google.batch_update_spreadsheet.reset_mock()
-        self._destination_state.return_value = self.tabs, SYNTHETIC_PROBE_TIMESTAMPS[1]
+        self._read_structure_layout.return_value = self.tabs, SYNTHETIC_PROBE_TIMESTAMPS[1]
         self.assertEqual(self.run_probe()["status"], "passed")
         self.google.batch_update_spreadsheet.assert_called_once()
 
         self.google.batch_update_spreadsheet.reset_mock()
-        self._destination_state.return_value = self.tabs, SYNTHETIC_PROBE_TIMESTAMPS[2]
+        self._read_structure_layout.return_value = self.tabs, SYNTHETIC_PROBE_TIMESTAMPS[2]
         self.assertEqual(self.run_probe()["status"], "passed")
         self.google.batch_update_spreadsheet.assert_not_called()
 
@@ -134,25 +140,28 @@ class StructureProbeTests(unittest.TestCase):
         self.assertIn("updateDeveloperMetadata", calls[1].args[1][-1])
 
     def test_does_not_write_to_altered_real_wrong_or_busy_target(self):
-        self._destination_state.return_value = self.tabs, "2026-12-11T00:00:00+00:00"
+        self._read_structure_layout.return_value = self.tabs, "2026-12-11T00:00:00+00:00"
         self.assertEqual(self.run_probe(), {"status": "blocked", "phase": "destination"})
-        self._destination_state.return_value = self.tabs, SYNTHETIC_PROBE_TIMESTAMPS[1]
+        self._read_structure_layout.return_value = self.tabs, SYNTHETIC_PROBE_TIMESTAMPS[1]
         self._verify_readback.side_effect = GoogleLiveError("Altered contents")
         self.assertEqual(self.run_probe()["phase"], "destination")
         self.database.execute.return_value.fetchone.return_value = {"acquired": False}
         self.assertEqual(self.run_probe(), {"status": "busy", "phase": "lock"})
-        self._export_target.return_value = "wrong-target", self.google
+        self._approved_spreadsheet_id.return_value = "wrong-target"
         self.assertEqual(self.run_probe(), {"status": "blocked", "phase": "configuration"})
         self.google.batch_update_spreadsheet.assert_not_called()
 
-    def test_drive_disabled_reports_only_diagnostic_enums(self):
-        self._check_permissions.side_effect = GoogleApiError(403, {"error": {
-            "message": "provider/project data", "details": [
-                {"reason": "SERVICE_DISABLED", "metadata": {"service": "drive.googleapis.com"}},
-            ],
-        }})
-        self.assertEqual(self.run_probe(), {"status": "drive_api_disabled", "phase": "drive_acl"})
+    def test_requires_anonymous_denial_before_each_write_and_never_uses_drive(self):
+        self._require_private_access.side_effect = [None, None, SchoolStructureExportUnavailable()]
+        self.assertEqual(self.run_probe(), {"status": "blocked", "phase": "anonymous_access"})
+        self.google.batch_update_spreadsheet.assert_called_once()
+        self.google.drive_permissions.assert_not_called()
+
+    def test_anonymous_export_errors_close_gate(self):
+        self._require_private_access.side_effect = URLError("Sensitive transport detail")
+        self.assertEqual(self.run_probe(), {"status": "failed", "phase": "anonymous_access"})
         self.google.batch_update_spreadsheet.assert_not_called()
+        self.google.drive_permissions.assert_not_called()
 
     def test_fingerprint_detects_formulas_false_and_cells_outside_fixture(self):
         sheet = {"data": [{"startRow": 20, "startColumn": 12, "rowData": [{"values": [
@@ -161,3 +170,41 @@ class StructureProbeTests(unittest.TestCase):
             {"userEnteredValue": {"boolValue": False}},
         ]}]}]}
         self.assertEqual(_grid_fingerprint(sheet), {(20, 13): {"formulaValue": "=1"}, (20, 14): {"boolValue": False}})
+
+
+class AnonymousWorkbookTests(unittest.TestCase):
+    def test_accepts_only_explicit_denial_or_known_google_login_redirect_without_reading_bodies(self):
+        csv_url = f"https://docs.google.com/spreadsheets/d/{PINNED_SPREADSHEET_ID}/export?format=csv"
+        for status, location, expected in (
+            (401, "", True),
+            (403, "", False),
+            (302, "https://accounts.google.com/ServiceLogin?service=wise", True),
+            (307, "https://accounts.google.com/v3/signin/identifier", True),
+            (302, "https://accounts.google.com@elsewhere.invalid/ServiceLogin", False),
+            (302, "https://accounts.google.com/other", False),
+            (302, "https://doc-00.googleusercontent.com/download", False),
+            (404, "", False),
+            (429, "", False),
+        ):
+            with self.subTest(status=status, location=location):
+                body = Mock(closed=False)
+                error = HTTPError(csv_url, status, "", {"Location": location}, body)
+                with patch("backend.services.school_structure_privacy.build_opener") as factory:
+                    factory.return_value.open.side_effect = error
+                    self.assertIs(anonymous_export_denied(PINNED_SPREADSHEET_ID), expected)
+                    self.assertIsInstance(factory.call_args.args[1], _NoRedirect)
+                    request = factory.return_value.open.call_args.args[0]
+                    self.assertEqual(request.full_url, csv_url)
+                    self.assertEqual(request.header_items(), [])
+                    self.assertEqual(request.get_method(), "GET")
+                body.read.assert_not_called()
+                body.close.assert_called_once()
+
+    def test_successful_anonymous_export_is_blocked_without_reading_body(self):
+        with patch("backend.services.school_structure_privacy.build_opener") as factory:
+            response = factory.return_value.open.return_value = Mock()
+            response.__enter__ = Mock(return_value=response)
+            response.__exit__ = Mock()
+            self.assertFalse(anonymous_export_denied(PINNED_SPREADSHEET_ID))
+            response.read.assert_not_called()
+            response.__exit__.assert_called_once()
