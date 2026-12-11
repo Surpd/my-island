@@ -3739,9 +3739,15 @@ class Database:
 
     def set_membership_override(self, identity_id: Any, group_id: Any, member_role: str, action: str, actor_user_id: Any, reason: str = "") -> Any:
         with self.connection() as connection:
+            self._require_no_scheduled_membership_change(
+                connection, identity_id, [group_id], "Membership override conflicts with a scheduled change to group membership"
+            )
             self.execute(
                 connection,
-                "UPDATE membership_overrides SET active = FALSE WHERE identity_id = ? AND group_id = ? AND member_role = ? AND active IS TRUE",
+                """UPDATE membership_overrides SET active = FALSE
+                   WHERE identity_id = ? AND group_id = ? AND member_role = ? AND active IS TRUE
+                     AND (valid_from IS NULL OR valid_from <= CURRENT_DATE)
+                     AND (valid_until IS NULL OR valid_until >= CURRENT_DATE)""",
                 (identity_id, group_id, member_role),
             )
             row = self.execute(
@@ -3762,8 +3768,11 @@ class Database:
             else:
                 self.execute(
                     connection,
-                    "UPDATE memberships SET active = FALSE WHERE group_id = ? AND identity_id = ? AND source = 'admin_override'",
-                    (group_id, identity_id),
+                    """UPDATE memberships SET active = FALSE
+                       WHERE group_id = ? AND identity_id = ? AND member_role = ? AND source = 'admin_override' AND active IS TRUE
+                         AND (valid_from IS NULL OR valid_from <= CURRENT_DATE)
+                         AND (valid_until IS NULL OR valid_until >= CURRENT_DATE)""",
+                    (group_id, identity_id, member_role),
                 )
             return self.execute(connection, "SELECT * FROM membership_overrides WHERE id = ?", (row["id"],)).fetchone()
 

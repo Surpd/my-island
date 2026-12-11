@@ -485,7 +485,10 @@ function System({ request = api, navigate, diagnostic = false }: { request?: Adm
   if (state.error) return <ErrorState error={state.error} onRetry={load} />;
   const data = state.data || {};
   return <div className="admin-stack admin-connections">
-    <GoogleConnectionCard api={request} apiOrigin={API_BASE} />
+    {diagnostic ? <section className="admin-panel" aria-labelledby="diagnostic-google-heading">
+      <h2 id="diagnostic-google-heading">Подключения Google</h2>
+      <p>Данные о подключениях и учётных записях скрыты в диагностическом режиме.</p>
+    </section> : <GoogleConnectionCard api={request} apiOrigin={API_BASE} />}
     {!diagnostic && <section className="access-entry"><div><h2>Пользователи и доступ</h2><p>Заявки, аккаунты и администраторы.</p></div><button className="admin-button" aria-label="Открыть пользователей и доступ" onClick={() => navigate('/admin/settings/access')}>Открыть <ChevronRight size={15}/></button></section>}
     <section className="admin-panel"><div className="admin-panel__heading"><h2>Backend и школьная база</h2><button className="admin-button admin-button--quiet" onClick={load}><RefreshCw size={15} /> Обновить</button></div>
       <dl className="admin-definition-list"><dt>Backend</dt><dd><Status value="healthy"/> доступен</dd><dt>Школьная база</dt><dd>{data.settings?.database_configured == null ? 'Нет сведений' : data.settings.database_configured ? 'Подключена' : 'Локальный режим'}</dd><dt>Состояние схемы</dt><dd>{data.health?.schema_status ? <Status value={data.health.schema_status}/> : 'Нет сведений'}</dd></dl>

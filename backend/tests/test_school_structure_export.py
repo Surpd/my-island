@@ -112,8 +112,8 @@ class SchoolStructureWorkbookTest(unittest.TestCase):
 
 
     def test_matrix_intersects_explicit_admin_class_subgroup_and_grade_exam_direction(self):
-        grade_a = {"id": "c1", "name": "9-А", "group_type": "class"}
-        grade_b = {"id": "c2", "name": "9-Б", "group_type": "class"}
+        grade_a = {"id": "c1", "name": "base:9:a", "base_class_name": "9-А", "display_name": "Альфа", "group_type": "class"}
+        grade_b = {"id": "c2", "name": "base:9:b", "base_class_name": "9-Б", "display_name": "Бета", "group_type": "class"}
         cross_grade = {"id": "c3", "name": "10-А", "group_type": "class"}
         advanced = {"id": "profile", "name": "Математика A", "group_type": "subject_group", "subject": "Математика",
                     "base_class_name": "9-А/Б", "exam_track": "advanced", "subject_subgroup": "A"}
@@ -152,6 +152,23 @@ class SchoolStructureWorkbookTest(unittest.TestCase):
             "",
         ])
 
+
+    def test_independent_subgroup_requires_shared_pupils_in_the_administrative_class(self):
+        classes = [{"id": name, "name": name, "group_type": "class"} for name in ("9-А", "9-Б")]
+        broad = {"id": "broad", "name": "Курс", "subject": "Химия", "group_type": "subject_group"}
+        exam = {"id": "exam", "name": "Подготовка", "subject": "Химия", "group_type": "subject_group",
+                "exam_track": "ОГЭ"}
+        students = [{"id": str(i), "display_name": str(i), "base_classes": [klass],
+                     "instructional_memberships": memberships}
+                    for i, (klass, memberships) in enumerate(((classes[0], [broad]), (classes[0], [exam]),
+                                                              (classes[1], [broad, exam])))]
+        teachers = [{"id": "t", "display_name": "Педагог", "teacher_assignments": [
+            {"group_id": "broad", "active": True, "exam_track": "ОГЭ"}]}]
+        workbook = build_workbook({"groups": [*classes, broad, exam], "students": students, "teachers": teachers},
+                                  {}, datetime(2026, 12, 11))
+        row = workbook["sheets"][1]["data"][0]["rowData"][1]["values"]
+        self.assertEqual([cell["userEnteredValue"]["stringValue"] for cell in row],
+                         ["Химия", "", "Педагог · Курс · Экзамен: ОГЭ"])
 
     def test_instructional_split_alias_maps_only_its_observed_administrative_classes(self):
         grade_a = {"id": "c1", "name": "7-А", "group_type": "class"}

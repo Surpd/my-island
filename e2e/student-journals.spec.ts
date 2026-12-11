@@ -261,7 +261,8 @@ test('student journals show a compact results table and preserve chronological d
   await expect(detail.getByRole('heading', { name: 'Оценки', level: 2 })).toHaveCount(0);
   await expect(detail.getByRole('button', { name: 'К предметам', exact: true })).toBeVisible();
   await expect(detail.getByText(/15\s*\/\s*20/).first()).toBeVisible(); // points remain points, never become a grade average of 5
-  await expect(detail.getByText('0', { exact: true })).toBeVisible(); // a real zero is not treated as missing
+  const zeroAssessment = detail.locator('.student-assessment').filter({ hasText: 'Нулевой результат' });
+  await expect(zeroAssessment.getByText('0', { exact: true })).toBeVisible();
   await expect(detail.getByText('Не был', { exact: true })).toBeVisible();
   await detail.getByText('Показатели и сведения о журнале').click();
   await expect(detail.getByText('Показатель источника («Официальная оценка»)')).toBeVisible();

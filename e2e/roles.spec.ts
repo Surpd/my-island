@@ -51,8 +51,9 @@ test('Teacher and student load their interfaces; student cannot access admin API
   await page.getByRole('button', { name: 'Профиль', exact: true }).click();
   await page.getByRole('button', { name: 'Развернуть раздел', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Тестовый ученик' })).toBeVisible();
-  await expect(page.getByText('Мои группы', { exact: true })).toBeVisible();
-  await expect(page.locator('.group-card').first()).toBeVisible();
+  const studentGroups = page.getByRole('dialog').locator('details').filter({ hasText: /Мои группы \(\d+\)/ });
+  await studentGroups.locator('summary').click();
+  await expect(studentGroups.getByRole('listitem').filter({ hasText: /^7$/ })).toBeVisible();
   await expect.poll(() => duplicateKeyWarnings).toEqual([]);
   expect(pageErrors).toEqual([]);
   const adminResponse = await page.request.get(`${API}/api/admin/groups`, { headers: { 'X-Dev-Auth': 'student:1' } });

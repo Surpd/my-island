@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 
 // Run against the dedicated Stage 1 React checkout and its marked SQLite API.
 let API = '';
-const sections = ['Сегодня', 'Расписание', 'Ученики и группы', 'Журналы и оценки', 'Аналитика', 'Преподаватели', 'Предпросмотр', 'Пользователи и доступ', 'Настройки'];
+const sections = ['Сегодня', 'Расписание', 'Ученики и группы', 'Журналы и оценки', 'Задания и материалы', 'Аналитика', 'Преподаватели', 'Предпросмотр', 'Пользователи и доступ', 'Настройки'];
 test.beforeEach(async ({ page, baseURL }) => {
   expect(['http://localhost:3011', 'http://127.0.0.1:3027']).toContain(baseURL);
   const frontendPort = new URL(baseURL!).port;

@@ -51,18 +51,28 @@ async function installCampus(page: Page, fixture: Fixture) {
       case '/api/teacher/home':
         json = { groups: [...groups, { id: 'math-a', name: '7А · Алгебра', subject: 'Математика', student_count: 14 }, { id: 'math-b', name: '7Б · Алгебра', subject: 'Математика', student_count: 12 }], information: [] };
         break;
-      case '/api/teacher/courses':
-        json = { items: [{ external_course_id: 'classroom-7a', title: 'Математика Classroom', group_name: '7А', description: 'Материалы курса' }] };
+      case '/api/teacher/classroom/items':
+        json = { classroom_state: 'ready', items: [{
+          external_course_id: 'classroom-7a', external_coursework_id: 'math-practice', title: 'Практика по алгебре',
+          course_title: 'Математика Classroom', subject: 'Математика', audience: '7А', kind: 'assignment',
+          description: 'Решите задачи курса.', materials: [{ title: 'Материалы курса', url: 'https://example.test/math-practice' }],
+        }] };
         break;
       case '/api/student/today':
         json = { announcements: [{ id: 'notice', title: 'Библиотека', body: 'В среду библиотека откроется позже.' }] };
         break;
       case '/api/student/homework':
-        json = { items: fixture.homeworkCount ? Array.from({length: fixture.homeworkCount}, (_, index) => ({
+        json = { classroom_state: 'ready', items: fixture.homeworkCount ? Array.from({length: fixture.homeworkCount}, (_, index) => ({
           external_course_id: 'math', external_coursework_id: String(index + 1), title: 'Домашнее задание ' + (index + 1),
           course_title: 'Математика', due_at: '2026-11-30T09:00:00Z', state: 'PUBLISHED', description: 'Решите задачу и опишите ход решения.',
-        })) : [{ external_course_id: 'math', external_coursework_id: 'zero', title: 'Задача с нулём', state: 'PUBLISHED' }],
-          submissions: [{ external_course_id: 'math', external_coursework_id: 'zero', assigned_grade: 0, state: 'RETURNED' }] };
+        })) : [{
+          external_course_id: 'math', external_coursework_id: 'angles', title: 'Углы треугольника',
+          subject: 'Геометрия', course_title: 'Школьная геометрия', audience: '8Б', kind: 'assignment',
+          due_at: '2026-11-30T09:00:00Z', description: 'Докажите равенство углов.',
+        }],
+          // A legacy submission for the same coursework must never expose another student's score.
+          submissions: [{ external_course_id: 'math', external_coursework_id: 'angles',
+            external_student_id: 'foreign-student', assigned_grade: 97, state: 'RETURNED' }] };
         break;
       case '/api/teacher/journals': {
         const base = { spreadsheet_title: 'Математика', grade: 7, subject: 'Математика', sheet_title: 'Работы', academic_year: '2026/27', term_number: 1 };
@@ -309,9 +319,11 @@ test('teacher campus uses actual homeroom and display modes, including with an a
   await closeRoom(page);
   await marker(page, 'results').click();
   await expand(page);
-  await expect(room(page)).toHaveAccessibleName('Курсы Classroom');
-  await room(page).getByRole('button', { name: /Математика Classroom/ }).click();
-  await expect(room(page)).toContainText('Материалы курса');
+  await expect(room(page)).toHaveAccessibleName('Задания и материалы');
+  await room(page).getByRole('button', { name: /Практика по алгебре/ }).click();
+  await expect(room(page)).toContainText('Математика Classroom');
+  await expect(room(page)).toContainText('Решите задачи курса.');
+  await expect(room(page).getByRole('link', { name: 'Материалы курса' })).toHaveAttribute('href', 'https://example.test/math-practice');
 });
 
 test('unknown class, revoked access and unpublished weeks have separate states', async ({ page }) => {
@@ -348,15 +360,22 @@ test('refresh recovers a failed schedule without clearing the last successful sn
   await expect(room(page).getByText('Последний успешный снимок')).toHaveCount(0);
 });
 
-test('homework details keep a numeric zero and restore the list filter', async ({ page }) => {
+test('student homework shows confirmed audience details, ignores foreign grades and restores search', async ({ page }) => {
   await installCampus(page, { className: '8Б' });
   await page.goto('/?role=student&date=' + day);
   await marker(page, 'work').click();
-  await room(page).getByRole('searchbox', { name: 'Поиск задания' }).fill('нулём');
-  await room(page).getByRole('button', { name: /Задача с нулём/ }).click();
-  await expect(room(page)).toContainText('Баллы: 0');
+  const search = room(page).getByRole('searchbox', { name: 'Поиск задания' });
+  await search.fill('треугольника');
+  const task = room(page).getByRole('button', { name: /Углы треугольника/ });
+  await expect(task).not.toContainText('97');
+  await task.click();
+  await expect(room(page).getByRole('heading', { name: 'Углы треугольника' })).toBeVisible();
+  await expect(room(page)).toContainText('Школьная геометрия · Геометрия · 8Б');
+  await expect(room(page)).toContainText('12:00');
+  await expect(room(page)).toContainText('Докажите равенство углов.');
+  await expect(room(page)).not.toContainText('97');
   await room(page).getByRole('button', { name: 'Назад', exact: true }).click();
-  await expect(room(page).getByRole('searchbox', { name: 'Поиск задания' })).toHaveValue('нулём');
+  await expect(search).toHaveValue('треугольника');
 });
 
 

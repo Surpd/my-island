@@ -40,17 +40,17 @@ def _class_label_key(label):
 def _named_class_ids(label, class_by_label):
     class_label = _class_label_key(label)
     if class_label in class_by_label:
-        return {class_by_label[class_label]}
+        return {class_by_label[class_label]} if class_by_label[class_label] else set()
     grade = _grade(class_label)
     parts = re.split(r"[/,;+]", class_label)
     return {class_by_label[key] for part in parts if part
-            if (key := part if _grade(part) else f"{grade}{part}") in class_by_label}
+            if (key := part if _grade(part) else f"{grade}{part}") in class_by_label and class_by_label[key]}
 
 
-def _class_scope(label, class_by_label, class_names):
+def _class_scope(label, class_by_label, class_grades):
     key = _class_label_key(label)
     if key.isdigit() and key not in class_by_label:
-        return {class_id for class_id, name in class_names.items() if _grade(name) == int(key)}
+        return {class_id for class_id, grade in class_grades.items() if grade == int(key)}
     return _named_class_ids(label, class_by_label)
 
 
@@ -127,10 +127,19 @@ def build_workbook(directory, teacher_colors, timestamp):
     students = [student for student in directory["students"] if student.get("status", "active") == "active"]
     teachers = {str(teacher["id"]): teacher for teacher in directory["teachers"] if teacher.get("status", "active") == "active"}
     class_names = {str(group["id"]): _label(group) for group in groups.values() if group.get("group_type") == "class"}
-    class_by_label = {_class_label_key(label): key for key, label in class_names.items()}
-    for group_id, label in class_names.items():
-        class_by_label[_class_label_key(groups[group_id]["name"])] = group_id
-    classes = sorted(class_names, key=lambda group_id: (_grade(class_names[group_id]), class_names[group_id].casefold()))
+    class_by_label = {}
+    class_grades = {}
+    for class_id, label in class_names.items():
+        group = groups[class_id]
+        aliases = (group.get("base_class_name"), group["name"], label)
+        class_grades[class_id] = next((grade for alias in aliases if (grade := _grade(alias))), 0)
+        for alias in filter(None, aliases):
+            key = _class_label_key(alias)
+            # A shared display label cannot identify an administrative class.
+            prior = class_by_label.setdefault(key, class_id)
+            if prior != class_id:
+                class_by_label[key] = None
+    classes = sorted(class_names, key=lambda class_id: (class_grades[class_id], class_names[class_id].casefold()))
     member_ids = defaultdict(set)
     member_classes = defaultdict(set)
     class_teachers = defaultdict(set)
@@ -168,9 +177,9 @@ def build_workbook(directory, teacher_colors, timestamp):
         if group_id in class_names:
             scope = {group_id}
         elif _instructional_split(group) and _key(declared_class) in {"", _instructional_split(group)}:
-            scope = {class_id for class_id in observed if _grade(class_names[class_id]) == 7}
+            scope = {class_id for class_id in observed if class_grades[class_id] == 7}
         elif declared_class:
-            scope = _class_scope(declared_class, class_by_label, class_names)
+            scope = _class_scope(declared_class, class_by_label, class_grades)
             if observed:
                 scope &= observed
         else:
@@ -205,13 +214,13 @@ def build_workbook(directory, teacher_colors, timestamp):
             else:
                 assigned_classes = set(classes) if grade or class_label else set()
             if grade:
-                assigned_classes &= {item for item in classes if _grade(class_names[item]) == grade}
+                assigned_classes &= {item for item in classes if class_grades[item] == grade}
             split_alias = _instructional_split(group)
             crossed_split = split_alias and _key(class_label) in {"7-1", "7-2"} and _key(class_label) != split_alias
             if crossed_split:
                 assigned_classes.clear()
             elif class_label and (not split_alias or _key(class_label) != split_alias):
-                assigned_classes &= _class_scope(class_label, class_by_label, class_names)
+                assigned_classes &= _class_scope(class_label, class_by_label, class_grades)
 
             # A class or grade target can carry an independent subgroup or exam
             # dimension. Only matching canonical groups locate that dimension.
@@ -226,7 +235,12 @@ def build_workbook(directory, teacher_colors, timestamp):
                 for target_id, target in groups.items():
                     if (target_id not in class_names and _key(target.get("subject")) == subject_key
                             and all(_key(target.get(field)) == value for field, value in required.items())):
-                        matching_classes.update(group_scopes[target_id])
+                        if group_id and group_id not in class_names:
+                            shared_students = member_ids[group_id] & member_ids[target_id]
+                            matching_classes.update(class_id for class_id in group_scopes[target_id]
+                                                    if shared_students & member_ids[class_id])
+                        else:
+                            matching_classes.update(group_scopes[target_id])
                 assigned_classes &= matching_classes
 
             if split_alias:
