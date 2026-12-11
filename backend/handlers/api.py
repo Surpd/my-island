@@ -1336,16 +1336,20 @@ def create_router(database: Database) -> APIRouter:
         return verify_google_status(get_settings())
 
     @router.post("/admin/google/sheets/probe")
-    def admin_sheets_probe(source: str = Query(pattern="^(5|6|7|8|9|10|11|school|export)$"), renew: bool = False,
+    def admin_sheets_probe(source: str = Query(pattern="^(5|6|7|8|9|10|11|school|export|structure)$"), renew: bool = False,
                            x_journal_cron_secret: str | None = Header(default=None, alias="X-Journal-Cron-Secret")):
         settings = get_settings()
         import time
+        expiry_var = "GOOGLE_SHEETS_STRUCTURE_PROBE_UNTIL" if source == "structure" else "GOOGLE_SHEETS_PROBE_UNTIL"
         try:
-            until = int(os.getenv("GOOGLE_SHEETS_PROBE_UNTIL", "0"))
+            until = int(os.getenv(expiry_var, "0"))
         except ValueError:
             until = 0
         if until <= time.time() or not settings.journal_cron_secret or not x_journal_cron_secret or not hmac.compare_digest(settings.journal_cron_secret, x_journal_cron_secret):
             raise HTTPException(status_code=401, detail="Deployment probe authorization failed")
+        if source == "structure":
+            from backend.services.school_structure_probe import structure_probe
+            return structure_probe(database, settings)
         from backend.services.sheets_probe import read_probe, export_probe
         try:
             result = export_probe(settings) if source == "export" else read_probe(settings, source, renew=renew)
