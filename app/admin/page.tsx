@@ -248,7 +248,7 @@ function DiagnosticLogin({ onLoggedIn }: { onLoggedIn: () => void }) {
 }
 
 async function schoolApi<T>(path: string, init?: RequestInit): Promise<T> {
-  const schoolPath = path.replace(/^\/api\/admin\/(groups|people|identities|memberships|teacher-assignments)(?=\/|\?|$)/, '/api/admin/school/$1');
+  const schoolPath = path.replace(/^\/api\/admin\/(groups|people|identities|memberships|teacher-assignments|school-structure)(?=\/|\?|$)/, '/api/admin/school/$1');
   const headers = new Headers(init?.headers);
   const token = typeof window !== 'undefined'
     ? selectSchoolAdminSession(schoolPath, window.sessionStorage.getItem('my_island_admin_session'),

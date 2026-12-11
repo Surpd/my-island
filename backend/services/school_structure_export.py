@@ -1,0 +1,254 @@
+"""Publish a private, point-in-time school directory workbook."""
+from collections import defaultdict
+from contextlib import nullcontext
+from copy import copy
+from datetime import datetime
+import re
+from zoneinfo import ZoneInfo
+
+from backend.services.google_contract import SHEETS_WRITE_SCOPE
+from backend.services.google_live import GoogleLiveError, GoogleTokenStore, load_google_client
+from backend.services.google_oauth import google_config
+from backend.services.school_experiment_workspace import ReadOnlySchoolDatabase, school_class_label, school_editor_directory
+from backend.services.teacher_ui_colors import list_colors
+
+APPROVED_ACCOUNT = "antischool.island@gmail.com"
+APPROVED_OAUTH_CLIENT = "527485591204-plnvki3n358tlb9d52olk98hqrsv6ech.apps.googleusercontent.com"
+
+
+class SchoolStructureExportUnavailable(Exception):
+    pass
+
+
+def _named(items):
+    return "\n".join(sorted({name for name in items if name}, key=str.casefold))
+
+
+def _label(row):
+    return row.get("display_name") or row["name"]
+
+
+def _grade(name):
+    match = re.match(r"^\s*(\d{1,2})(?!\d)", name or "")
+    return int(match[1]) if match else 0
+
+
+def _class_label_key(label):
+    return re.sub(r"[\s–—-]+", "", school_class_label(label).strip().casefold())
+
+
+def _named_class_ids(label, class_by_label):
+    class_label = _class_label_key(label)
+    if class_label in class_by_label:
+        return {class_by_label[class_label]}
+    grade = _grade(class_label)
+    parts = re.split(r"[/,;+]", class_label)
+    return {class_by_label[key] for part in parts if part
+            if (key := part if _grade(part) else f"{grade}{part}") in class_by_label}
+
+
+def _rgb(value):
+    return {key: int(value[index:index + 2], 16) / 255
+            for key, index in zip(("red", "green", "blue"), (1, 3, 5))}
+
+
+def _sheet(title, rows, *, colors=None, text_runs=None, accent="#116A65", widths=(), freeze_first_column=False):
+    colors = colors or {}
+    text_runs = text_runs or {}
+    grid = []
+    for row_index, row in enumerate(rows):
+        cells = []
+        for column, value in enumerate(row):
+            teacher_color = colors.get((row_index, column))
+            background = accent if row_index == 0 else ("#F2F7F9" if row_index % 2 == 0 else "#FFFFFF")
+            text_color = "#FFFFFF" if row_index == 0 else "#19313D"
+            if teacher_color and re.fullmatch(r"#[\da-fA-F]{6}", teacher_color):
+                teacher_rgb = _rgb(teacher_color)
+                background = teacher_color
+                linear = {key: (channel / 12.92 if channel <= 0.04045 else ((channel + 0.055) / 1.055) ** 2.4)
+                          for key, channel in teacher_rgb.items()}
+                luminance = 0.2126 * linear["red"] + 0.7152 * linear["green"] + 0.0722 * linear["blue"]
+                text_color = "#FFFFFF" if luminance < 0.179 else "#000000"
+            cells.append({
+                # Explicit string values keep user-managed names from becoming formulas.
+                "userEnteredValue": {"numberValue": value} if isinstance(value, int) else {"stringValue": value or ""},
+                "userEnteredFormat": {
+                    "backgroundColorStyle": {"rgbColor": _rgb(background)},
+                    "textFormat": {"foregroundColorStyle": {"rgbColor": _rgb(text_color)}, "bold": row_index == 0 or bool(teacher_color), "fontSize": 11},
+                    "wrapStrategy": "WRAP", "verticalAlignment": "MIDDLE",
+                },
+            })
+            if runs := text_runs.get((row_index, column)):
+                cells[-1]["textFormatRuns"] = runs
+        grid.append({"values": cells})
+    width = len(rows[0])
+    return {
+        "properties": {"title": title, "tabColorStyle": {"rgbColor": _rgb(accent)},
+                       "gridProperties": {"rowCount": max(2, len(rows)), "columnCount": width,
+                                          "frozenRowCount": 1, "frozenColumnCount": int(freeze_first_column),
+                                          "hideGridlines": True}},
+        "data": [{"rowData": grid, "columnMetadata": [{"pixelSize": size} for size in (widths or (270,) * width)],
+                  "rowMetadata": [{"pixelSize": max(34, 24 + 16 * max(str(cell).count("\n") for cell in row))} for row in rows]}],
+    }
+
+
+def build_workbook(directory, teacher_colors, timestamp):
+    groups = {str(group["id"]): group for group in directory["groups"] if not group.get("archived_at")}
+    students = [student for student in directory["students"] if student.get("status", "active") == "active"]
+    teachers = {str(teacher["id"]): teacher for teacher in directory["teachers"] if teacher.get("status", "active") == "active"}
+    class_names = {str(group["id"]): _label(group) for group in groups.values() if group.get("group_type") == "class"}
+    class_by_label = {_class_label_key(label): key for key, label in class_names.items()}
+    for group_id, label in class_names.items():
+        class_by_label[_class_label_key(groups[group_id]["name"])] = group_id
+    classes = sorted(class_names, key=lambda group_id: (_grade(class_names[group_id]), class_names[group_id].casefold()))
+    member_ids = defaultdict(set)
+    member_classes = defaultdict(set)
+    class_teachers = defaultdict(set)
+    group_teachers = defaultdict(set)
+    matrix = defaultdict(set)
+    subjects = {}
+    for source_subject in [*(group.get("subject") for group in groups.values()),
+                           *(subject for teacher in teachers.values() for subject in teacher.get("subjects", []))]:
+        subject = str(source_subject or "").strip()
+        if subject:
+            subjects.setdefault(subject.casefold(), subject)
+    student_rows = [["Ученик", "Класс", "Учебные группы", "Экзаменационные группы"]]
+    for student in sorted(students, key=lambda item: item["display_name"].casefold()):
+        base_classes = [groups[str(member["id"])] for member in student.get("base_classes", []) if str(member["id"]) in groups]
+        memberships = [groups[str(member["id"])] for key in ("instructional_memberships", "exam_profile_memberships")
+                       for member in student.get(key, []) if str(member["id"]) in groups]
+        exam_groups = [group for group in memberships if group.get("exam_track") or group.get("group_type") == "exam_track"]
+        study_groups = [group for group in memberships if group not in exam_groups]
+        direct_class = student.get("class_name")
+        if not base_classes and direct_class and (class_id := class_by_label.get(_class_label_key(direct_class))):
+            base_classes.append(groups[class_id])
+        student_class_ids = {str(group["id"]) for group in base_classes}
+        for group in (*base_classes, *memberships):
+            group_id = str(group["id"])
+            member_ids[group_id].add(str(student["id"]))
+            member_classes[group_id].update(student_class_ids)
+        student_rows.append([student["display_name"], _named(map(_label, base_classes)) or direct_class or "",
+                             _named(map(_label, study_groups)), _named(map(_label, exam_groups))])
+    teacher_rows = [["Учитель", "Предметы", "Классы и группы"]]
+    teacher_fills = {}
+    for teacher_id, teacher in sorted(teachers.items(), key=lambda item: item[1]["display_name"].casefold()):
+        labels = []
+        teacher_fills[len(teacher_rows), 0] = teacher_colors.get(teacher_id)
+        for assignment in teacher.get("teacher_assignments", []):
+            if not assignment.get("active"):
+                continue
+            group_id = str(assignment.get("group_id") or "")
+            if group_id and group_id not in groups:
+                continue
+            group = groups.get(group_id, {})
+            subject = str(assignment.get("subject") or group.get("subject") or "").strip()
+            class_label = assignment.get("base_class_name") or group.get("base_class_name") or ""
+            grade = _grade(str(assignment.get("grade_level") or class_label))
+            assigned_classes = {group_id} if group_id in class_names else (
+                member_classes[group_id] | _named_class_ids(class_label, class_by_label))
+            if not group_id or not assigned_classes:
+                assigned_classes.update(item for item in classes if grade and _grade(class_names[item]) == grade)
+            if group_id:
+                group_teachers[group_id].add(teacher_id)
+                labels.append(_label(group))
+            elif grade:
+                labels.append(f"{grade} параллель")
+            for assigned_class in assigned_classes:
+                class_teachers[assigned_class].add(teacher_id)
+                if subject:
+                    subject_key = subject.casefold()
+                    subjects.setdefault(subject_key, subject)
+                    matrix[subject_key, assigned_class].add(teacher_id)
+        teacher_rows.append([teacher["display_name"], _named(teacher.get("subjects", [])), _named(labels)])
+
+    def sorted_teachers(ids):
+        return sorted(ids, key=lambda teacher_id: (teachers[teacher_id]["display_name"].casefold(), teacher_id))
+
+    def names(ids):
+        return "\n".join(teachers[teacher_id]["display_name"] for teacher_id in sorted_teachers(ids))
+
+    matrix_rows = [["Предмет", *(class_names[class_id] for class_id in classes)]]
+    matrix_colors = {}
+    matrix_text_runs = {}
+    for subject_key, subject in sorted(subjects.items()):
+        row = [subject]
+        for column, class_id in enumerate(classes, start=1):
+            ids = matrix[subject_key, class_id]
+            row.append(names(ids))
+            if len(ids) == 1:
+                matrix_colors[len(matrix_rows), column] = teacher_colors.get(next(iter(ids)))
+            if len(ids) > 1:
+                start = 0
+                runs = []
+                for teacher_id in sorted_teachers(ids):
+                    color = teacher_colors.get(teacher_id) or ""
+                    rgb = _rgb(color) if re.fullmatch(r"#[\da-fA-F]{6}", color) else _rgb("#19313D")
+                    # Darken swatches for readable text on neutral table rows.
+                    runs.append({"startIndex": start, "format": {
+                        "bold": True, "foregroundColorStyle": {"rgbColor": {key: value * 0.55 for key, value in rgb.items()}}}})
+                    name = teachers[teacher_id]["display_name"]
+                    start += len(name.encode("utf-16-le")) // 2 + 1
+                matrix_text_runs[len(matrix_rows), column] = runs
+        matrix_rows.append(row)
+
+    classes_rows = [["Класс", "Учеников", "Учителя"]]
+    classes_rows.extend([class_names[class_id], len(member_ids[class_id]), names(class_teachers[class_id])] for class_id in classes)
+    group_rows = [["Группа", "Тип", "Предмет", "Класс", "Учеников", "Учителя"]]
+    group_types = {"exam_track": "Экзаменационная группа", "subject_group": "Предметная группа",
+                   "subject_subgroup": "Предметная подгруппа"}
+    for group_id, group in sorted(groups.items(), key=lambda item: _label(item[1]).casefold()):
+        if group_id not in class_names:
+            group_type = "exam_track" if group.get("exam_track") else group.get("group_type")
+            group_classes = _named(class_names[item] for item in member_classes[group_id]) or group.get("base_class_name") or ""
+            group_rows.append([_label(group), group_types.get(group_type, group_type),
+                               group.get("subject"), group_classes, len(member_ids[group_id]),
+                               names(group_teachers[group_id])])
+    summary = [["Структура школы · My Island", "Снимок справочника"],
+               ["Дата выгрузки (МСК)", timestamp.strftime("%d.%m.%Y %H:%M")],
+               ["Классы", len(classes)], ["Группы", len(group_rows) - 1],
+               ["Учителя", len(teachers)], ["Ученики", len(students)],
+               ["Предметы", len(subjects)]]
+    return {
+        "properties": {"title": f"My Island · Структура школы · {timestamp:%Y-%m-%d %H-%M}",
+                       "locale": "ru_RU", "timeZone": "Europe/Moscow"},
+        "sheets": [
+            _sheet("Сводка", summary, widths=(300, 240)),
+            _sheet("Предметы × классы", matrix_rows, colors=matrix_colors, text_runs=matrix_text_runs, accent="#315A8C",
+                   widths=(230,) + (200,) * len(classes), freeze_first_column=bool(classes)),
+            _sheet("Учителя", teacher_rows, colors=teacher_fills, widths=(265, 290, 330)),
+            _sheet("Ученики", student_rows, widths=(265, 120, 330, 290)),
+            _sheet("Классы", classes_rows, widths=(150, 100, 370)),
+            _sheet("Группы", group_rows, widths=(250, 210, 180, 130, 100, 290)),
+        ],
+    }
+
+
+def export_school_structure(database, settings):
+    # A user-owned OAuth credential can create a private Drive file. The
+    # service account used for shared workbooks cannot own such files.
+    config = google_config(settings)
+    if (settings.local_test_mode or not database.database_url or not config.oauth_ready
+            or settings.google_oauth_client_id != APPROVED_OAUTH_CLIENT
+            or settings.google_oauth_allowed_email.casefold() != APPROVED_ACCOUNT
+            or not settings.google_oauth_token_encryption_key or not database.get_google_oauth_credential()):
+        raise SchoolStructureExportUnavailable("Подключите школьный Google-аккаунт с разрешением на экспорт Google Sheets.")
+    store = GoogleTokenStore(database=database, encryption_key=settings.google_oauth_token_encryption_key)
+    try:
+        client, account = load_google_client(config, store, APPROVED_ACCOUNT)
+    except GoogleLiveError:
+        raise SchoolStructureExportUnavailable("Переподключите школьный Google-аккаунт для экспорта.") from None
+    if account != APPROVED_ACCOUNT or SHEETS_WRITE_SCOPE not in str(client.token.get("scope") or "").split():
+        raise SchoolStructureExportUnavailable("Переподключите школьный Google-аккаунт с разрешением на запись в Google Sheets.")
+    source = ReadOnlySchoolDatabase(database.database_url)
+    with source.connection() as connection:
+        snapshot = copy(source)
+        snapshot.connection = lambda: nullcontext(connection)
+        directory = school_editor_directory(snapshot)
+        colors = {str(item["teacher_id"]): item["color"] for item in list_colors(snapshot, "school")}
+    workbook = build_workbook(directory, colors, datetime.now(ZoneInfo("Europe/Moscow")))
+    result = client.create_spreadsheet(workbook)
+    spreadsheet_id = str(result.get("spreadsheetId") or "")
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", spreadsheet_id):
+        raise GoogleLiveError("Google Sheets did not return a valid spreadsheet ID")
+    return {"spreadsheet_id": spreadsheet_id,
+            "spreadsheet_url": f"https://docs.google.com/spreadsheets/d/{spreadsheet_id}/edit"}

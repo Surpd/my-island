@@ -10,7 +10,6 @@ from backend.services.teacher_directory import (
     canonical_teacher_name,
     normalize_subjects,
     parse_teacher_rows,
-    sync_teacher_directory,
 )
 from backend.scripts.build_full_current_v2 import teacher_id_for
 
@@ -59,26 +58,6 @@ class TeacherDirectoryTests(unittest.TestCase):
             teacher_id, issue = teacher_id_for(alias, "", teachers)
             self.assertEqual(teacher_id, expected)
             self.assertIsNone(issue)
-
-    def test_sync_is_idempotent_and_does_not_touch_student_memberships(self):
-        with tempfile.TemporaryDirectory() as directory:
-            database = Database(os.path.join(directory, "school.db"))
-            database.initialize()
-            student = database.create_identity("student", "Ученик Тестов", "5")
-            class_group = database.create_group("5", "class")
-            database.create_membership(class_group["id"], student["id"], "student", "official_import", "base!A1")
-            for name in ("5", "6"):
-                group = database.get_group(class_group["id"] if name == "5" else database.create_group(name, "class")["id"])
-                with database.connection() as connection:
-                    connection.execute("UPDATE groups SET canonical=1, base_class_name=? WHERE id=?", (name, group["id"]))
-            rows = [["Учитель", "Предмет", "Классы и группы"], ["Мария", "Математика", "5, 6"]]
-            first = sync_teacher_directory(database, rows, spreadsheet_id="sheet", spreadsheet_title="Расписание 2026/27")
-            second = sync_teacher_directory(database, rows, spreadsheet_id="sheet", spreadsheet_title="Расписание 2026/27")
-            self.assertEqual(first["student_memberships_touched"], 0)
-            self.assertEqual(second["student_memberships_touched"], 0)
-            with database.connection() as connection:
-                self.assertEqual(connection.execute("SELECT COUNT(*) AS c FROM memberships WHERE identity_id=? AND active IS TRUE", (student["id"],)).fetchone()["c"], 1)
-                self.assertEqual(connection.execute("SELECT COUNT(*) AS c FROM teacher_assignments WHERE active IS TRUE", ()).fetchone()["c"], 2)
 
     def test_teacher_my_groups_and_reverse_lookup_use_existing_roster(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -66,6 +66,87 @@ class SchoolGroupArchiveTests(unittest.TestCase):
                 row = connection.execute("SELECT group_id, identity_id, active FROM memberships WHERE group_id = ?", (group["id"],)).fetchone()
             self.assertEqual((row["group_id"], row["identity_id"], bool(row["active"])), (group["id"], student["id"], True))
 
+    def test_class_transfer_preserves_one_class_and_blocks_unsafe_archive(self):
+        with TemporaryDirectory() as directory:
+            database = Database(Path(directory) / "classes.db")
+            database.initialize()
+            actor_id = database.get_or_create_user(1001, "admin")["id"]
+            start = database.create_group("8A", "class")
+            duplicate = database.create_group("8B", "class")
+            target = database.create_group("8C", "class")
+            exam = database.create_group("Physics", "exam_track", subject="Physics")
+            mixed_group = database.create_group("Mixed grade", "instructional", subject="Physics", base_class_name="10")
+            student = database.create_identity("student", "Fixture Student", "8A", actor_id)
+            database.set_membership_override(student["id"], duplicate["id"], "student", "include", actor_id)
+            database.update_student_memberships(student["id"], None, exam["id"], actor_id)
+            database.update_student_memberships(student["id"], None, mixed_group["id"], actor_id, "Approved mixed-grade exception")
+            with self.assertRaisesRegex(ValueError, "Transfer all active students"):
+                database.archive_admin_group(start["id"], actor_id, confirm_used=True)
+            with self.assertRaisesRegex(ValueError, "requires another administrative class"):
+                database.update_student_memberships(student["id"], start["id"], None, actor_id)
+            with self.assertRaisesRegex(ValueError, "requires another administrative class"):
+                database.update_student_memberships(student["id"], start["id"], exam["id"], actor_id)
+
+            result = database.update_student_memberships(student["id"], start["id"], target["id"], actor_id)
+            self.assertTrue(result["class_transfer"])
+            self.assertEqual(database.get_identity(student["id"])["class_name"], "8C")
+            self.assertTrue(database.update_student_memberships(student["id"], start["id"], target["id"], actor_id)["idempotent"])
+            self.assertTrue(database.archive_admin_group(start["id"], actor_id, confirm_used=True)["archived_at"])
+            self.assertTrue(database.archive_admin_group(duplicate["id"], actor_id, confirm_used=True)["archived_at"])
+            current = database.list_people_library_summary(kind="student")[0]
+            self.assertEqual([item["id"] for item in current["base_classes"]], [target["id"]])
+            self.assertEqual([item["id"] for item in current["exam_profile_memberships"]], [exam["id"]])
+            self.assertEqual([item["id"] for item in current["instructional_memberships"]], [mixed_group["id"]])
+
+            database.update_admin_identity(student["id"], {"status": "inactive"}, actor_id)
+            self.assertFalse(database.list_people_library_summary(kind="student"))
+            archived = database.list_people_library_summary(kind="student", include_inactive=True)[0]
+            self.assertEqual(archived["id"], student["id"])
+            self.assertEqual(archived["status"], "inactive")
+            database.update_admin_identity(student["id"], {"display_name": "Updated Fixture", "status": "active"}, actor_id)
+            restored = database.list_people_library_summary(kind="student")[0]
+            self.assertEqual(restored["display_name"], "Updated Fixture")
+            self.assertEqual([item["id"] for item in restored["exam_profile_memberships"]], [exam["id"]])
+
+    def test_class_transfer_preserves_scheduled_and_expired_records(self):
+        with TemporaryDirectory() as directory:
+            database = Database(Path(directory) / "dated-classes.db")
+            database.initialize()
+            actor_id = database.get_or_create_user(1002, "admin")["id"]
+            start, target, future = [database.create_group(name, "class") for name in ("8A", "8B", "8C")]
+            student = database.create_identity("student", "Fixture Student", "8A", actor_id)
+            with database.connection() as connection:
+                # The destination has a valid include without a materialized membership.
+                # Its expired exclusion and the third class's future inclusion must survive.
+                expired = connection.execute("""INSERT INTO membership_overrides
+                    (identity_id, group_id, member_role, action, valid_until)
+                    VALUES (?, ?, 'student', 'exclude', '2000-01-01') RETURNING id""", (student["id"], target["id"])).fetchone()["id"]
+                include = connection.execute("""INSERT INTO membership_overrides
+                    (identity_id, group_id, member_role, action)
+                    VALUES (?, ?, 'student', 'include') RETURNING id""", (student["id"], target["id"])).fetchone()["id"]
+                planned = connection.execute("""INSERT INTO membership_overrides
+                    (identity_id, group_id, member_role, action, valid_from)
+                    VALUES (?, ?, 'student', 'include', '2099-01-01') RETURNING id""", (student["id"], future["id"])).fetchone()["id"]
+                blocker = connection.execute("""INSERT INTO membership_overrides
+                    (identity_id, group_id, member_role, action, valid_from)
+                    VALUES (?, ?, 'student', 'exclude', '2099-01-01') RETURNING id""", (student["id"], target["id"])).fetchone()["id"]
+
+            with self.assertRaisesRegex(ValueError, "scheduled change"):
+                database.update_admin_identity(student["id"], {"class_name": "8B"}, actor_id)
+            self.assertEqual(database.get_identity(student["id"])["class_name"], "8A")
+            with database.connection() as connection:
+                self.assertEqual(connection.execute("SELECT COUNT(*) FROM membership_overrides WHERE active IS TRUE").fetchone()[0], 4)
+                connection.execute("UPDATE membership_overrides SET active = FALSE WHERE id = ?", (blocker,))
+
+            database.update_admin_identity(student["id"], {"class_name": "8B"}, actor_id)
+            self.assertEqual(database.get_identity(student["id"])["class_name"], "8B")
+            with database.connection() as connection:
+                membership_count = connection.execute("SELECT COUNT(*) FROM memberships WHERE identity_id = ? AND group_id = ?",
+                    (student["id"], target["id"])).fetchone()[0]
+                self.assertEqual(membership_count, 0)
+                for record_id in (expired, include, planned):
+                    self.assertTrue(connection.execute("SELECT active FROM membership_overrides WHERE id = ?", (record_id,)).fetchone()["active"])
+
     def test_archive_preview_counts_references_before_migration_037(self):
         with TemporaryDirectory() as directory:
             database = Database(Path(directory) / "pre-migration.db")

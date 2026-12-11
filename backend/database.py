@@ -2540,7 +2540,7 @@ class Database:
                     "base_class": base_classes[0] if len(base_classes) == 1 else None,
                     "base_classes": base_classes,
                     "instructional_memberships": instructional,
-                    "exam_profile_memberships": [],
+                    "exam_profile_memberships": [item for item in grouped if item["membership_kind"] == "exam_profile"],
                     "selection_facts": [],
                     "relationship_issue": "multiple_active_base_classes" if len(base_classes) > 1 else None,
                     "teacher_assignments": teacher_assignments_by_identity.get(identity["id"], []),
@@ -3082,31 +3082,51 @@ class Database:
         return matches[0] if matches else None
 
     def _apply_class_membership_transfer(self, connection: Any, identity_id: Any, target_group: dict[str, Any], actor_user_id: Any, reason: str) -> dict[str, Any]:
-        import json
-        source_groups = self.execute(connection, "SELECT g.id FROM memberships m JOIN groups g ON g.id = m.group_id WHERE m.identity_id = ? AND m.member_role = 'student' AND m.active IS TRUE AND g.group_type = 'class' AND g.canonical IS TRUE", (identity_id,)).fetchall()
-        changed = False
-        for source in source_groups:
-            source_id = source["id"]
-            if str(source_id) == str(target_group["id"]):
-                continue
-            current = self.execute(connection, "SELECT action FROM membership_overrides WHERE identity_id = ? AND group_id = ? AND member_role = 'student' AND active IS TRUE", (identity_id, source_id)).fetchone()
-            if current and current["action"] == "exclude":
-                continue
-            self.execute(connection, "UPDATE membership_overrides SET active = FALSE WHERE identity_id = ? AND group_id = ? AND member_role = 'student' AND active IS TRUE", (identity_id, source_id))
-            self.execute(connection, "INSERT INTO membership_overrides(identity_id, group_id, member_role, action, reason, created_by) VALUES (?, ?, 'student', 'exclude', ?, ?)", (identity_id, source_id, reason, actor_user_id))
-            self.execute(connection, "UPDATE memberships SET active = FALSE WHERE identity_id = ? AND group_id = ? AND source = 'admin_override'", (identity_id, source_id))
-            changed = True
-        excluded = self.execute(connection, "SELECT 1 FROM membership_overrides WHERE identity_id = ? AND group_id = ? AND member_role = 'student' AND action = 'exclude' AND active IS TRUE", (identity_id, target_group["id"])).fetchone()
-        active_membership = self.execute(connection, "SELECT 1 FROM memberships WHERE identity_id = ? AND group_id = ? AND member_role = 'student' AND active IS TRUE", (identity_id, target_group["id"])).fetchone()
-        if excluded:
-            self.execute(connection, "UPDATE membership_overrides SET active = FALSE WHERE identity_id = ? AND group_id = ? AND member_role = 'student' AND active IS TRUE", (identity_id, target_group["id"]))
-            override = self.execute(connection, "INSERT INTO membership_overrides(identity_id, group_id, member_role, action, reason, created_by) VALUES (?, ?, 'student', 'include', ?, ?) RETURNING id", (identity_id, target_group["id"], reason, actor_user_id)).fetchone()
-            self.execute(connection, "INSERT INTO memberships(group_id, identity_id, member_role, source, source_ref, active, created_by) VALUES (?, ?, 'student', 'admin_override', ?, TRUE, ?) ON CONFLICT(group_id, identity_id, member_role, source, source_ref) DO UPDATE SET active = TRUE, created_by = excluded.created_by", (target_group["id"], identity_id, f"membership_override:{override['id']}", actor_user_id))
-            changed = True
-        elif not active_membership:
-            self.execute(connection, "INSERT INTO memberships(group_id, identity_id, member_role, source, source_ref, active, created_by) VALUES (?, ?, 'student', 'admin_override', 'admin_editor', TRUE, ?) ON CONFLICT(group_id, identity_id, member_role, source, source_ref) DO UPDATE SET active = TRUE, created_by = excluded.created_by", (target_group["id"], identity_id, actor_user_id))
-            changed = True
-        return {"group_id": target_group["id"], "source_group_ids": [row["id"] for row in source_groups if str(row["id"]) != str(target_group["id"])], "changed": changed}
+        target_id = target_group["id"]
+        effective_on = """active IS TRUE AND (valid_from IS NULL OR valid_from <= CURRENT_DATE)
+                         AND (valid_until IS NULL OR valid_until >= CURRENT_DATE)"""
+        common = "identity_id = ? AND member_role = 'student'"
+        memberships = self.execute(connection, f"""
+            SELECT m.group_id FROM memberships m WHERE {common} AND {effective_on}
+                AND EXISTS (SELECT 1 FROM groups g WHERE g.id = m.group_id
+                            AND g.group_type = 'class' AND g.canonical IS TRUE)""", (identity_id,)).fetchall()
+        overrides = self.execute(connection, f"""
+            SELECT o.group_id, o.action FROM membership_overrides o WHERE {common} AND {effective_on}
+                AND EXISTS (SELECT 1 FROM groups g WHERE g.id = o.group_id
+                            AND g.group_type = 'class' AND g.canonical IS TRUE)""", (identity_id,)).fetchall()
+        groups = {str(row["group_id"]): row["group_id"] for row in memberships}
+        groups.update((str(row["group_id"]), row["group_id"]) for row in overrides if row["action"] == "include")
+        excluded_groups = {str(row["group_id"]) for row in overrides if row["action"] == "exclude"}
+        effective_groups = {key: value for key, value in groups.items() if key not in excluded_groups}
+        target_key = str(target_id)
+        sources = [group_id for key, group_id in effective_groups.items() if key != target_key]
+        target_needs_membership = target_key not in effective_groups
+        affected_groups = [*sources, target_id] if sources or target_needs_membership else []
+        # An open-ended class transfer could invalidate a scheduled decision for
+        # either class, even while leaving the future row itself intact.
+        for group_id in sorted(affected_groups, key=str):
+            future = self.execute(connection, f"""
+                SELECT 1 WHERE EXISTS (SELECT 1 FROM memberships WHERE {common} AND group_id = ?
+                    AND active IS TRUE AND valid_from > CURRENT_DATE)
+                OR EXISTS (SELECT 1 FROM membership_overrides WHERE {common} AND group_id = ?
+                    AND active IS TRUE AND valid_from > CURRENT_DATE)""",
+                (identity_id, group_id, identity_id, group_id)).fetchone()
+            if future:
+                raise ValueError("Class transfer conflicts with a scheduled change to class membership")
+
+        for source_id in sources:
+            self.execute(connection, f"UPDATE membership_overrides SET active = FALSE WHERE {common} AND group_id = ? AND {effective_on}", (identity_id, source_id))
+            self.execute(connection, """INSERT INTO membership_overrides(identity_id, group_id, member_role, action, reason, created_by)
+                VALUES (?, ?, 'student', 'exclude', ?, ?)""", (identity_id, source_id, reason, actor_user_id))
+            self.execute(connection, f"UPDATE memberships SET active = FALSE WHERE {common} AND group_id = ? AND source = 'admin_override' AND {effective_on}", (identity_id, source_id))
+        if target_needs_membership:
+            self.execute(connection, f"UPDATE membership_overrides SET active = FALSE WHERE {common} AND group_id = ? AND {effective_on}", (identity_id, target_id))
+            override = self.execute(connection, """INSERT INTO membership_overrides(identity_id, group_id, member_role, action, reason, created_by)
+                VALUES (?, ?, 'student', 'include', ?, ?) RETURNING id""", (identity_id, target_id, reason, actor_user_id)).fetchone()
+            self.execute(connection, """INSERT INTO memberships(group_id, identity_id, member_role, source, source_ref, active, created_by)
+                VALUES (?, ?, 'student', 'admin_override', ?, TRUE, ?)""",
+                (target_id, identity_id, f"membership_override:{override['id']}", actor_user_id))
+        return {"group_id": target_id, "source_group_ids": sources, "changed": bool(sources or target_needs_membership)}
 
     def create_identity(self, kind: str, display_name: str, class_name: str | None = None, actor_user_id: Any | None = None, subjects: list[str] | None = None, comment: str | None = None, status: str = "active") -> Any:
         import json
@@ -3177,6 +3197,8 @@ class Database:
             current = self.execute(connection, "SELECT * FROM groups WHERE id = ?", (group_id,)).fetchone()
             if not current:
                 return None
+            if "group_type" in values and values["group_type"] != current["group_type"]:
+                raise ValueError("Group type cannot be changed after creation")
             if ("archived_at" in current.keys() and current["archived_at"]) and fields.get("default_teacher_identity_id"):
                 raise ValueError("Archived groups cannot receive new teacher assignments")
             if "name" in values or "group_type" in values or "display_name" in values or "subject" in values:
@@ -3341,10 +3363,12 @@ class Database:
     def archive_admin_group(self, group_id: Any, actor_user_id: Any, *, confirm_used: bool = False) -> Any | None:
         import json
         with self.connection() as connection:
-            current = self.execute(connection, "SELECT id, archived_at FROM groups WHERE id = ?", (group_id,)).fetchone()
+            current = self.execute(connection, "SELECT id, group_type, archived_at FROM groups WHERE id = ?", (group_id,)).fetchone()
             if not current:
                 return None
             preview = self.group_archive_preview(group_id)
+            if current["group_type"] == "class" and preview["counts"]["active_memberships"] and not current["archived_at"]:
+                raise ValueError("Transfer all active students to another class before archiving this class")
             used = any(preview["counts"].values()) or bool(preview["unknown_references"])
             if used and not confirm_used:
                 raise ValueError("This group has existing memberships or references; explicit confirmation is required")
@@ -3407,8 +3431,11 @@ class Database:
                 return None
             if subjects_supplied and current["kind"] != "teacher":
                 raise ValueError("Only teacher identities can have subjects")
-            if "display_name" in values:
-                duplicate = self.execute(connection, "SELECT id FROM identities WHERE kind = ? AND status = 'active' AND lower(trim(display_name)) = lower(trim(?)) AND id <> ? LIMIT 1", (current["kind"], values["display_name"], identity_id)).fetchone()
+            if "display_name" in values or values.get("status") == "active":
+                name = str(values.get("display_name", current["display_name"])).strip()
+                duplicate = self.execute(connection, "SELECT id FROM identities WHERE kind = ? AND status = 'active' AND lower(trim(display_name)) = lower(trim(?)) AND id <> ? LIMIT 1", (current["kind"], name, identity_id)).fetchone()
+                if "display_name" in values:
+                    values["display_name"] = name
                 if duplicate:
                     raise ValueError("An active identity with this name already exists")
             class_transfer = None
@@ -3466,20 +3493,41 @@ class Database:
                         raise ValueError("Archived groups cannot receive new memberships")
                     group_rows[str(group_id)] = group
             wanted_actions = [(gid, action) for gid, action in ((from_group_id, "exclude"), (to_group_id, "include")) if gid]
-            class_transfer = bool(from_group_id and to_group_id and group_rows[str(from_group_id)]["group_type"] == "class" and group_rows[str(to_group_id)]["group_type"] == "class")
-            if class_transfer:
-                target = group_rows[str(to_group_id)]
-                self.execute(connection, "UPDATE identities SET class_name = ? WHERE id = ?", (target["base_class_name"] or target["name"], identity_id))
-            already_applied = all((row := self.execute(connection, "SELECT action FROM membership_overrides WHERE identity_id = ? AND group_id = ? AND member_role = 'student' AND active IS TRUE ORDER BY id DESC LIMIT 1", (identity_id, gid)).fetchone()) and row["action"] == action for gid, action in wanted_actions)
+            target = group_rows.get(str(to_group_id))
+            source = group_rows.get(str(from_group_id))
+            class_transfer = bool(target and target["group_type"] == "class")
+            if source and (source["group_type"] == "class") != class_transfer:
+                raise ValueError("An administrative class transfer requires another administrative class")
+            already_applied = not class_transfer and all((row := self.execute(connection, "SELECT action FROM membership_overrides WHERE identity_id = ? AND group_id = ? AND member_role = 'student' AND active IS TRUE ORDER BY id DESC LIMIT 1", (identity_id, gid)).fetchone()) and row["action"] == action for gid, action in wanted_actions)
             if already_applied:
                 return {"identity_id": identity_id, "from_group_id": from_group_id, "to_group_id": to_group_id, "class_transfer": class_transfer, "idempotent": True}
             if from_group_id:
-                effective_source = self.execute(connection, """SELECT 1 FROM memberships m WHERE m.identity_id = ? AND m.group_id = ? AND m.member_role = 'student' AND m.active IS TRUE
-                    AND (m.valid_from IS NULL OR m.valid_from <= CURRENT_DATE) AND (m.valid_until IS NULL OR m.valid_until >= CURRENT_DATE)
-                    AND NOT EXISTS (SELECT 1 FROM membership_overrides mo WHERE mo.identity_id = m.identity_id AND mo.group_id = m.group_id AND mo.member_role = 'student' AND mo.action = 'exclude' AND mo.active IS TRUE) LIMIT 1""", (identity_id, from_group_id)).fetchone()
+                effective_source = self.execute(connection, """SELECT 1 WHERE (
+                    EXISTS (SELECT 1 FROM memberships m WHERE m.identity_id = ? AND m.group_id = ? AND m.member_role = 'student' AND m.active IS TRUE
+                        AND (m.valid_from IS NULL OR m.valid_from <= CURRENT_DATE) AND (m.valid_until IS NULL OR m.valid_until >= CURRENT_DATE))
+                    OR EXISTS (SELECT 1 FROM membership_overrides o WHERE o.identity_id = ? AND o.group_id = ? AND o.member_role = 'student'
+                        AND o.action = 'include' AND o.active IS TRUE AND (o.valid_from IS NULL OR o.valid_from <= CURRENT_DATE) AND (o.valid_until IS NULL OR o.valid_until >= CURRENT_DATE))
+                    ) AND NOT EXISTS (SELECT 1 FROM membership_overrides o WHERE o.identity_id = ? AND o.group_id = ? AND o.member_role = 'student'
+                        AND o.action = 'exclude' AND o.active IS TRUE AND (o.valid_from IS NULL OR o.valid_from <= CURRENT_DATE) AND (o.valid_until IS NULL OR o.valid_until >= CURRENT_DATE))""",
+                    (identity_id, from_group_id, identity_id, from_group_id, identity_id, from_group_id)).fetchone()
                 if not effective_source:
+                    if class_transfer and self.execute(connection, """SELECT 1 FROM identities i
+                        WHERE i.id = ? AND i.class_name = ? AND EXISTS (
+                          SELECT 1 FROM membership_overrides o WHERE o.identity_id = i.id AND o.group_id = ?
+                          AND o.member_role = 'student' AND o.action = 'exclude' AND o.active IS TRUE
+                          AND (o.valid_from IS NULL OR o.valid_from <= CURRENT_DATE) AND (o.valid_until IS NULL OR o.valid_until >= CURRENT_DATE))""",
+                        (identity_id, target["base_class_name"] or target["name"], from_group_id)).fetchone():
+                        return {"identity_id": identity_id, "from_group_id": from_group_id, "to_group_id": to_group_id, "class_transfer": True, "idempotent": True}
                     raise ValueError("Student is not currently a member of the source group")
-            for group_id, action in ((from_group_id, "exclude"), (to_group_id, "include")):
+            if class_transfer:
+                result = self._apply_class_membership_transfer(connection, identity_id, target, actor_user_id, reason.strip())
+                class_name = target["base_class_name"] or target["name"]
+                changed_class = self.execute(connection, "UPDATE identities SET class_name = ? WHERE id = ? AND coalesce(class_name, '') <> ?",
+                    (class_name, identity_id, class_name)).rowcount > 0
+                wanted_actions = []
+                if not result["changed"] and not changed_class:
+                    return {"identity_id": identity_id, "from_group_id": from_group_id, "to_group_id": to_group_id, "class_transfer": True, "idempotent": True}
+            for group_id, action in wanted_actions:
                 if group_id:
                     self.execute(connection, "UPDATE membership_overrides SET active = FALSE WHERE identity_id = ? AND group_id = ? AND member_role = 'student' AND active IS TRUE", (identity_id, group_id))
                     override = self.execute(connection, "INSERT INTO membership_overrides(identity_id, group_id, member_role, action, reason, created_by) VALUES (?, ?, 'student', ?, ?, ?) RETURNING id", (identity_id, group_id, action, reason.strip(), actor_user_id)).fetchone()

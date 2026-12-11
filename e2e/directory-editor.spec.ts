@@ -269,3 +269,19 @@ test('two open group forms preserve the second draft on a stale save', async ({ 
     await second.close();
   }
 });
+
+test('directory export creates a new sheet only on request and presents the result', async ({ page }) => {
+  const calls: string[] = [];
+  const sheetUrl = 'https://docs.google.com/spreadsheets/d/synthetic-school-test/edit';
+  await page.route('**/api/admin/school-structure/export', async route => {
+    calls.push(route.request().method());
+    await route.fulfill({ json: { spreadsheet_id: 'synthetic-school-test', spreadsheet_url: sheetUrl } });
+  });
+  await page.goto('/admin/people?role=admin');
+  const action = page.getByRole('button', { name: 'Экспорт в новую Google Таблицу' });
+  await expect(action).toBeVisible();
+  expect(calls).toEqual([]);
+  await action.click();
+  await expect(page.getByRole('link', { name: 'Открыть созданную таблицу' })).toHaveAttribute('href', sheetUrl);
+  expect(calls).toEqual(['POST']);
+});

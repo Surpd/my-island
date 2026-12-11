@@ -21,7 +21,7 @@ def read_probe(settings, source: str, *, renew: bool = False):
     client._access_token()
     if source == "school":
         target = settings.google_sheets_spreadsheet_id or SCHOOL_SCHEDULE_SPREADSHEET_ID
-        requested = ["Списки по классам 26/27", "списки групп 26-27", "ОГЭ/ЕГЭ", "Учителя и группы — данные", "2026/27 шаблон"]
+        requested = ["Списки по классам 26/27", "списки групп 26-27", "ОГЭ/ЕГЭ", "2026/27 шаблон"]
     else:
         target = CURRENT_JOURNAL_SPREADSHEETS[int(source)]
         requested = []

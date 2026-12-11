@@ -14,11 +14,28 @@ from backend.config import get_settings
 from backend.services.directory_revisions import add_group_members, directory_edit, directory_history, directory_transaction, directory_version
 from backend.database import Database
 from backend.handlers.api import (
-    GroupPayload, IdentityPayload, MembershipTransferPayload,
+    GroupPayload, IdentityPayload, MembershipTransferPayload, _preview_data_source,
     TeacherAssignmentPayload,
 )
 from backend.services.admin import assign_teacher, create_group, create_identity
 from backend.services.school_experiment_workspace import school_editor_directory, school_source, school_teacher_schedule
+
+
+def school_structure_export_response(database: Database):
+    from backend.services.google_live import GoogleLiveError
+    from backend.services.school_structure_export import SchoolStructureExportUnavailable, export_school_structure
+
+    settings = get_settings()
+    if (settings.app_env != "production" or _preview_data_source(database, settings) != "school"
+            or os.getenv("MY_ISLAND_READ_ONLY_SCHOOL_WORKSPACE") == "1"
+            or os.getenv("MY_ISLAND_SCHOOL_WORKSPACE") == "1"):
+        raise HTTPException(status_code=409, detail="Экспорт доступен в рабочей версии My Island.")
+    try:
+        return export_school_structure(database, settings)
+    except SchoolStructureExportUnavailable as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
+    except GoogleLiveError:
+        raise HTTPException(status_code=502, detail="Google Sheets не подтвердил создание таблицы.") from None
 
 
 class SchoolCodePayload(BaseModel):
@@ -138,6 +155,13 @@ def create_school_directory_router(local_database: Database | None = None) -> AP
     def edit_history(entity_type: str, entity_id: str, x_school_admin_session: str | None = Header(default=None)):
         database, _ = require_school_admin(x_school_admin_session)
         return directory_history(database, entity_type, entity_id)
+
+    @router.post("/school-structure/export")
+    def export_school_structure_route(request: Request, x_school_admin_session: str | None = Header(default=None)):
+        if request.headers.get("x-preview-id") or request.headers.get("x-student-preview-id"):
+            raise HTTPException(status_code=403, detail="Preview sessions are read-only")
+        database, _ = require_school_admin(x_school_admin_session)
+        return school_structure_export_response(database)
 
     @router.get("/directory")
     def directory(x_school_admin_session: str | None = Header(default=None)):
